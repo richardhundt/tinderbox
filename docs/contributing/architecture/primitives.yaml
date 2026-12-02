@@ -69,6 +69,18 @@ primitives:
       - docs/server.md
     adrs: []
 
+  - id: knowledge-tools
+    group: surfaces
+    name: Knowledge tools for an agent
+    summary:
+      The knowledge service as tools of the agent harness. Five tools that
+      read, each answered through the scopes of the role whose turn it is.
+    code:
+      - src/tinderbox/tools/
+    docs:
+      - docs/tools.md
+    adrs: []
+
   # --- Identity & access --------------------------------------------------
   - id: identity
     group: access

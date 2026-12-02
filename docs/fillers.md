@@ -143,6 +143,8 @@ There is no answer that sends nothing: the output has one schema for each messag
 
 A tool is a function, or anything else that Pydantic AI takes as a tool or a toolset. **A tool reads and changes nothing.** The harness cannot check that.
 
+`tinderbox.tools.KnowledgeTools` is such a toolset: the knowledge service, read through the scopes of the role whose turn it is ([tools.md](tools.md)). It is not in this piece, which knows no knowledge base.
+
 ### The prompts
 
 Each text is a file in `src/tinderbox/fillers/templates/`. A deployment replaces one and edits no source.

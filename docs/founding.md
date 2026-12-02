@@ -430,6 +430,16 @@ Richard's intent asks that a missing feature be "easy to add" as a plugin, "see 
 
 **Not built:** plugins for the log, the host and the fillers; the host's step before send and receive; replacing a plugin while the kernel runs; bundles of entries that a package brings; any of the extensions that he named.
 
+## The knowledge tools, built (2026-12-03)
+
+Asked what is next, Claude put first the step that joins the two halves, and Richard said: "Yes, the tools".
+
+**What is there.** `tinderbox.tools`, a second surface over the knowledge service: `KnowledgeTools`, a toolset of Pydantic AI with five tools that read (`types`, `get`, `find`, `search`, `neighbours`). A call is made as the role of the turn, and the scopes of that role are asked at each call. What may not be read is told to the model as a failed call; a query that does not fit is tried again. `examples/returns-desk/agent_desk.py --knowledge DIR` has the model at support read the shop's knowledge base in place of two functions. [tools.md](tools.md) has the rules.
+
+**Run.** 246 tests in all, about 17 seconds; pyright finds nothing. 8 are new, TOOL-1 to 8, one of them through the agent harness. Of 16 deliberate breaks, 13 each failed a test at once; three passed, and each got an assertion that now fails for it. By hand against a model: four returns, each ended, 25 tool calls, the model called `knowledge_types` first and escalated the one refund over 200.00.
+
+**Not built:** a tool that writes, on purpose; access to one's own data; a plugin for the tools, since the host side is not mountable; the bridge.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

@@ -11,6 +11,13 @@ templates that replace Tinderbox's.  ``--show`` prints what the model said
 and did.  A key for the endpoint is read from the environment variable
 that ``--key-env`` names; it is printed nowhere.
 
+With ``--knowledge DIR`` the model reads the shop's knowledge base and not
+the two functions: its tools are ``tinderbox.tools.KnowledgeTools`` over
+the knowledge service of that directory, which is made and filled when it
+is not there.  The role ``Refund/support`` is granted the scopes to read
+orders and policies, and nothing else; the model is told what it may read
+by the first of its tools.
+
 A turn that fails is asked again, ``--attempts`` times in all, when the
 failure can pass: the endpoint was not reached, or the model gave no
 message.  A turn that is given up, and one that the endpoint refuses, is
@@ -20,7 +27,8 @@ parked.  ``--release`` has each parked turn asked again.
 
 The model is Pydantic AI's, for an endpoint that speaks OpenAI's chat
 completions.  This file puts three pieces together: the log, the host and
-the fillers.  The pieces do not know each other.
+the fillers; with ``--knowledge``, the knowledge service and its tools as
+well.  The pieces do not know each other.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ import desk  # noqa: E402  # the module beside this file
 
 from flint.engine import Engine  # noqa: E402
 from flint.engine.types import Transaction  # noqa: E402
+from flint.model.protocol import Protocol  # noqa: E402
 from pydantic_ai.messages import ModelMessage, TextPart, ToolCallPart  # noqa: E402
 from pydantic_ai.models.openai import OpenAIChatModel  # noqa: E402
 from pydantic_ai.providers.openai import OpenAIProvider  # noqa: E402
@@ -47,7 +56,10 @@ from pydantic_ai.usage import UsageLimits  # noqa: E402
 
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, Prompts, TurnContext  # noqa: E402
 from tinderbox.host import Dispatcher, Host, Parked, RetryPolicy  # noqa: E402
+from tinderbox.knowledge import Ontology  # noqa: E402
 from tinderbox.log import SqliteLog  # noqa: E402
+from tinderbox.service import KnowledgeService  # noqa: E402
+from tinderbox.tools import KnowledgeTools  # noqa: E402
 
 BRIEF = "You work at the returns desk of a shop that sells running shoes. Decide by the shop's policy and by the order, which your tools read."
 
@@ -56,6 +68,31 @@ POLICY = (
     "An unworn item is taken back within 30 days of its delivery: approve the return, and give a label of the form DHL-RET-<returnId>. "
     "When the carrier has received the item, refund the price of the order. A refund of more than 200.00 is escalated to finance."
 )
+
+KNOWLEDGE_BRIEF = (
+    "You work at the returns desk of a shop that sells running shoes. Decide by the shop's policy and by the order. "
+    "Both are in the knowledge base, which your tools read: the Order by its id, and the Policy with the id 'returns'."
+)
+
+SHOP = {
+    "entity_types": [
+        {
+            "label": "Order",
+            "description": "An order of the shop.",
+            "properties": [
+                {"name": "order_id", "identity": True, "description": "The shop's order number, such as O-1"},
+                {"name": "item", "required": True},
+                {"name": "price", "type": "decimal", "required": True},
+                {"name": "delivered", "type": "date", "description": "The day the order was delivered"},
+            ],
+        },
+        {
+            "label": "Policy",
+            "description": "A policy of the shop, as text.",
+            "properties": [{"name": "policy_id", "identity": True}, {"name": "text", "required": True}],
+        },
+    ]
+}
 
 INSTRUCTIONS = {
     "Approve": "Take the item back. 'decision' is 'approved'.",
@@ -81,6 +118,23 @@ def order(order_id: str) -> dict[str, str]:
 def policy() -> str:
     """Read the shop's policy on returns and refunds."""
     return POLICY
+
+
+async def shop(directory: Path, returns: int) -> KnowledgeService:
+    """The knowledge service of the shop.  When the directory is not
+    there, it is made: an order for each return, the policy, and the role
+    of support with the scopes to read both."""
+    if directory.exists():
+        return KnowledgeService.open(directory)
+    service = KnowledgeService.create(directory, Ontology.model_validate(SHOP))
+    for number in range(1, returns + 1):
+        read = order(f"O-{number}")
+        await service.knowledge.put("Order", {"order_id": read["orderId"], "item": read["item"], "price": read["price"], "delivered": read["delivered"]})
+    await service.knowledge.put("Policy", {"policy_id": "returns", "text": POLICY})
+    await service.administration.load(json.loads(desk.DOCUMENT.read_text(encoding="utf-8")))
+    for scope in ("Order:read", "Policy:read"):
+        await service.administration.grant("Refund/support", scope)
+    return service
 
 
 class Shown(AgentFiller):
@@ -113,16 +167,26 @@ async def run(options: argparse.Namespace) -> int:
     model = OpenAIChatModel(options.model, provider=OpenAIProvider(base_url=options.url, api_key=key))
     of = desk.protocol()
     engine = Engine(of)
+    knowledge = await shop(options.knowledge, options.returns) if options.knowledge else None
     support = (Shown if options.show else AgentFiller)(
         of,
         model,
-        brief=BRIEF,
+        brief=BRIEF if knowledge is None else KNOWLEDGE_BRIEF,
         instructions=INSTRUCTIONS,
         prompts=Prompts(directory=options.prompts),
-        tools=[order, policy],
+        tools=[order, policy] if knowledge is None else [],
+        toolsets=[] if knowledge is None else [KnowledgeTools(knowledge)],
         limits=UsageLimits(request_limit=options.steps, tool_calls_limit=options.tool_calls),
         settings=ModelSettings(temperature=0.0, timeout=options.timeout, parallel_tool_calls=False),
     )
+    try:
+        return await _desk(options, of, engine, support)
+    finally:
+        if knowledge is not None:
+            knowledge.close()
+
+
+async def _desk(options: argparse.Namespace, of: Protocol, engine: Engine, support: AgentFiller) -> int:
     with SqliteLog.open(options.log) if options.log.exists() else SqliteLog.create(options.log) as log:
         host = Host(log, [(of, role) for role in desk.ROLES])
         others = [filler for filler in desk.fillers(of) if filler[1] != "support"]
@@ -164,6 +228,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--release", action="store_true", help="have each parked turn asked again")
     parser.add_argument("--prompts", type=Path, help="a folder of templates that replace Tinderbox's")
     parser.add_argument("--show", action="store_true", help="print what the model said and did")
+    parser.add_argument("--knowledge", type=Path, help="the directory of a knowledge service that the model reads with its tools; made and filled when it is not there")
     return asyncio.run(run(parser.parse_args(arguments)))
 
 

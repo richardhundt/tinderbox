@@ -44,7 +44,7 @@ with KnowledgeService.open("deployment") as service:
     await seen.find("Order")
 ```
 
-It knows no HTTP. The surface uses it, and a filler's tools can use it in process, through the same object.
+It knows no HTTP. The HTTP surface uses it, and so do the tools of an agent in the same process, through the same object: [tools.md](tools.md).
 
 | Member | What |
 |---|---|
@@ -215,7 +215,6 @@ The body of each is `{"error": the name, "why": what it says}`.
 
 - **No access to one's own data.** A scope is for a whole type. Parked by Richard.
 - **The host does not use any of this.** Who may submit as a role is still the host's own question.
-- **A filler's tools do not read through it yet.** `service.seen(role)` is there for them; nothing calls it from a filler.
 - **One process.** The gate's nouns are set in the process that replaced the ontology; another process over the same directory has the old ones until it starts again.
 - **HTTP, not HTTPS.** A key and a token travel as they are; what encrypts the connection stands in front.
 - **No list of what happened:** who read what, who granted what. The knowledge base has no history either.

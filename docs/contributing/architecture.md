@@ -17,7 +17,8 @@ Richard, 2026-12-02: "My goal is to build this up in loosely coupled pieces that
 Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a service and a surface open no database.
 
 ```text
- surface     rest ─────────────────────────────────────┐
+ surfaces    rest (HTTP)        tools (an agent in process) ──reads the turn of──▶ fillers
+                 └──────────────────┴───────────────────┐
                                                         ▼
  service     service  (KnowledgeService, GatedKnowledge, Administration)
                 │              │              │
@@ -59,6 +60,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | `tinderbox.kernel` | Piece | Plugins, the services between them, and a deployment as a YAML file | None | Pydantic, PyYAML |
 | `tinderbox.service` | Service | The knowledge base, the gate and identity together; its plugin | None | flint-lang, Pydantic |
 | `tinderbox.rest` | Surface | The service over HTTP; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
+| `tinderbox.tools` | Surface | The service as tools of the agent harness, each of which reads | None | Pydantic AI |
 
 The engine, the language and the verifier are flint-lang's. It is used as a library and is not copied.
 
@@ -126,7 +128,7 @@ Pieces couple through data, not imports.
                  knowledge base ──▶ its store
 ```
 
-- **The same service object serves a filler's tools in process,** with no HTTP between: `await service.seen(role)`.
+- **The same service object serves an agent's tools in process,** with no HTTP between. `KnowledgeTools(service)` is handed to the agent harness; each call is made as the role of the turn and goes through `service.seen(role)` ([tools.md](../tools.md)).
 - **The scopes are read at each request,** so a grant that is taken is gone from the next one.
 - **The operator** works on the directory from a shell and is asked for no token: `python -m tinderbox.service`.
 
@@ -139,7 +141,7 @@ Pieces couple through data, not imports.
 | Extensions: A2A, MCP, AG-UI, transaction signing | Named by Richard as extensions; none is built |
 | The bridge from the host's log to the knowledge base | Step 6 of the order of work in the founding note |
 | A second log on Kafka; transport between two hosts | Step 7 |
-| A filler's tools reading through the service | The method is there; nothing calls it |
+| An agent writing to the knowledge base | On purpose: a tool reads, and a turn's one effect is the message that it sends. What a message makes true is the bridge's to write. |
 | A service over the host and the fillers | The examples do the wiring |
 | Access to one's own data | Parked by Richard: "That leads inevitably to row-level access control" |
 | The host using the gate for who may submit as a role | Open point 6 of the founding note |
