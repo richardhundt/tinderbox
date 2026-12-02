@@ -2,14 +2,14 @@
 
 A filler fills one role. It is handed a turn, and it gives a transaction or nothing. The engine decides.
 
-**Status, 2026-12-02:** the turn, a person's form and the agent harness are built. The harness is on Pydantic AI, and a filler can be a coroutine. The handler for a decision model is not built. Richard has not reviewed the rules.
+**Status, 2026-12-02:** the turn, a person's form, the agent harness and the decision filler are built. The two fillers that a model drives are on Pydantic AI, and a filler can be a coroutine. Richard has not reviewed the rules.
 
 | Kind of filler | What it needs | State |
 |---|---|---|
 | A function | Nothing. The function is the filler, and the host's `Dispatcher` asks it. A coroutine function is awaited. | built |
 | A person | A turn as an HTML form, and the post as a transaction. | built |
 | A language model | The agent harness, on Pydantic AI: the model works with tools that read, then its answer is decoded as one message. | built |
-| A decision model | A handler for `/v1/systemone`, with enumerations from the ontology. | not built |
+| A decision model | The decision filler, on Pydantic AI: the model picks the message and each of its values, which are enumerations and Booleans. | built |
 
 ## The turn
 
@@ -200,6 +200,7 @@ On the wire the schema of the decision is in Pydantic AI's form for one of sever
 | `ModelAPIError` and what is under it: not reached, a timeout, a 5xx, overloaded, a rate limit | Transient | The endpoint recovers by itself. |
 | `ModelRequestRejectedError` and what is under it: the key, the name of the model, the size of the context, the schema | Permanent | The request is wrong until somebody changes the configuration. |
 | `ModelQuotaExceededError` | Permanent | Waiting does not fill a quota. |
+| `Undecided`, and `Unsure` under it: a decision model's answers come to no message, or a pick has less than the probability that is asked for | Permanent | A decision model does not sample: for the same state it answers the same. So the turn goes to a person. |
 | Any other error | Neither | A fault of the program; it ends the run of the dispatcher. |
 
 The permanent errors are subclasses of `ModelAPIError`; the policy asks the permanent classes first. Beneath the policy, the client of the endpoint tries a request that was not answered twice more by itself, within one ask.
@@ -253,7 +254,112 @@ Three things that the runs showed:
 - **`counter.py` is still a server that is not a coroutine**, and gives the dispatcher a loop for each call. That is enough for fillers that are functions.
 - **The tools are the caller's.** Tinderbox has none of its own until there is a knowledge base.
 
-**For the decision model, not built:** Pydantic AI has a model for `/v1/systemone` (`SystemOneModel`) and an output of choices (`Choices`). So that handler can be a second class beside `AgentFiller`, on the same library.
+**For a decision model** there is a second class on the same library: the next section.
+
+## The decision filler
+
+Built 2026-12-02 on Richard's word ("Build the decision-model handler"). What he had said of it before: "The decision model can only choose as far as I know. It can't generate text, so its choices would have to be defined as enumerations. I'd use the same ontology shape as in the `flint-platform` project."
+
+```python
+from pydantic_ai.models.system_one import SystemOneModel
+from pydantic_ai.providers.system_one import SystemOneProvider
+
+model = SystemOneModel("the-model", provider=SystemOneProvider(base_url="http://host:8001/v1"))
+triage = DecisionFiller(protocol, model, "triage", brief="...", instructions={...}, ontology=ontology, threshold=0.6)
+transaction = await triage(turn)
+```
+
+A decision model writes no text. It is handed a state and typed questions about it, and it answers each with probabilities. `DecisionFiller` asks one request for a turn:
+
+| Question | Its name | Its kind |
+|---|---|---|
+| Which message the role sends, when it can send more than one. | `message` | A choice among the messages, each described by the deployment's instruction of it. |
+| A value that is an enumeration. | `<message>.<value>` | A choice among its values, each described by the ontology. A value that can be null has an option `null`. |
+| A value that is a `Boolean`. | `<message>.<value>` | Yes or no. Yes is `true` when its probability is a half or more. |
+
+The message that the model picks is sent, with the values that the model picked for it; what it answered for another message is not read. There is no answer that sends nothing. The engine is asked before the transaction is given, as in the agent harness.
+
+**A role that supplies anything else cannot be filled by a decision model.** A `String`, a `Decimal`, a key that the role mints: each is an error when the filler is made, with the name of each such value. That is why the filler is given its role.
+
+### The ontology
+
+The descriptions of the values come from an ontology, in the shape of the platform's (its `docs/ontology-shape.md`): `enumerations` is an object from a name to a list of `{"value", "description"}`.
+
+```json
+{"enumerations": {"Queue": [{"value": "billing", "description": "Invoices, charges, payments and refunds."},
+                            {"value": "technical", "description": "The product does not work as it should."},
+                            {"value": "account", "description": "Signing in, passwords, and changes to an account."}]}}
+```
+
+The charter has the values, and the ontology has what they mean. An enumeration of the ontology describes a value of the protocol when it has **exactly the same values**. With an ontology, each enumeration of the role must have one such, and only one: a value that one side has and the other has not is an error when the filler is made. With no ontology, no option is described.
+
+### The prompts of a decision model
+
+Three more templates in the same folder, replaced in the same three ways:
+
+| Template | What it is |
+|---|---|
+| `state` | What the model judges: the role, the brief, and the record of the role. |
+| `choose` | The question of which message. |
+| `value` | The question of one value; it has `offer` and `supply`, and `supply.instruction` is the deployment's: `instructions` under `Message.value`, or under the name of the value. |
+
+### The rules of the decision filler
+
+`tests/fillers/test_decision.py` has a test for each rule, with the same number. No test reaches a model: the model is a decision model of Pydantic AI whose backend is the test.
+
+| Rule | |
+|---|---|
+| DEC-1 | A turn in, a transaction out that the engine accepts: the message that the model picked, with the values that it picked for it. One request for a turn. |
+| DEC-2 | The request has the state, a question for the message, and a question for each value of each message. An enumeration is a choice with the descriptions of the ontology; a `Boolean` is yes or no. The instruction of a value is the deployment's, under `Message.value` first. |
+| DEC-3 | A role that can send one message is not asked which. A value that can be null has an option for null. |
+| DEC-4 | Only what the model answered for the message that it picked is read. |
+| DEC-5 | With a threshold, a pick with less than that probability is `Unsure`, with the question and the probabilities: the message, a value, or yes or no, for which it is the probability of the answer that is taken. |
+| DEC-6 | A role with a value that cannot be chosen is an error when the filler is made, with each such value. |
+| DEC-7 | An enumeration of the ontology describes a value when it has exactly its values. None, or two, is an error; an ontology of another shape is an error. |
+| DEC-8 | A deployment changes the state and the questions by templates, and edits no source. The settings of the filler go with the request. |
+| DEC-9 | An answer that does not fit its question, and a choice that the engine does not accept, are `Undecided`. |
+| DEC-10 | Over the wire, to an endpoint that speaks `/v1/systemone`: the request is a state and typed questions, and the answers are a transaction. A request that the endpoint refuses is permanent. |
+| DEC-11 | Tickets are sorted by the dispatcher, and an unsure turn is parked at the first ask. |
+
+### The example, and a run against a model
+
+`examples/triage/` has a charter whose role `triage` supplies only enumerations and a Boolean, an ontology, and `triage.py`, which sorts five tickets.
+
+```bash
+python examples/triage/triage.py tickets.sqlite --url http://host:8001/v1 --model the-model --threshold 0.6
+```
+
+Richard gave a decision model of his for a test by hand (2026-12-02). No test of the suite reaches it. With `vllm-d3-Q4_K_M` behind llama.cpp's server:
+
+| Ticket | Sent, with no threshold |
+|---|---|
+| Charged twice, asks for a refund | `Route`: billing, calm, urgent |
+| The export crashes and the VAT return is due today | `Route`: technical, upset, urgent |
+| A free cruise | `Close`: spam, calm |
+| A password reset that never arrives | `Route`: account, calm, urgent |
+| A leaking washing machine | `Close`: unrelated, calm |
+
+Five turns took 4 seconds. With `--threshold 0.9`, two tickets were sent and three were parked, each for one value: `urgent` at 0.73 and at 0.54, and the tone of the spam at 0.77. It is one run of five tickets, not a measure of the model.
+
+### Choices that Claude made
+
+| Choice | Why, and what it costs |
+|---|---|
+| The filler calls `DecisionModel.decide` itself, and does not run a Pydantic AI agent. | Pydantic AI can turn an agent's output type into questions, but it refused the schema of a transaction, with its constants and its keys, and it words the questions itself. `decide` is its public call for one request, and each text stays a template of ours. A decision model has no tools, no loop and no retry, so an agent adds nothing here. |
+| One request for a turn: the values of every message are asked beside which message. | One pass of the model. The cost: questions whose answers are not read. |
+| An enumeration of the ontology is matched by its values, not by a name. | A charter's enumeration has no name. The cost: two enumerations of one ontology with the same values cannot both be used. |
+| A threshold, off unless it is given. | The probabilities are what a decision model gives that a language model does not. The cost: one number for every question. |
+| The probability of a pick is the model's probability of that option. | It says what it is. The answer's own `confidence` is not read. |
+| `Undecided` is permanent. | A decision model does not sample, so another ask of the same state gives the same answer. A deployment that finds otherwise moves the class to the other list. |
+| The filler is given its role. | To refuse, when it is made, a role that it cannot fill. The agent harness needs no such check. |
+| `ModelFiller` is the base of both fillers. | The turn as a context for prompts is the same for both. |
+
+### Known limits
+
+- **Only enumerations and Booleans.** A number on a scale, which such a model can score, is not asked for: a charter has no type for it.
+- **Nothing supplies a value that cannot be chosen.** A role that also needs a label or a time cannot be filled by a decision model, even when a function could give that value.
+- **The probabilities are not kept.** They are in the error of an unsure turn, and so in its parked entry; for a message that is sent they are gone. The receipt is not designed.
+- **One threshold for every question.**
 
 ## The agent harness: what Richard said before it was built
 

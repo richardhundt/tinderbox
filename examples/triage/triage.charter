@@ -1,0 +1,48 @@
+/// A support desk's first step: each ticket that comes in is sent to a
+/// queue or closed.  The role `triage` supplies only values that can be
+/// chosen: enumerations and a Boolean.  So a decision model can fill it.
+/// Public: what every enactment ends by binding, `tone` from Route or
+/// Close.  Private: what one branch alone binds.
+protocol Triage {
+  roles {
+    intake: Agent;
+    triage: Agent;
+    desk: Agent;
+  }
+
+  bindings {
+    ticket: String @key;
+    text: String;
+    tone: "calm" | "upset";
+    queue: "billing" | "technical" | "account" @private;
+    urgent: Boolean @private;
+    reason: "spam" | "duplicate" | "unrelated" @private;
+  }
+
+  messages {
+    /// A customer's ticket comes in.
+    intake -> triage.Open {
+      out ticket;
+      out text;
+    }
+
+    /// Send the ticket to the queue that handles it.
+    triage -> desk.Route {
+      in ticket;
+      in text;
+      out tone;
+      out queue;
+      out urgent;
+      nil reason;
+    }
+
+    /// Close a ticket that needs no work from the desk.
+    triage -> desk.Close {
+      in ticket;
+      in text;
+      out tone;
+      out reason;
+      nil queue;
+    }
+  }
+}

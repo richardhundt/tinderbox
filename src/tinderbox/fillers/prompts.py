@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from jinja2 import BaseLoader, ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined
 
 if TYPE_CHECKING:
-    from tinderbox.fillers.agent import TurnContext
+    from tinderbox.fillers.model import Offer, Supply, TurnContext
 
 DEFAULTS = Path(__file__).parent / "templates"
 """The folder of the templates that Tinderbox has."""
@@ -36,7 +36,7 @@ class Prompts:
     """The texts of one deployment.  A name that a template uses and the
     context does not have is an error, not an empty text."""
 
-    NAMES = ("instructions", "turn", "work", "decide", "closed", "refused")
+    NAMES = ("instructions", "turn", "work", "decide", "closed", "refused", "state", "choose", "value")
     """The templates: ``<name>.jinja``."""
 
     def __init__(self, *, directory: str | Path | None = None, templates: Mapping[str, str] | None = None) -> None:
@@ -82,3 +82,18 @@ class Prompts:
     def refused(self, context: TurnContext, why: str) -> str:
         """What the model is told when its answer is not taken."""
         return self.render("refused", context, why=why)
+
+    # -- for a decision model ----------------------------------------------------------
+
+    def state(self, context: TurnContext) -> str:
+        """What a decision model judges: the role, the brief and the record."""
+        return self.render("state", context)
+
+    def choose(self, context: TurnContext) -> str:
+        """The question of which message the role sends."""
+        return self.render("choose", context)
+
+    def value(self, context: TurnContext, offer: Offer, supply: Supply) -> str:
+        """The question of one value that a message supplies; it has
+        ``offer`` and ``supply``."""
+        return self.render("value", context, offer=offer, supply=supply)

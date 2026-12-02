@@ -1,4 +1,5 @@
-"""Fillers: what a role needs when a person or a language model fills it.
+"""Fillers: what a role needs when a person, a language model or a decision
+model fills it.
 
 A filler is handed a **turn**: the message templates that its role can
 send now in one enactment, and the record of the role.  It gives a
@@ -14,8 +15,13 @@ A role that a **language model** fills, the agent harness, on Pydantic AI:
     support = AgentFiller(protocol, model, tools=[...], prompts=Prompts(...))
     await support(turn)                               # a transaction, or ``NoMessage``
 
-``TRANSIENT`` and ``PERMANENT`` are the errors of that filler by kind, for
-the retry policy of a dispatcher.
+A role that a **decision model** fills, which can only choose:
+
+    triage = DecisionFiller(protocol, model, "triage", ontology={...}, threshold=0.6)
+    await triage(turn)                                # a transaction, or ``Undecided``
+
+``TRANSIENT`` and ``PERMANENT`` are the errors of those fillers by kind,
+for the retry policy of a dispatcher.
 
 A role that a function fills needs nothing from here: the function is the
 filler.
@@ -26,14 +32,18 @@ This piece imports flint-lang, Pydantic AI and Jinja.  It does not import
 the host: a turn is data.
 """
 
-from tinderbox.fillers.agent import PERMANENT, TRANSIENT, AgentFiller, ClosedToolset, NoMessage, Offer, Supply, TurnContext
+from tinderbox.fillers.agent import AgentFiller, ClosedToolset
+from tinderbox.fillers.decision import DecisionFiller
 from tinderbox.fillers.form import form, transaction
+from tinderbox.fillers.model import PERMANENT, TRANSIENT, ModelFiller, NoMessage, Offer, Supply, TurnContext, Undecided, Unsure
 from tinderbox.fillers.prompts import Prompts
 from tinderbox.fillers.turns import Turn, checked, kind, nullable, template_of
 
 __all__ = [
     "AgentFiller",
     "ClosedToolset",
+    "DecisionFiller",
+    "ModelFiller",
     "NoMessage",
     "Offer",
     "PERMANENT",
@@ -42,6 +52,8 @@ __all__ = [
     "TRANSIENT",
     "Turn",
     "TurnContext",
+    "Undecided",
+    "Unsure",
     "checked",
     "form",
     "kind",

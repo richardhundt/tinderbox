@@ -1,0 +1,8 @@
+The role '{{ role }}' in the protocol '{{ protocol }}' decides what it sends next.
+{% if brief %}
+
+{{ brief }}
+{% endif %}
+
+What the role has sent and received in this enactment:
+{{ record | json }}

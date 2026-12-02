@@ -1,0 +1,18 @@
+{
+  "enumerations": {
+    "Tone": [
+      {"value": "calm", "description": "The customer writes plainly."},
+      {"value": "upset", "description": "The customer is angry or distressed."}
+    ],
+    "Queue": [
+      {"value": "billing", "description": "Invoices, charges, payments and refunds."},
+      {"value": "technical", "description": "The product does not work as it should."},
+      {"value": "account", "description": "Signing in, passwords, and changes to an account."}
+    ],
+    "CloseReason": [
+      {"value": "spam", "description": "Advertising or abuse; not from a customer."},
+      {"value": "duplicate", "description": "The same customer already has a ticket for this."},
+      {"value": "unrelated", "description": "A real message that is not about our product."}
+    ]
+  }
+}

@@ -150,7 +150,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 1. This repository, its principles and this note. Done, 2026-12-02; the principles wait for Richard.
 2. The log: the port, and its SQLite implementation, tested alone. Done, 2026-12-02 (Richard: "Yes, build the log"); see "The log, built" below.
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
-4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The handler for a decision model is not built.
+4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The filler for a decision model is done, 2026-12-02 (Richard: "Build the decision-model handler"); see "The decision filler, built" below.
 5. The knowledge base: facts, full-text search, reads with receipts, the gate, the REST surface. Tested alone, with no host.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
@@ -309,6 +309,28 @@ After the second build Claude asked whether a turn should fail when a limit leav
 **Choices that Claude made, his to change.** A turn that waits to be asked again is not in the log. The operator is told by a function that the deployment gives, at least once. The policy has no library behind it.
 
 **Not built:** a release from outside the process of the host; an entry for a failure that is asked again.
+
+## The decision filler, built (2026-12-02)
+
+On Richard's word: "Build the decision-model handler".
+
+**What is there.**
+
+| Piece | What |
+|---|---|
+| `tinderbox.fillers.DecisionFiller` | A class on Pydantic AI's `DecisionModel`: one request for a turn, which asks which message and each value of each message; the picked message is sent with its picked values. The values are enumerations and Booleans, and a role that supplies anything else is refused when the filler is made. A threshold makes a pick of too little probability `Unsure`. |
+| `ontology=` | The platform's ontology shape: `enumerations`, each value with a description. An enumeration describes a value of the protocol when it has exactly its values. |
+| `tinderbox.fillers.ModelFiller` | The base of the two fillers that a model drives; `model.py` also has their errors and the two lists by kind. `Undecided` is permanent. |
+| Three templates | `state`, `choose` and `value`, replaced as the others are. |
+| `examples/triage/` | A charter that a decision model can fill, its ontology, and five tickets. |
+
+**Run.** 122 tests in all, about 10 seconds; pyright finds nothing. Eleven tests of DEC-1 to DEC-11 ([fillers.md](fillers.md)), one of them over HTTP to a server on the same machine. Eleven deliberate breaks each fail a test. By hand, against Richard's decision model: five tickets sorted in 4 seconds, each to a queue or a reason that fits; with a threshold of 0.9, three of the five were parked.
+
+**Found on the way.** Pydantic AI maps an agent's output type onto a decision model's questions by itself. It refused the JSON Schema of a transaction, so the filler calls the model's `decide` and writes the questions from templates.
+
+**An idea of his, the same day, not acted on.** "Wild idea: use Pydantic + python's `Protocol` to describe a Fint protocol entirely in python using python's type system and annotations. Add this as `pydantic-ai-protocols` to the pydantic ecosystem runnable by the engine." Claude's first remark: with each message a Pydantic model, Pydantic AI's own mapping would serve a language model and a decision model alike, and both fillers would be smaller.
+
+**Not built:** a value on a scale; a function that supplies what a model cannot choose; the receipt with the probabilities.
 
 ## How decisions are kept
 

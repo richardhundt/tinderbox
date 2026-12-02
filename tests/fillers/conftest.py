@@ -4,6 +4,7 @@ each shape of value, and turns of both."""
 from __future__ import annotations
 
 import importlib.util
+import json
 from collections.abc import Iterator
 from html.parser import HTMLParser
 from pathlib import Path
@@ -79,6 +80,18 @@ def refund(desk: ModuleType) -> Protocol:
 @pytest.fixture(scope="session")
 def shapes() -> Protocol:
     return ProtocolDocument.from_json(Charters().documents(SHAPES)["Shapes"]).protocol
+
+
+@pytest.fixture(scope="session")
+def triage() -> Protocol:
+    """The protocol of ``examples/triage``: a role that a decision model can fill."""
+    source = (ROOT / "examples" / "triage" / "triage.charter").read_text(encoding="utf-8")
+    return ProtocolDocument.from_json(Charters().documents(source)["Triage"]).protocol
+
+
+@pytest.fixture(scope="session")
+def ontology() -> dict[str, Any]:
+    return json.loads((ROOT / "examples" / "triage" / "ontology.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
