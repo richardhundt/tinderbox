@@ -8,17 +8,22 @@ version = "0.0.1"
 requires-python = ">=3.13"
 description = "Tinderbox: a host with a durable log, role fillers and a knowledge base, for the protocols of flint-lang"
 # The log needs nothing but the standard library.  The agent harness is on
-# Pydantic AI, and its prompts are Jinja templates.  flint-lang is installed
-# from its checkout (README.md) and is not named here yet.
+# Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
+# Pydantic, and over HTTP on FastAPI.  flint-lang is installed from its
+# checkout (README.md) and is not named here yet.
 dependencies = [
+  "fastapi>=0.115",
   "jinja2>=3.1",
+  "pydantic>=2.10",
   "pydantic-ai-slim[openai]>=2.77",
 ]
 
 [project.optional-dependencies]
 # jsonschema is for the tests only: they hold the schema of a model's answer
-# to what the reader of the answer takes.  No piece runs a schema.
+# to what the reader of the answer takes.  No piece runs a schema.  httpx is
+# what FastAPI's test client speaks through.
 test = [
+  "httpx>=0.27",
   "jsonschema>=4.23",
   "pytest>=8",
   "pytest-asyncio>=1.5",

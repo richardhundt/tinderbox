@@ -12,7 +12,7 @@ Read this before any design discussion and before changing behaviour.
 6. **The knowledge base never changes what a role may send.** Only the record does.
 7. **One gate.** Each read and each write of the knowledge base goes through it. Who may submit as a role is the host's question, and what a role knows is the protocol's. The three are not mixed.
 8. **Time is the offset in the log.** A read of the knowledge base returns a receipt, and the host keeps it beside the transaction. "As of an offset" is answered by applying the log again.
-9. **A tenant is a directory.** No query has a tenant filter.
+9. **No tenants.** A deployment is one directory, with a file for each store; whoever wants two runs two (Richard, 2026-12-02: "multi-tenancy is not a requirement for Tinderbox"). No row has a tenant column, and no query a tenant filter.
 10. **Lite.** One implementation, in Python. SQLite. Prefer leaving out to adding. Nothing comes over from the platform because the platform had it.
     **Familiar tools** (Richard, 2026-12-02; this replaces "the standard library where it does the work", which was Claude's and which he did not want): a well-known library comes before a thing of our own. Pydantic AI, Pydantic and FastAPI are named. Classes that a deployment can subclass, not nested functions. Every text that a model is shown can be replaced without editing a source. Coroutines first.
 11. **A check across pieces is a finding.** It is a function that returns data, and a deployment can require it. It is not a refusal that welds two pieces.

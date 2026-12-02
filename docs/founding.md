@@ -122,6 +122,8 @@ Proposed and not designed: one form of statement, which pairs an action with dat
 
 A tenant has a log and a knowledge-base file of its own. No query has a tenant filter, and no row has a tenant column.
 
+**Corrected 2026-12-02 (Richard):** "multi-tenancy is not a requirement for Tinderbox. This is the "lite" version, after all." So there is no tenant here at all: a deployment is one directory, with a file for each store. Whoever wants two runs two. What stands: no row has a tenant column and no query a tenant filter.
+
 ## What is left out
 
 Not built unless Richard asks for it: a second plane in another language; a database that every component shares; a bi-temporal model; a control plane of declared resources; the ontology life cycle; the Studio; every upload made into a PDF; A2A and AG-UI.
@@ -135,11 +137,11 @@ Learned there, and carried over as principles: the log comes first and every oth
 ## Open, in the order they block work
 
 1. **The name of the package and its layout.** flint-lang's distribution is `flint`, a namespace with no module at the top. Claude's lean: the distribution `flint-lite`, and one import package for each piece, so that no piece can import another by accident. **Built that way on 2026-12-02, as Claude's choice:** Richard was asked with the first step and answered "Yes, build the log", with no word on the name. The distribution was `flint-lite`; the pieces were packages under `flint_lite`, which had no module at the top; a test holds that no piece imports another (`tests/test_pieces.py`). It is his to change, and a rename now touches one package. **Richard, later the same day: "Yeah, we'll change the name. I can't think of one yet. Any ideas?"** Claude offered Tinderbox (its lean), Hearth, Firesteel, Chert and Ember, none checked for a clash. **Decided by Richard the same day: "Tinderbox it is."** Applied at once: the distribution is `tinderbox`, the pieces are packages under `tinderbox`, and the documents say Tinderbox. The layout is as it was: one package for each piece, no module at the top. Not checked: whether another project has the name. The form of an entry is named `host.entry/1`, without the project's name, so that a rename does not change what is in a log.
-2. **One log or two.** The host's entries and the knowledge base's writes can be two streams, each owned by its component, with the bridge between them. Or one log for a tenant. Claude's lean: two streams, because the knowledge base is to stand alone.
+2. **One log or two.** The host's entries and the knowledge base's writes can be two streams, each owned by its component, with the bridge between them. Or one log for a tenant. Claude's lean: two streams, because the knowledge base is to stand alone. **Settled 2026-12-02 (Richard):** the knowledge base has no log at all. Where the truth lives is "a broader system design question", and the knowledge base does not "know or care".
 3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed. A second form, `host.turn/1`, has a turn that is parked or released (2026-12-02, at Richard's word: "Write it to the log").
 4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent. **Decided by Richard, 2026-12-02: its role's record.** He was asked with three options (templates only; the role's record; the record and the role's messages in the order they came) and chose "Its role's record". The host keeps one record for each role, with only what that role sent or received, so the record tells a filler nothing that its role has not seen. Built the same day: a turn ([fillers.md](fillers.md)).
 5. **How a deployment says which facts an accepted message makes.** The platform had `project` blocks in a charter; flint-lang left them out.
-6. **The statements of the gate**, and whether the host uses the same form.
+6. **The statements of the gate**, and whether the host uses the same form. **Discussed 2026-12-02, not built:** a role of a protocol is the role of the gate ("Why can't they just mean the same thing?"); a grant is a scope `noun:verb` on a type of the ontology; the gate knows no principal, "Some outer layer does"; it is "not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else", with scopes outside any protocol as a convenience. Access to one's own data is parked by him: it "leads inevitably to row-level access control".
 7. **Transport between two hosts.** The first version can run every role on one host.
 8. **Whether the platform's rules engine comes over** as a kind of role filler.
 9. **The licence.** flint-lang is Apache-2.0.
@@ -151,7 +153,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 2. The log: the port, and its SQLite implementation, tested alone. Done, 2026-12-02 (Richard: "Yes, build the log"); see "The log, built" below.
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
 4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The filler for a decision model is done, 2026-12-02 (Richard: "Build the decision-model handler"); see "The decision filler, built" below.
-5. The knowledge base: facts, full-text search, reads with receipts, the gate, the REST surface. Tested alone, with no host.
+5. The knowledge base: entities and relationships held to an ontology, lists, a search by trigrams, the REST surface. Tested alone, with no host. Done, 2026-12-02 (Richard: "bring the parser over and build the knowledge base"); see "The knowledge base, built" below. Its scope was narrowed in the talk before: no log, no receipts and no gate inside it. The gate is a piece of its own, not built.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
 
@@ -331,6 +333,32 @@ On Richard's word: "Build the decision-model handler".
 **An idea of his, the same day, not acted on.** "Wild idea: use Pydantic + python's `Protocol` to describe a Fint protocol entirely in python using python's type system and annotations. Add this as `pydantic-ai-protocols` to the pydantic ecosystem runnable by the engine." Claude's first remark: with each message a Pydantic model, Pydantic AI's own mapping would serve a language model and a decision model alike, and both fillers would be smaller.
 
 **Not built:** a value on a scale; a function that supplies what a model cannot choose; the receipt with the probabilities.
+
+## The knowledge base, built (2026-12-02)
+
+Richard asked to see the shape first. The talk changed it more than once, and what was built is what he settled; [knowledge.md](knowledge.md) has his words beside each point.
+
+| Claude proposed | He said, and what was built |
+|---|---|
+| Triples with a kind on each value, then "SPO, not EAV" | "EAV + link table?" Entities, attributes and links: Claude's verdict for it, and his "Agreed" to its one price, a set of plain values. |
+| An argument from what SQLite does with one untyped column | "I don't want to assume that SQLite will be running in production for all users." A store port, with a column of its own type for text and for numbers. |
+| A log of its own, the file a projection of it | "Why does the knowledge base need a log? [...] are we inventing a WAL?" Then: "it's a source of truth question. I don't think the knowledge base should know or care". No log. |
+| Values with no ontology | "given an ontology, let me read and write entities and their relationships without having to project the ontology into DDL statements and a fixed table-per-type schema. That's really all it should know." The ontology is the schema. |
+| The gate inside it | In front of it, a piece of its own. Each of the log, the access rules and the knowledge base is "cleanly replaceable by a different store without interfering with the other two", each in its own file: "That's good hygiene. It'll keep us honest." |
+| A search of whole words | "What about ngram tokenizers [...]? I'd avoid stemming or anything language specific". By trigrams, folded by us. |
+| Conditions as a list of our own | "If there's an off-the-shelf PostgREST library we can use, wouldn't that make more sense instead of inventing our own?" None was found for Python; the platform's parser came over at his word. |
+
+Also his, the same day: "multi-tenancy is not a requirement for Tinderbox" (recorded above, under "A tenant is a directory").
+
+**What is there.** The piece `tinderbox.knowledge`: `Ontology` in the platform's shape; `KnowledgeBase` with `put`, `patch`, `delete`, `get`, `find`, `link`, `unlink`, `links`, `neighbours`, `search` and `apply`, a batch that is made whole or not at all; the `Store` port and `SqliteStore` with three tables and a trigram index, in a file of its own; the platform's PostgREST parser and what a parsed query means for an ontology; `api.create_app(view)` on FastAPI.
+
+**Run.** 165 tests in all, about 11 seconds; pyright finds nothing. 43 of them are the knowledge base's: ONT-1 to 4, KB-1 to 9, FIND-1 to 8, SEARCH-1 to 6, STORE-1 to 8 and REST-1 to 8. Eighteen deliberate breaks each fail a test. No model and no network is used.
+
+**Lines.** Source 1,590 in nine files, of which the parser that came over is 350. Tests 762 in five files. `knowledge.md` 205.
+
+**Dependencies.** `fastapi` (MIT) and `pydantic` (MIT), which Pydantic AI already brought; `httpx` (BSD) for the tests.
+
+**Not built:** the gate; the bridge from the host's log; a second store; a history. The agent harness's tools do not read the knowledge base yet: nothing puts the two together.
 
 ## How decisions are kept
 
