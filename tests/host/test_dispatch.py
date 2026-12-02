@@ -1,9 +1,11 @@
-"""Dispatch by the log (``docs/host.md``, DISP-1 to DISP-11)."""
+"""Dispatch by the log (``docs/host.md``, DISP-1 to DISP-22)."""
 
 from __future__ import annotations
 
-import itertools
+import asyncio
 import threading
+import time
+from contextlib import aclosing
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -14,7 +16,7 @@ from flint.document import ProtocolDocument
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.host import Asked, Dispatcher, Host, Turn
+from tinderbox.host import Asked, Dispatcher, Host, RetryPolicy, Turn
 from tinderbox.log import SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -38,6 +40,18 @@ def ping() -> Protocol:
     return ProtocolDocument.from_json(Charters().documents(PING)["Ping"]).protocol
 
 
+async def asked_by(dispatcher: Dispatcher, limit: int | None = None, *, idle: float | None = 0.0) -> list[Asked]:
+    """What *dispatcher* asks when it runs: each ask to the end of the log,
+    or the first *limit* of them."""
+    found: list[Asked] = []
+    async with aclosing(dispatcher.run(idle=idle)) as run:
+        async for asked in run:
+            found.append(asked)
+            if len(found) == limit:
+                break
+    return found
+
+
 def desk_host(log: SqliteLog, refund: Protocol) -> Host:
     return Host(log, [(refund, role) for role in ROLES])
 
@@ -53,26 +67,26 @@ def entries(log: SqliteLog) -> list[dict[str, Any]]:
     return [kept.value for kept in log.read(0, 10_000)]
 
 
-def test_disp_1_at_its_start_a_dispatcher_asks_each_role_that_has_a_message_enabled(
+async def test_disp_1_at_its_start_a_dispatcher_asks_each_role_that_has_a_message_enabled(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = desk_host(log, refund)
     desk.begin(host, refund, 2)
     # Two returns were begun before there was a dispatcher.  Support can answer both.
     dispatcher = Dispatcher(host, log, desk.fillers(refund))
-    first = list(itertools.islice(dispatcher.run(), 2))
+    first = await asked_by(dispatcher, 2)
     assert [sent(asked) for asked in first] == [(None, "support", "Approve"), (None, "support", "Reject")]
     assert [asked["keys"] for asked in first] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
     assert first[0]["protocol"] == refund.content_hash
 
 
-def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_its_cause(
+async def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_its_cause(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, desk.fillers(refund))
     desk.begin(host, refund, 1)
-    asks = list(dispatcher.run())
+    asks = await asked_by(dispatcher)
     # The whole return, from the one message that began it.  Each cause is the entry that the role received.
     assert [sent(asked) for asked in asks] == [
         (1, "support", "Approve"), (3, "customer", "Ship"), (5, "carrier", "Received"), (7, "support", "Refund"),
@@ -84,11 +98,11 @@ def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_its_ca
         assert (cause["kind"], cause["role"]) == ("received", asked["role"])
         assert asked["submitted"] is not None and asked["submitted"]["offset"] is not None
         assert written[asked["submitted"]["offset"]]["envelope"] == {"cause": asked["cause"]}
-    assert list(dispatcher.run()) == []
+    assert await asked_by(dispatcher) == []
     assert Engine(refund).done(desk.whole(refund, log)["R-1"])
 
 
-def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_of_its_record(
+async def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_of_its_record(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     seen: list[list[str]] = []
@@ -100,29 +114,29 @@ def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_of_its
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, fillers)
     desk.begin(host, refund, 1)
-    asks = list(dispatcher.run())
+    asks = await asked_by(dispatcher)
     # Support approved; the customer can ship, was asked once, and sent nothing.  The log ends there.
     assert [sent(asked) for asked in asks] == [(1, "support", "Approve"), (3, "customer", None)]
     assert seen == [["Ship"]]
-    assert list(dispatcher.run()) == [] and list(dispatcher.run()) == []
+    assert await asked_by(dispatcher) == [] and await asked_by(dispatcher) == []
     assert seen == [["Ship"]]
 
 
-def test_disp_4_a_role_with_no_filler_is_not_asked_and_what_is_submitted_for_it_is_an_entry_like_any_other(
+async def test_disp_4_a_role_with_no_filler_is_not_asked_and_what_is_submitted_for_it_is_an_entry_like_any_other(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, [filler for filler in desk.fillers(refund) if filler[1] != "support"])
     desk.begin(host, refund, 1)
-    assert list(dispatcher.run()) == []
+    assert await asked_by(dispatcher) == []
     # A person decides for support, by another way than the dispatcher.
     (turn,) = host.turns(refund.content_hash, "support")
     host.submit("support", Engine.fill(turn["templates"][0], {"decision": "approved", "label": "L-1"}), envelope={"by": "a person"})
-    assert [sent(asked) for asked in dispatcher.run()] == [(3, "customer", "Ship"), (5, "carrier", "Received")]
+    assert [sent(asked) for asked in await asked_by(dispatcher)] == [(3, "customer", "Ship"), (5, "carrier", "Received")]
     assert [[t["message"] for t in turn["templates"]] for turn in host.turns(refund.content_hash, "support")] == [["Escalate", "Refund"]]
 
 
-def test_disp_5_dispatch_does_not_begin_an_enactment(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_5_dispatch_does_not_begin_an_enactment(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     asked: list[Turn] = []
 
     def customer(turn: Turn) -> None:
@@ -132,7 +146,7 @@ def test_disp_5_dispatch_does_not_begin_an_enactment(log: SqliteLog, refund: Pro
     dispatcher = Dispatcher(host, log, [(refund, "customer", customer)])
     # The customer can begin a return at any time.  That is not a turn that a dispatcher gives.
     assert host.opening(refund.content_hash, "customer") is not None
-    assert list(dispatcher.run()) == [] and asked == [] and log.end() == 0
+    assert await asked_by(dispatcher) == [] and asked == [] and log.end() == 0
 
 
 def pinger(turn: Turn) -> Any:
@@ -142,7 +156,7 @@ def pinger(turn: Turn) -> Any:
     return Engine.fill(template, {"n": rounds + 1, "note": f"ping {rounds + 1}"})
 
 
-def test_disp_6_a_role_that_can_send_again_after_its_own_message_is_asked_again(log: SqliteLog, ping: Protocol) -> None:
+async def test_disp_6_a_role_that_can_send_again_after_its_own_message_is_asked_again(log: SqliteLog, ping: Protocol) -> None:
     found = ping.content_hash
     host = Host(log, [(ping, "a"), (ping, "b")])
     dispatcher = Dispatcher(host, log, [(ping, "a", pinger)])
@@ -150,26 +164,26 @@ def test_disp_6_a_role_that_can_send_again_after_its_own_message_is_asked_again(
     assert opening is not None
     host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
     # Each ping is caused by the entry of the one before: the role's own message changed its record.
-    asks = list(itertools.islice(dispatcher.run(), 5))
+    asks = await asked_by(dispatcher, 5)
     assert [sent(asked) for asked in asks] == [(0, "a", "Ping"), (2, "a", "Ping"), (4, "a", "Ping"), (6, "a", "Ping"), (8, "a", "Ping")]
     assert [e["message"]["keys"]["n"] for e in entries(log) if e["kind"] == "sent" and e["message"]["message"] == "Ping"] == [1, 2, 3, 4, 5]
     # It does not stop by itself: the protocol lets the role send, so it is asked.  Three more.
-    assert [asked["cause"] for asked in itertools.islice(dispatcher.run(), 3)] == [10, 12, 14]
+    assert [asked["cause"] for asked in await asked_by(dispatcher, 3)] == [10, 12, 14]
     assert log.end() == 18
 
 
-def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
     path = tmp_path / "log.sqlite"
     with SqliteLog.create(path) as log:
         host = desk_host(log, refund)
         dispatcher = Dispatcher(host, log, desk.fillers(refund))
         desk.begin(host, refund, 2)
-        assert [sent(asked) for asked in itertools.islice(dispatcher.run(), 2)] == [(1, "support", "Approve"), (3, "support", "Reject")]
+        assert [sent(asked) for asked in await asked_by(dispatcher, 2)] == [(1, "support", "Approve"), (3, "support", "Reject")]
         # The process ends here, with the customer of R-1 not yet asked to ship.
     with SqliteLog.open(path) as log:
         host = desk_host(log, refund)
         again = Dispatcher(host, log, desk.fillers(refund))
-        assert [sent(asked) for asked in again.run()] == [
+        assert [sent(asked) for asked in await asked_by(again)] == [
             (None, "customer", "Ship"), (9, "carrier", "Received"), (11, "support", "Refund"), (13, "payments", "Refunded"),
         ]
         messages = [(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in entries(log) if e["kind"] == "sent"]
@@ -178,7 +192,7 @@ def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, refund:
         assert all(engine.done(record) for record in desk.whole(refund, log).values())
 
 
-def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_filler_is_not_asked_again(
+async def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_filler_is_not_asked_again(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     calls = 0
@@ -191,15 +205,15 @@ def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_filler_is_no
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, [(refund, "support", careless)])
     desk.begin(host, refund, 1)
-    (asked,) = dispatcher.run()
+    (asked,) = await asked_by(dispatcher)
     assert asked["submitted"] == {
         "outcome": {"outcome": "malformed", "problems": [{"problem": "wrong type", "at": ["out", "decision"]}]}, "offset": None, "delivery": None,
     }
     # Nothing was written, so no record changed, so nobody is asked.
-    assert list(dispatcher.run()) == [] and calls == 1 and log.end() == 2
+    assert await asked_by(dispatcher) == [] and calls == 1 and log.end() == 2
 
 
-def test_disp_9_a_filler_is_given_for_a_role_that_the_host_takes_and_once(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_9_a_filler_is_given_for_a_role_that_the_host_takes_and_once(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, "customer"), (refund, "support")])
     support = next(filler for filler in desk.fillers(refund) if filler[1] == "support")
     with pytest.raises(ValueError, match="does not take the role 'carrier'"):
@@ -212,24 +226,24 @@ def test_disp_9_a_filler_is_given_for_a_role_that_the_host_takes_and_once(log: S
         Dispatcher(host, log, [("Refund", "support", support[2])])  # type: ignore[list-item]
 
 
-def test_disp_10_a_dispatcher_that_waits_is_woken_by_an_entry(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_10_a_dispatcher_that_waits_is_woken_by_an_entry(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, desk.fillers(refund))
     # Nothing is in the log.  A return is begun a moment later, from another thread.
     timer = threading.Timer(0.2, desk.begin, args=(host, refund, 1))
     timer.start()
     try:
-        asks = list(dispatcher.run(idle=1.0))
+        asks = await asked_by(dispatcher, idle=1.0)
     finally:
         timer.join(10.0)
     assert [sent(asked)[2] for asked in asks] == ["Approve", "Ship", "Received", "Refund", "Refunded"]
 
 
-def test_disp_11_two_returns_at_once_each_go_to_their_end(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_11_two_returns_at_once_each_go_to_their_end(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
     dispatcher = Dispatcher(host, log, desk.fillers(refund))
     desk.begin(host, refund, 3)
-    asks = list(dispatcher.run())
+    asks = await asked_by(dispatcher)
     by_return: dict[str, list[str | None]] = {}
     for asked in asks:
         by_return.setdefault(asked["keys"]["returnId"], []).append(sent(asked)[2])
@@ -243,12 +257,12 @@ def test_disp_11_two_returns_at_once_each_go_to_their_end(log: SqliteLog, refund
     assert all(written[asked["cause"]]["message"]["keys"]["returnId"] == asked["keys"]["returnId"] for asked in asks)  # type: ignore[index]
 
 
-def test_disp_12_a_filler_is_asked_once_for_a_record_that_two_entries_made(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_12_a_filler_is_asked_once_for_a_record_that_two_entries_made(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
     with SqliteLog.create(tmp_path / "one.sqlite") as log:
         host = desk_host(log, refund)
         dispatcher = Dispatcher(host, log, desk.fillers(refund))
         desk.begin(host, refund, 1)
-        list(dispatcher.run())
+        await asked_by(dispatcher)
         to_support = [e["message"] for e in entries(log) if e["kind"] == "received" and e["role"] == "support"]
     seen: list[list[str]] = []
 
@@ -260,7 +274,271 @@ def test_disp_12_a_filler_is_asked_once_for_a_record_that_two_entries_made(tmp_p
         dispatcher = Dispatcher(back, log, [(refund, "support", watcher)])
         # Two messages for support arrive from another host before the dispatcher runs.
         assert [back.receive(message)["offset"] for message in to_support] == [0, 1]
-        asks = list(dispatcher.run())
+        asks = await asked_by(dispatcher)
     # At the first entry the record has both messages already.  The second entry asks nobody again.
     assert [asked["cause"] for asked in asks] == [0]
     assert seen == [["Received", "RequestReturn"]]
+
+
+class Down(Exception):
+    """The error by which a filler of these tests says that its turn failed for now."""
+
+
+class Refused(Down):
+    """The error by which a filler says that its turn cannot go well until somebody changes something."""
+
+
+QUICK = RetryPolicy(transient=(Down,), permanent=(Refused,), attempts=3, delay=0.01, factor=2.0, longest=1.0)
+"""A policy for the tests: three asks, with waits of a hundredth of a second and of two."""
+
+
+def failing(desk: ModuleType, errors: list[Exception]) -> tuple[Any, list[float]]:
+    """A filler of support that raises the next of *errors* while there is
+    one, and then fills as ``desk.py`` does; and the time of each ask."""
+    times: list[float] = []
+
+    def support(turn: Turn) -> Any:
+        times.append(time.monotonic())
+        if len(errors) > 0:
+            raise errors.pop(0)
+        return desk.support(turn)
+
+    return support, times
+
+
+def desk_dispatcher(host: Host, log: SqliteLog, refund: Protocol, desk: ModuleType, support: Any, **more: Any) -> Dispatcher:
+    others = [filler for filler in desk.fillers(refund) if filler[1] != "support"]
+    return Dispatcher(host, log, [*others, (refund, "support", support)], **more)
+
+
+async def test_disp_13_an_error_that_the_policy_does_not_name_comes_out_of_run_and_a_second_run_goes_on(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = desk_host(log, refund)
+    support, _ = failing(desk, [Down("the model was not reached")])
+    careless = desk_dispatcher(host, log, refund, desk, support)
+    desk.begin(host, refund, 1)
+    with pytest.raises(Down):
+        await asked_by(careless)
+    assert await asked_by(careless) == [] and careless.parked() == [] and log.end() == 2
+
+
+async def test_disp_14_a_filler_is_a_coroutine_function_or_a_plain_one(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    waited = 0
+
+    async def support(turn: Turn) -> Any:
+        nonlocal waited
+        await asyncio.sleep(0)
+        waited += 1
+        return desk.support(turn)
+
+    host = desk_host(log, refund)
+    others = [filler for filler in desk.fillers(refund) if filler[1] != "support"]
+    dispatcher = Dispatcher(host, log, [*others, (refund, "support", support)])
+    desk.begin(host, refund, 1)
+    asks = await asked_by(dispatcher)
+    assert [sent(asked)[1:] for asked in asks if asked["submitted"] is not None] == [
+        ("support", "Approve"), ("customer", "Ship"), ("carrier", "Received"), ("support", "Refund"), ("payments", "Refunded"),
+    ]
+    assert waited == 2 and Engine(refund).done(desk.whole(refund, log)["R-1"])
+
+
+async def test_disp_15_a_transient_failure_is_asked_again_under_the_policy_later_each_time(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = desk_host(log, refund)
+    support, times = failing(desk, [Down("not reached"), Down("still not reached")])
+    dispatcher = desk_dispatcher(host, log, refund, desk, support, policy=QUICK)
+    desk.begin(host, refund, 1)
+    asks = await asked_by(dispatcher)
+    first, second, third = asks[:3]
+    assert first["failed"] == {"error": "Down", "why": "not reached", "kind": "transient", "again": 0.01}
+    assert second["failed"] == {"error": "Down", "why": "still not reached", "kind": "transient", "again": 0.02}
+    assert [asked["attempt"] for asked in (first, second, third)] == [1, 2, 3] and third["failed"] is None
+    # Each ask is of the same turn, with the same cause, and each wait is as long as the policy says or longer.
+    assert {(asked["cause"], asked["role"], asked["keys"]["returnId"]) for asked in (first, second, third)} == {(1, "support", "R-1")}
+    assert times[1] - times[0] >= 0.01 and times[2] - times[1] >= 0.02
+    # The message that came at the third ask says so, and the return goes to its end: run did not end while a turn waited.
+    assert third["submitted"] is not None and third["submitted"]["offset"] is not None
+    assert entries(log)[third["submitted"]["offset"]]["envelope"] == {"cause": 1, "attempt": 3}
+    assert Engine(refund).done(desk.whole(refund, log)["R-1"]) and dispatcher.parked() == []
+
+
+async def test_disp_16_a_transient_failure_that_the_policy_gives_up_is_parked_and_the_operator_is_told(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = desk_host(log, refund)
+    told: list[Any] = []
+    support, times = failing(desk, [Down(f"not reached, {number}") for number in range(1, 10)])
+    dispatcher = desk_dispatcher(host, log, refund, desk, support, policy=QUICK, escalate=told.append)
+    desk.begin(host, refund, 1)
+    asks = await asked_by(dispatcher)
+    # Three asks, as the policy says, and no fourth.
+    assert [(asked["attempt"], asked["failed"]["again"]) for asked in asks if asked["failed"] is not None] == [(1, 0.01), (2, 0.02), (3, None)]
+    assert len(times) == 3
+    parked = {"protocol": refund.content_hash, "role": "support", "keys": {"returnId": "R-1"}, "cause": 1,
+              "error": "Down", "why": "not reached, 3", "reason": "exhausted", "attempts": 3}  # fmt: skip
+    assert told == [parked] and dispatcher.parked() == [parked]
+    # That the turn is parked is an entry in the log, after the opening, and the host wrote it.
+    assert entries(log)[2] == {"form": "host.turn/1", "kind": "parked", **parked} and log.end() == 3
+    # A parked turn is not asked again by this dispatcher.
+    assert await asked_by(dispatcher) == [] and len(times) == 3
+
+
+async def test_disp_17_a_permanent_failure_is_parked_at_once_and_the_permanent_classes_are_asked_first(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = desk_host(log, refund)
+    told: list[Any] = []
+
+    async def tell(parked: Any) -> None:
+        told.append(parked)
+
+    # ``Refused`` is a subclass of ``Down``, which is transient: it is permanent all the same.
+    support, times = failing(desk, [Refused("the key is not taken")])
+    dispatcher = desk_dispatcher(host, log, refund, desk, support, policy=QUICK, escalate=tell)
+    desk.begin(host, refund, 1)
+    (asked,) = await asked_by(dispatcher)
+    assert asked["failed"] == {"error": "Refused", "why": "the key is not taken", "kind": "permanent", "again": None}
+    assert len(times) == 1 and [(one["reason"], one["attempts"]) for one in told] == [("permanent", 1)]
+
+    # A second dispatcher on the same host, and the operator releases the turn before it runs: it has nothing to tell.
+    heard: list[Any] = []
+    later = desk_dispatcher(host, log, refund, desk, support, policy=QUICK, escalate=heard.append)
+    assert later.release(refund.content_hash, "support", {"returnId": "R-1"})
+    asks = await asked_by(later)
+    assert heard == [] and asks[0]["failed"] is None and Engine(refund).done(desk.whole(refund, log)["R-1"])
+
+
+async def test_disp_18_the_operator_releases_a_parked_turn_and_it_is_asked_as_one_that_did_not_fail(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = desk_host(log, refund)
+    support, _ = failing(desk, [Refused("the key is not taken")])
+    dispatcher = desk_dispatcher(host, log, refund, desk, support, policy=QUICK)
+    desk.begin(host, refund, 1)
+    await asked_by(dispatcher)
+    found = refund.content_hash
+    assert not dispatcher.release(found, "support", {"returnId": "R-2"}) and not dispatcher.release(found, "customer", {"returnId": "R-1"})
+    # The operator has changed what was wrong, and releases the turn.
+    assert dispatcher.release(found, "support", {"returnId": "R-1"}) and dispatcher.parked() == []
+    assert entries(log)[3] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-1"}}
+    asks = await asked_by(dispatcher)
+    assert (asks[0]["role"], asks[0]["cause"], asks[0]["attempt"], asks[0]["failed"]) == ("support", None, 1, None)
+    assert Engine(refund).done(desk.whole(refund, log)["R-1"])
+
+
+async def test_disp_19_a_parked_turn_stays_parked_for_a_new_host_and_a_new_dispatcher_and_the_operator_is_told_again(
+    tmp_path: Path, refund: Protocol, desk: ModuleType
+) -> None:
+    found = refund.content_hash
+    with SqliteLog.create(tmp_path / "log.sqlite") as log:
+        host = desk_host(log, refund)
+        support, _ = failing(desk, [Refused("the key is not taken")])
+        dispatcher = desk_dispatcher(host, log, refund, desk, support, policy=QUICK)
+        desk.begin(host, refund, 2)
+        await asked_by(dispatcher)
+        (parked,) = dispatcher.parked()
+        assert (parked["keys"], parked["reason"]) == ({"returnId": "R-1"}, "permanent")
+    # Another process: a new host on the same log, and a new dispatcher.
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        host = desk_host(log, refund)
+        assert host.parked() == [parked]
+        told: list[Any] = []
+        support, times = failing(desk, [])
+        again = desk_dispatcher(host, log, refund, desk, support, policy=QUICK, escalate=told.append)
+        # The parked turn is not asked, and the operator is told of it again.  Nothing else is left to ask.
+        assert await asked_by(again) == [] and times == [] and told == [parked]
+        assert await asked_by(again) == [] and told == [parked]
+        # The operator releases it, and the return goes to its end.
+        assert again.release(found, "support", {"returnId": "R-1"})
+        asks = await asked_by(again)
+        assert (asks[0]["role"], asks[0]["attempt"], asks[0]["failed"]) == ("support", 1, None)
+        records = desk.whole(refund, log)
+        assert all(Engine(refund).done(record) for record in records.values()) and sorted(records) == ["R-1", "R-2"]
+    # And a third process finds nothing parked.
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        assert desk_host(log, refund).parked() == []
+
+
+async def test_disp_20_a_change_of_the_record_is_a_new_turn_and_what_failed_before_is_not_counted(log: SqliteLog, ping: Protocol) -> None:
+    # In ``Ping`` the record of ``a`` changes with each of its own messages.  A turn fails twice and goes
+    # well at the third ask; the next turn, of the changed record, begins at 1 again.
+    host = Host(log, [(ping, "a"), (ping, "b")])
+    errors: list[Exception] = [Down("1"), Down("2")]
+    sent_notes = 0
+
+    def a(turn: Turn) -> Any:
+        nonlocal sent_notes
+        if len(errors) > 0:
+            raise errors.pop(0)
+        sent_notes += 1
+        template = next(template for template in turn["templates"] if template["message"] == "Ping")
+        return Engine.fill(template, {"n": sent_notes, "note": "again"})
+
+    dispatcher = Dispatcher(host, log, [(ping, "a", a)], policy=QUICK)
+    opening = host.opening(ping.content_hash, "a")
+    assert opening is not None
+    host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
+    asks = await asked_by(dispatcher, 5)
+    assert [asked["attempt"] for asked in asks] == [1, 2, 3, 1, 1]
+    assert [asked["failed"] is None for asked in asks] == [False, False, True, True, True]
+
+    # A policy that is not one is an error.
+    with pytest.raises(ValueError, match="once or more"):
+        RetryPolicy(attempts=0)
+    with pytest.raises(ValueError, match="the longest wait no shorter than the delay"):
+        RetryPolicy(delay=5.0, longest=1.0)
+    assert [RetryPolicy(delay=1.0, factor=2.0, longest=5.0).wait(attempt) for attempt in (1, 2, 3, 4)] == [1.0, 2.0, 4.0, 5.0]
+
+
+async def test_disp_21_a_turn_that_waits_to_be_asked_again_is_dropped_when_its_record_changes(log: SqliteLog, ping: Protocol) -> None:
+    host = Host(log, [(ping, "a"), (ping, "b")])
+    asked_with: list[int] = []
+
+    def a(turn: Turn) -> Any:
+        asked_with.append(len(turn["record"]["cells"]))
+        if len(asked_with) == 1:
+            raise Down("not reached")
+        return None
+
+    # The second ask would come after half a minute.
+    dispatcher = Dispatcher(host, log, [(ping, "a", a)], policy=RetryPolicy(transient=(Down,), attempts=3, delay=30.0, longest=30.0))
+    opening = host.opening(ping.content_hash, "a")
+    assert opening is not None
+    host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
+    (failed,) = await asked_by(dispatcher, 1)
+    assert failed["failed"] is not None and failed["failed"]["again"] == 30.0
+
+    # Somebody else sends for the role, so its record changes.  The role is asked for the new record, as a turn
+    # that did not fail, and the run ends: nothing waits for the half minute.
+    (turn,) = host.turns(ping.content_hash, "a")
+    template = next(template for template in turn["templates"] if template["message"] == "Ping")
+    assert host.submit("a", Engine.fill(template, {"n": 1, "note": "by hand"}))["outcome"]["outcome"] == "accepted"
+    (again,) = await asyncio.wait_for(asked_by(dispatcher), 5.0)
+    assert (again["attempt"], again["failed"], again["submitted"]) == (1, None, None)
+    assert len(asked_with) == 2 and asked_with[1] > asked_with[0]
+
+
+async def test_disp_22_a_parked_turn_is_a_new_turn_when_its_record_changes(tmp_path: Path, ping: Protocol) -> None:
+    def a(turn: Turn) -> Any:
+        if len(turn["record"]["cells"]) == 1:
+            raise Refused("refused")
+        return None
+
+    with SqliteLog.create(tmp_path / "log.sqlite") as log:
+        host = Host(log, [(ping, "a"), (ping, "b")])
+        dispatcher = Dispatcher(host, log, [(ping, "a", a)], policy=QUICK)
+        opening = host.opening(ping.content_hash, "a")
+        assert opening is not None
+        host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
+        await asked_by(dispatcher)
+        assert len(host.parked()) == 1
+        # Somebody else sends for the role.  Its record changes, so the turn is not parked any more, and the role is asked.
+        (turn,) = host.turns(ping.content_hash, "a")
+        template = next(template for template in turn["templates"] if template["message"] == "Ping")
+        host.submit("a", Engine.fill(template, {"n": 1, "note": "by hand"}))
+        assert host.parked() == []
+        (asked,) = await asked_by(dispatcher)
+        assert (asked["attempt"], asked["failed"]) == (1, None)
+    # A host that reads the log again comes to the same: the message after the parked entry ends it.
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        assert Host(log, [(ping, "a"), (ping, "b")]).parked() == []

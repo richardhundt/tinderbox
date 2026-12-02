@@ -18,8 +18,11 @@ records.
 A ``Dispatcher`` asks the fillers as the log says: a role is asked when an
 entry changes its record and it has a message enabled.
 
-    dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...])
-    for asked in dispatcher.run(): ...                       # to the end of the log
+    dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...], policy=RetryPolicy(...), escalate=tell)
+    async for asked in dispatcher.run(): ...                 # to the end of the log
+
+A turn that failed is asked again under the policy, or parked, and then
+the operator is told: ``dispatcher.parked()``, ``dispatcher.release(...)``.
 
 What each function gives and refuses, the form of an entry, and what a host
 rests on, are in ``docs/host.md``.
@@ -28,11 +31,13 @@ This piece imports flint-lang and the standard library.  It does not import
 the log piece: it takes any log that has ``append`` and ``read``.
 """
 
-from tinderbox.host.dispatch import Asked, Dispatcher, Filler, Registration
-from tinderbox.host.entries import FORM, RECEIVED, SENT, Entry, LogDoesNotFit
+from tinderbox.host.dispatch import Asked, Dispatcher, Escalate, Failed, Filler, Registration
+from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, Entry, LogDoesNotFit, Parked
 from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Turn, Undelivered
+from tinderbox.host.retries import RetryPolicy
 
 __all__ = [
-    "FORM", "RECEIVED", "SENT",
-    "Asked", "Dispatcher", "Entry", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "NotAlone", "Received", "Registration", "Submitted", "Turn", "Undelivered",
+    "FORM", "PARKED", "RECEIVED", "RELEASED", "SENT", "TURN_FORM",
+    "Asked", "Dispatcher", "Entry", "Escalate", "Failed", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "NotAlone", "Parked", "Received", "Registration",
+    "RetryPolicy", "Submitted", "Turn", "Undelivered",
 ]

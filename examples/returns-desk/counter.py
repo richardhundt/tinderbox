@@ -15,7 +15,7 @@ page is the role.  It puts the log, the host and the fillers together.
 from __future__ import annotations
 
 import argparse
-import itertools
+import asyncio
 import json
 import sys
 from html import escape
@@ -95,9 +95,17 @@ class Counter:
 
     def ask_the_others(self) -> None:
         """The other roles are asked as the log says, to its end.  The
-        role at the counter has no filler: the log waits for the person."""
-        if len(list(itertools.islice(self.dispatcher.run(), 1000))) == 1000:
-            raise RuntimeError("the other roles were asked 1000 times and the log has not ended")
+        role at the counter has no filler: the log waits for the person.
+        The server of this example is not a coroutine, so each call has a
+        loop of its own; that is enough for fillers that are functions."""
+        asyncio.run(self._ask())
+
+    async def _ask(self) -> None:
+        count = 0
+        async for _ in self.dispatcher.run():
+            count += 1
+            if count == 1000:
+                raise RuntimeError("the other roles were asked 1000 times and the log has not ended")
 
 
 def server(counter: Counter, port: int) -> HTTPServer:

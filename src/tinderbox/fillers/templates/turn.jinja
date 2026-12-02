@@ -1,0 +1,15 @@
+The record of your role in this enactment. It has what your role sent and received, and nothing else:
+{{ record | json }}
+
+The messages that you can send now:
+{% for offer in offers %}
+
+{{ loop.index }}. {{ offer.message }}
+{% if offer.instruction %}
+   {{ offer.instruction }}
+{% endif %}
+   Copy: {{ offer.copy | json }}
+   It reads: {{ offer.reads | json }}
+   You supply, under "out": {% for supply in offer.supplies %}{{ supply.name }} ({{ supply.kind }}){{ ", " if not loop.last }}{% endfor %}
+
+{% endfor %}

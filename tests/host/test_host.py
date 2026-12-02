@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from pathlib import Path
@@ -13,7 +14,7 @@ from flint.engine import Engine
 from flint.engine.errors import InvalidSeed
 from flint.model.protocol import Protocol
 
-from tinderbox.host import FORM, Dispatcher, Host, LogDoesNotFit, NotAlone
+from tinderbox.host import FORM, Asked, Dispatcher, Host, LogDoesNotFit, NotAlone
 from tinderbox.log import SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -38,12 +39,22 @@ def records(host: Host, protocol: Protocol) -> dict[str, list[Any]]:
     return {role: host.records(protocol.content_hash, role) for role in ROLES}
 
 
+def asked_by(dispatcher: Dispatcher) -> list[Asked]:
+    """What *dispatcher* asks to the end of its log.  The tests of the host
+    are not coroutines, so the dispatcher gets a loop here."""
+
+    async def all_of_them() -> list[Asked]:
+        return [asked async for asked in dispatcher.run()]
+
+    return asyncio.run(all_of_them())
+
+
 def one_return(log: SqliteLog, refund: Protocol, desk: ModuleType) -> Host:
     """A host with every role, after one return that support approves."""
     host = Host(log, all_roles(refund))
     dispatcher = Dispatcher(host, log, desk.fillers(refund))
     assert desk.begin(host, refund, 1) == ["R-1"]
-    for asked in dispatcher.run():
+    for asked in asked_by(dispatcher):
         assert asked["submitted"] is None or asked["submitted"]["outcome"]["outcome"] == "accepted"
     return host
 
@@ -104,7 +115,7 @@ def test_host_3_a_host_that_starts_again_has_the_same_records_and_writes_nothing
         assert log.end() == 12
         assert again.undelivered == []
         # It goes on: nothing is left to send, and a new return begins.
-        assert list(Dispatcher(again, log, desk.fillers(refund)).run()) == []
+        assert asked_by(Dispatcher(again, log, desk.fillers(refund))) == []
         assert desk.begin(again, refund, 2) == ["R-2"]
         assert log.end() == 14
 
@@ -236,9 +247,9 @@ def test_host_8_two_hosts_with_a_log_each_have_the_records_that_one_host_has(tmp
         carried_front = carried_back = 0
         for _ in range(50):
             # Each host is asked as its own log says; then what it sent to the other is carried over.
-            asked = len(list(front_dispatcher.run()))
+            asked = len(asked_by(front_dispatcher))
             carried_front = carry(front_log, carried_front, back_host, back)
-            asked += len(list(back_dispatcher.run()))
+            asked += len(asked_by(back_dispatcher))
             carried_back = carry(back_log, carried_back, front_host, front)
             if asked == 0:
                 break
@@ -440,3 +451,76 @@ def test_host_17_several_threads_can_submit_and_each_message_has_an_offset_of_it
     assert [e["kind"] for e in values(log)] == ["sent", "received"] * 40
     assert len(host.records(found, "support")) == 40
     assert json.dumps(Host(log, [(refund, "customer"), (refund, "support")]).records(found, "support")) == json.dumps(host.records(found, "support"))
+
+
+PARKED_TURN = {"keys": {"returnId": "R-1"}, "cause": 1, "error": "Down", "why": "not reached", "reason": "exhausted", "attempts": 3}
+
+
+def test_host_18_a_parked_turn_and_its_release_are_entries_and_a_host_that_starts_again_has_them(
+    tmp_path: Path, refund: Protocol, desk: ModuleType
+) -> None:
+    found = refund.content_hash
+    parked: Any = {"protocol": found, "role": "support", **PARKED_TURN}
+
+    def with_(**changes: Any) -> Any:
+        return {**parked, **changes}
+
+    with SqliteLog.create(tmp_path / "log.sqlite") as log:
+        host = Host(log, all_roles(refund))
+        desk.begin(host, refund, 2)
+        assert host.parked() == [] and host.release(found, "support", {"returnId": "R-1"}) is None
+        assert host.park(parked) == 4 and host.park(with_(keys={"returnId": "R-2"})) == 5
+        assert values(log)[4] == {"form": "host.turn/1", "kind": "parked", **parked}
+        assert [one["keys"]["returnId"] for one in host.parked()] == ["R-1", "R-2"]
+        # A release is an entry too, and it ends the one turn.
+        assert host.release(found, "support", {"returnId": "R-2"}) == 6 and host.release(found, "support", {"returnId": "R-2"}) is None
+        assert values(log)[6] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-2"}}
+        assert host.parked() == [parked]
+        # A turn of an enactment that the role has no record of is not parked, nor one of a role that the host does not take.
+        with pytest.raises(ValueError, match="an enactment that this host has no record of"):
+            host.park(with_(keys={"returnId": "R-9"}))
+        with pytest.raises(ValueError, match="which this host was not given"):
+            host.park(with_(protocol="sha256:0"))
+        with pytest.raises(LogDoesNotFit, match="a parked turn has a cause"):
+            host.park(with_(reason="tired"))
+        assert log.end() == 7
+        records_before = records(host, refund)
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        again = Host(log, all_roles(refund))
+        # The same parked turns, the same records, and nothing written.
+        assert again.parked() == [parked] and records(again, refund) == records_before and log.end() == 7
+        # A message in the record of the role ends the parked turn, whether the role sends it or receives it: it is a new turn.
+        again.park(with_(role="customer"))
+        assert [one["role"] for one in again.parked()] == ["support", "customer"]
+        (turn,) = [turn for turn in again.turns(found, "support") if turn["record"]["entry"] == {"returnId": "R-1"}]
+        again.submit("support", desk.support(turn))
+        assert again.parked() == []
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        assert Host(log, all_roles(refund)).parked() == []
+
+
+def test_host_19_a_host_refuses_an_entry_of_a_turn_that_does_not_fit(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+    found = refund.content_hash
+    with SqliteLog.create(tmp_path / "good.sqlite") as log:
+        desk.begin(Host(log, all_roles(refund)), refund, 1)
+        opening = values(log)
+    parked = {"form": "host.turn/1", "kind": "parked", "protocol": found, "role": "support", **PARKED_TURN}
+    released = {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-1"}}
+
+    def refused(name: str, more: list[dict[str, Any]], match: str) -> None:
+        with SqliteLog.create(tmp_path / f"{name}.sqlite") as log:
+            for value in [*opening, *more]:
+                log.append(value)
+            with pytest.raises(LogDoesNotFit, match=match):
+                Host(log, all_roles(refund))
+
+    refused("kind", [{**parked, "kind": "resting"}], "has the kind 'resting'")
+    refused("members", [{**parked, "note": "x"}], "is not an entry of a parked turn")
+    refused("protocol", [{**parked, "protocol": "sha256:0"}], "which this host was not given")
+    refused("enactment", [{**parked, "keys": {"returnId": "R-9"}}], "an enactment that this host has no record of")
+    refused("release", [released], "releases a turn that is not parked")
+    # A parked turn and then its release fit.
+    with SqliteLog.create(tmp_path / "fits.sqlite") as log:
+        for value in [*opening, parked, released]:
+            log.append(value)
+        assert Host(log, all_roles(refund)).parked() == []

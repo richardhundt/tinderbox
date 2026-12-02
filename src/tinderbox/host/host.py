@@ -14,7 +14,7 @@ from flint.model.models import MessageDefinition
 from flint.model.normal_form import normalize_value
 from flint.model.protocol import Protocol
 
-from tinderbox.host.entries import RECEIVED, SENT, LogDoesNotFit, checked, entry
+from tinderbox.host.entries import PARKED, RECEIVED, SENT, TURN_FORM, LogDoesNotFit, Parked, checked, checked_turn, entry, parked_entry, released_entry
 
 
 class Kept(Port):
@@ -108,6 +108,8 @@ class Host:
         self._entry_keys: dict[str, list[str]] = {}
         self._types: dict[str, dict[str, Any]] = {}
         self._records: dict[tuple[str, str], dict[bytes, Record]] = {}
+        # The turns that are parked, by protocol, role and the name of the enactment, in the order of the log.
+        self._parked: dict[tuple[str, str, bytes], Parked] = {}
         for protocol, role in roles:
             if not isinstance(protocol, Protocol):
                 raise ValueError(f"a host takes a role of a protocol, not of {protocol!r}")
@@ -213,8 +215,43 @@ class Host:
             place = self._held(engine, enactment)
             offset = self._append(entry(SENT, role, record["seed"], message, self._envelope(envelope)))
             records[place] = engine.apply(record, outcome)
+            self._parked.pop((found, role, place), None)  # the record changed: it is a new turn
             delivery = self._deliver(offset, record["seed"], message)
             return {"outcome": outcome, "offset": offset, "delivery": delivery}
+
+    def parked(self) -> list[Parked]:
+        """The turns that are parked now, in the order in which they were
+        parked.  A turn is parked from its ``parked`` entry until it is
+        released, or until the record of its role in that enactment takes a
+        message."""
+        with self._lock:
+            return list(self._parked.values())
+
+    def park(self, parked: Parked) -> int:
+        """Write that a turn is parked: the offset of the entry.  The role
+        has a record of that enactment."""
+        with self._lock:
+            self._check_running()
+            given = checked_turn(parked_entry(parked), self._next)
+            key = self._turn_key(given, "a parked turn")
+            offset = self._append(given)
+            self._parked[key] = parked
+            return offset
+
+    def release(self, protocol: str, role: str, keys: Mapping[str, Any]) -> int | None:
+        """Write that the parked turn of *role* in the enactment that
+        *keys* names is released: the offset of the entry, or ``None`` when
+        no such turn is parked."""
+        with self._lock:
+            self._check_running()
+            if protocol not in self._engines or (protocol, role) not in self._records:
+                return None
+            name = self._enactment(self._engines[protocol], keys)
+            if name is None or (protocol, role, name) not in self._parked:
+                return None
+            offset = self._append(released_entry(protocol, role, keys))
+            del self._parked[(protocol, role, name)]
+            return offset
 
     def receive(self, sent: object, *, seed: Mapping[str, Any] | None = None, envelope: Mapping[str, Any] | None = None) -> Received:
         """Take *sent*, a sent message from another host, into the record of
@@ -255,9 +292,21 @@ class Host:
     def _fold(self, offset: int, value: object) -> None:
         """Put the entry at *offset* in the record of its role.  The record
         takes it as a message that arrives: the test of a second value is
-        made again, and what the sender knew is not."""
-        kept = checked(value, offset)
+        made again, and what the sender knew is not.  An entry of a turn
+        parks the turn or releases it."""
         where = f"the entry at offset {offset}"
+        if isinstance(value, Mapping) and value.get("form") == TURN_FORM:
+            given = checked_turn(value, offset)
+            try:
+                key = self._turn_key(given, where)
+            except ValueError as error:
+                raise LogDoesNotFit(str(error)) from error
+            if given["kind"] == PARKED:
+                self._parked[key] = {member: given[member] for member in given if member not in ("form", "kind")}  # type: ignore[assignment]  # its members were checked
+            elif self._parked.pop(key, None) is None:
+                raise LogDoesNotFit(f"{where} releases a turn that is not parked")
+            return
+        kept = checked(value, offset)
         message = kept["message"]
         engine = self._engines.get(message["protocol"])
         if engine is None:
@@ -312,6 +361,7 @@ class Host:
         if write:
             offset = self._append(entry(RECEIVED, role, record["seed"], engine.sent_message(outcome), envelope))
         records[place] = engine.apply(record, outcome)
+        self._parked.pop((engine.protocol.content_hash, role, place), None)  # the record changed: it is a new turn
         return outcome, offset
 
     def _deliver(self, offset: int, seed: Mapping[str, Any], message: Mapping[str, Any]) -> Outcome | None:
@@ -354,6 +404,18 @@ class Host:
                 return None
             values[key] = normalize_value(carried[key], types[key])
         return canonical_json(values)
+
+    def _turn_key(self, given: Mapping[str, Any], what: str) -> tuple[str, str, bytes]:
+        """What names the turn of the entry *given* here: the protocol, the
+        role, and the name of the enactment, of which the role has a
+        record."""
+        found, role = given["protocol"], given["role"]
+        if found not in self._engines:
+            raise ValueError(f"{what} is of the protocol {found}, which this host was not given")
+        name = self._enactment(self._engines[found], given["keys"])
+        if (found, role) not in self._records or name is None or name not in self._records[(found, role)]:
+            raise ValueError(f"{what} is of the role {role!r} in an enactment that this host has no record of")
+        return found, role, name
 
     @staticmethod
     def _held(engine: Engine, enactment: bytes | None) -> bytes:

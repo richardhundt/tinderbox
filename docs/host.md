@@ -53,6 +53,32 @@ A turn is what a filler is handed for one enactment: the message templates that 
 | `message` | A sent message of flint-lang (its section 9.9), with each value in its normal form. |
 | `envelope` | The caller's. The host keeps it and does not read it. For a delivery inside the host it is `{"sent_at": n}`, the offset of the entry of the send. |
 
+### The entry of a turn
+
+**Decided by Richard, 2026-12-02:** to "Should a parked turn also be written to the log?": "Write it to the log".
+
+```json
+{"form": "host.turn/1", "kind": "parked",
+ "protocol": "sha256:8ad5…", "role": "support", "keys": {"returnId": "R-1"},
+ "cause": 1, "error": "ModelConnectionError", "why": "Connection error.", "reason": "exhausted", "attempts": 3}
+
+{"form": "host.turn/1", "kind": "released",
+ "protocol": "sha256:8ad5…", "role": "support", "keys": {"returnId": "R-1"}}
+```
+
+| Member | |
+|---|---|
+| `kind` | `parked`: the turn is not asked again until somebody acts. `released`: the operator has it asked again. |
+| `protocol`, `role`, `keys` | The turn: the role, in the enactment that the value of each entry key names. |
+| `cause` | The offset of the entry that led to the turn, or `null`. |
+| `error`, `why` | The last failure: the name of its class, and what it says. |
+| `reason` | `permanent`, or `exhausted` for a transient failure that the policy gave up. |
+| `attempts` | How often the filler was asked. |
+
+The host writes both, as it writes each entry: `Host.park`, `Host.release`. `Host.parked()` is the turns that are parked now. A turn is parked from its `parked` entry until its `released` entry, or until an entry of a message in the record of that role in that enactment: the record changed, so it is a new turn. So the parked turns follow from the log alone, and a host that starts again has the same.
+
+An entry of a turn changes no record.
+
 ## The rules
 
 `tests/host/test_host.py` has a test for each, with the same number.
@@ -76,6 +102,8 @@ A turn is what a filler is handed for one enactment: the message templates that 
 | HOST-15 | A message from another host begins an enactment here with the seed that comes with it. |
 | HOST-16 | Not used. It was the rule of `run`, which asked the fillers in a loop until none moved. Dispatch by the log took its place (below). |
 | HOST-17 | Several threads can call one host. Each call is whole: a send and its delivery are next to each other in the log. |
+| HOST-18 | A parked turn and its release are entries, and a host that starts again has the same parked turns. A message in the record of the role, sent or received, ends a parked turn. A turn of an enactment that the role has no record of is not parked. |
+| HOST-19 | A host refuses an entry of a turn that does not fit: another kind, other members, a protocol or an enactment that it does not have, or a release of a turn that is not parked. |
 
 ## Dispatch by the log
 
@@ -88,6 +116,8 @@ an entry in the log -> the record of a role changes -> the role has a message en
 ```
 
 A `Dispatcher` is made from a host, the log that the host writes, and fillers: a function for a role of a protocol, from a turn to a transaction or to nothing. It reads the log; it keeps nothing that the log does not give again.
+
+`run` is a coroutine: `async for asked in dispatcher.run(): ...` (Richard, 2026-12-02: "I would also lean toward async as first class"). A filler is a coroutine function, which is awaited, or a plain function, which is called where it stands. The host and the log are not coroutines: their calls are short, and the wait for an entry has a thread.
 
 Dispatch decides when a role is asked. It never decides whether a role sends. A role that can send again after its own message is asked again, for as long as the protocol lets it: a protocol that lets a role send without end is its author's (Richard, the same day: "I'm leaning toward it being the protocol author's problem").
 
@@ -107,6 +137,49 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-10 | `run` ends at the end of the log, or waits a given time for an entry, or does not end. An entry wakes it. |
 | DISP-11 | Several enactments go on side by side, and each ask is for the enactment of the entry that caused it. |
 | DISP-12 | A filler is asked once for a record, also when two entries made it before the dispatcher came to the first. |
+| DISP-13 | An error of a filler that the policy does not name comes out of `run`, and a second `run` goes on after it. |
+| DISP-14 | A filler is a coroutine function or a plain one. |
+| DISP-15 | A transient failure is asked again under the policy, later each time. Each ask is of the same turn and names the same cause; a message that comes at a later ask says at which, in its envelope. `run` does not end while a turn waits. |
+| DISP-16 | A transient failure that the policy gives up is parked: the host writes an entry for it, and the operator is told. A parked turn is not asked again. |
+| DISP-17 | A permanent failure is parked at the first ask. The permanent classes are asked first, so a permanent class can be a subclass of a transient one. |
+| DISP-18 | The operator releases a parked turn: the host writes an entry for that, and the turn is asked as one that did not fail. |
+| DISP-19 | A parked turn stays parked for a new host and a new dispatcher on the same log. The new dispatcher does not ask it, and tells the operator of it again; a turn that was released before the dispatcher runs is not told. |
+| DISP-20 | A change of the record is a new turn: what failed before is not counted. |
+| DISP-21 | A turn that waits to be asked again is dropped when its record changes: the role is asked for the new record. |
+| DISP-22 | A parked turn is a new turn when its record changes: it is not parked any more, and the role is asked. |
+
+### A turn that failed
+
+**Decided by Richard, 2026-12-02:** "We should have transient failures and permanent failures. Transient should be retried under some policy. Permanent should escalate somehow to an operator." And, to Claude's proposal of a policy in the dispatcher and a list of parked turns: "Okay, build the retry policy and the escalation".
+
+A turn that failed is still owed an ask: dispatch may delay a turn, and it never chooses whether a role sends.
+
+```python
+policy = RetryPolicy(transient=(...), permanent=(...), attempts=5, delay=1.0, factor=2.0, longest=60.0)
+dispatcher = Dispatcher(host, log, fillers, policy=policy, escalate=tell)
+
+dispatcher.parked()                                   # the turns that are parked now
+dispatcher.release(protocol, "support", {"returnId": "R-1"})   # the operator: ask it again
+```
+
+| Kind | What it is | What the dispatcher does |
+|---|---|---|
+| Transient | Another ask can go well. The cause is outside the turn and clears with time, or the turn went through a model, whose answer is not the same twice. | Asks again, `attempts` times in all, after `delay` seconds and then `factor` times longer each time, never longer than `longest`. |
+| Permanent | Another ask cannot go well until somebody changes something. | Parks the turn at once. |
+| Neither | A fault of the program. | The error comes out of `run`. |
+
+The deployment says which classes of error are of which kind, because the host does not know the fillers. `tinderbox.fillers` has the two lists for its agent harness ([fillers.md](fillers.md)).
+
+**Parked** is a turn that is not asked again until somebody acts: a permanent failure, or a transient one that the policy gave up. The host writes an entry for it ("The entry of a turn", above). `escalate` is a function of the deployment; it is called for each turn that is parked, with what the entry has:
+
+```json
+{"protocol": "sha256:8ad5…", "role": "support", "keys": {"returnId": "R-1"}, "cause": 1,
+ "error": "ModelConnectionError", "why": "Connection error.", "reason": "exhausted", "attempts": 3}
+```
+
+Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "again"}`, where `again` is the seconds until the next ask, or `null` when the turn is parked.
+
+**What ends a parked turn.** The operator's `release`, which is an entry too. A change of the record of the role, which is a new turn. Nothing else: a new dispatcher does not ask a parked turn. It tells the operator of each again, because a process can end between the entry and the telling.
 
 ### Choices that Claude made
 
@@ -115,14 +188,21 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
 | One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow filler delays every role. Dispatch may delay; it does not choose. |
 | A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the filler or of the operator. The cost: a role whose filler gave a wrong transaction waits for the next change of its record. |
-| An error in a filler ends `run`. | Fail loud. |
+| An error in a filler ends `run`, unless the policy names its class as a failed turn. | Fail loud. A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
 | A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
+
+| A turn that waits to be asked again is in the dispatcher, not in the log. | Only what needs a person is kept: a parked turn. The cost: the count of asks does not outlive the process, and a new dispatcher asks such a turn as one that did not fail. |
+| The host writes the entries of turns, and the dispatcher asks it to. | A log has one writer, and it is the host. |
+| The operator is told at least once, not once. | A process can end between the entry and the telling, so a dispatcher that starts tells again. The cost: the function of the deployment hears of a turn more than once. |
+| The policy is a class of the host, with no library behind it. | The dispatcher asks one turn at a time in the order of the log, so a turn that waits must not hold the others: it is a list of due times beside the log, not a loop around a call. |
+| A wait is the same each time for the same count; nothing random is added. | One host has one dispatcher. |
 
 ### Known limits
 
+- **A release is made in the process of the host.** Whoever reads the log can list the parked turns: `python -m tinderbox.log read` shows the entries. There is no command that releases one from outside, because the log has one writer.
 - **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its filler answers.
 - **No two asks at the same time.**
-- **A transaction that is not accepted waits** (the third choice above).
+- **A transaction that is not accepted waits** (the third choice above). It is not a failed turn, and the policy does not ask for it again.
 
 `tests/host/test_stop_and_start.py` is the test of the step: `examples/returns-desk/desk.py` runs in a process with two returns, the process is killed after its fourth message, and a new process ends both returns from the log. It begins no return again and sends each message once. Since dispatch runs by the log, the new process asks first the roles that had a message enabled when the old one was killed.
 

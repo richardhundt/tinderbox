@@ -16,7 +16,7 @@ PIECES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
 ALLOWED: dict[str, set[str]] = {
     "log": set(),
     "host": {"flint"},
-    "fillers": {"flint"},
+    "fillers": {"flint", "pydantic_ai", "jinja2"},
 }
 """For each piece, the packages outside the standard library that it may
 import."""

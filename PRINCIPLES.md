@@ -8,12 +8,13 @@ Read this before any design discussion and before changing behaviour.
 2. **Pieces couple through data, not imports.** The forms are few and written down: flint-lang's protocol document, record, transaction, outcome, message template and sent message; and this project's entry, envelope, fact and receipt. No piece imports another piece. Each may import flint-lang.
 3. **Each piece runs alone.** A piece is run and tested with files or JSON in and out, and with none of the other pieces.
 4. **The engine is flint-lang's.** It is used as a library. It is not copied and not changed from here. What this project needs of it is asked for there.
-5. **A filler proposes, the engine decides.** A role filler is handed the templates of its role and returns one transaction or nothing. It is never handed a record. What happens in the world happens after the entry is in the log, in a consumer of the log.
+5. **A filler proposes, the engine decides.** A role filler is handed a turn, the templates of its role and its role's record (Richard, 2026-12-02), and returns one transaction or nothing. What happens in the world happens after the entry is in the log, in a consumer of the log.
 6. **The knowledge base never changes what a role may send.** Only the record does.
 7. **One gate.** Each read and each write of the knowledge base goes through it. Who may submit as a role is the host's question, and what a role knows is the protocol's. The three are not mixed.
 8. **Time is the offset in the log.** A read of the knowledge base returns a receipt, and the host keeps it beside the transaction. "As of an offset" is answered by applying the log again.
 9. **A tenant is a directory.** No query has a tenant filter.
-10. **Lite.** One implementation, in Python. SQLite, and the standard library where it does the work. Prefer leaving out to adding. Nothing comes over from the platform because the platform had it.
+10. **Lite.** One implementation, in Python. SQLite. Prefer leaving out to adding. Nothing comes over from the platform because the platform had it.
+    **Familiar tools** (Richard, 2026-12-02; this replaces "the standard library where it does the work", which was Claude's and which he did not want): a well-known library comes before a thing of our own. Pydantic AI, Pydantic and FastAPI are named. Classes that a deployment can subclass, not nested functions. Every text that a model is shown can be replaced without editing a source. Coroutines first.
 11. **A check across pieces is a finding.** It is a function that returns data, and a deployment can require it. It is not a refusal that welds two pieces.
 12. **Fail loud.** No mocks. No GPL code or dependency.
 

@@ -136,7 +136,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 
 1. **The name of the package and its layout.** flint-lang's distribution is `flint`, a namespace with no module at the top. Claude's lean: the distribution `flint-lite`, and one import package for each piece, so that no piece can import another by accident. **Built that way on 2026-12-02, as Claude's choice:** Richard was asked with the first step and answered "Yes, build the log", with no word on the name. The distribution was `flint-lite`; the pieces were packages under `flint_lite`, which had no module at the top; a test holds that no piece imports another (`tests/test_pieces.py`). It is his to change, and a rename now touches one package. **Richard, later the same day: "Yeah, we'll change the name. I can't think of one yet. Any ideas?"** Claude offered Tinderbox (its lean), Hearth, Firesteel, Chert and Ember, none checked for a clash. **Decided by Richard the same day: "Tinderbox it is."** Applied at once: the distribution is `tinderbox`, the pieces are packages under `tinderbox`, and the documents say Tinderbox. The layout is as it was: one package for each piece, no module at the top. Not checked: whether another project has the name. The form of an entry is named `host.entry/1`, without the project's name, so that a rename does not change what is in a log.
 2. **One log or two.** The host's entries and the knowledge base's writes can be two streams, each owned by its component, with the bridge between them. Or one log for a tenant. Claude's lean: two streams, because the knowledge base is to stand alone.
-3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed.
+3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed. A second form, `host.turn/1`, has a turn that is parked or released (2026-12-02, at Richard's word: "Write it to the log").
 4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent. **Decided by Richard, 2026-12-02: its role's record.** He was asked with three options (templates only; the role's record; the record and the role's messages in the order they came) and chose "Its role's record". The host keeps one record for each role, with only what that role sent or received, so the record tells a filler nothing that its role has not seen. Built the same day: a turn ([fillers.md](fillers.md)).
 5. **How a deployment says which facts an accepted message makes.** The platform had `project` blocks in a charter; flint-lang left them out.
 6. **The statements of the gate**, and whether the host uses the same form.
@@ -150,7 +150,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 1. This repository, its principles and this note. Done, 2026-12-02; the principles wait for Richard.
 2. The log: the port, and its SQLite implementation, tested alone. Done, 2026-12-02 (Richard: "Yes, build the log"); see "The log, built" below.
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
-4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day and which is not built; see "The fillers, in part" below.
+4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The handler for a decision model is not built.
 5. The knowledge base: facts, full-text search, reads with receipts, the gate, the REST surface. Tested alone, with no host.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
@@ -250,6 +250,65 @@ After the fillers, Richard and Claude talked through the seam; [fillers.md](fill
 **Lines.** `dispatch.py` 158 added; `drive.py` 58 removed; `Host.turn` added to the host. Tests: `test_dispatch.py` 266 added, and the test of `run` removed from `test_host.py`.
 
 **Not built:** the handler that a language model drives, with its provider for an endpoint that speaks OpenAI's chat completions; the handler for a decision model; a limit of rate or of cost for dispatch.
+
+## The agent harness, built twice (2026-12-02)
+
+Richard asked "Okay, what's next?". Claude answered with the rest of step 4 and a table of the choices that it would make for what [fillers.md](fillers.md) listed as not designed. His answer: "Yes, build it". While it was being built he gave an endpoint of his for testing by hand.
+
+**The first build, which he did not want.** The standard library only; `agent(...)` as a function of nested functions; the prompts written inline; a piece `tinderbox.providers` with a function for chat completions. It ran: 106 tests, and four returns against his model. Asked whether to commit it: "No, don't commit." And:
+
+| Subject | His words |
+|---|---|
+| Dependencies | "Unlike the pure engine which serves as a reference implementation and I wanted to limit external dependencies, that is not a constraint for this project. FastAPI, Pydantic, Pydantic AI are all on the table." |
+| The prompts | "Our `agent.py` makes too many assumptions about the prompts which are assembled inline, I can no control over that without editing the sources." |
+| The structure | "It's all nested functions and not really OO, so before we get too deep into the project, I'd prefer a more object oriented structure using familiar tools where appropriate (including not inventing our own OpenAI compatible provider, unless absolutely required)." |
+| Coroutines | "I would also lean toward async as first class (it's easier to call synchronous functions from coroutines, but the reverse isn't true)" |
+
+The limit on dependencies was Claude's, carried over from flint-lang without his word. Principle 10 is changed, and principle 5, which still said that a filler is never handed a record.
+
+**The second build.**
+
+| Piece | What |
+|---|---|
+| `tinderbox.fillers.AgentFiller` | A class on Pydantic AI: two runs, work and decide. Pydantic AI has the loop, the tools, the retries, the limits and the model; the class adds the turn as a prompt, flint-lang's schema as the output of the decision, the engine as the judge, and the tools closed while the model decides. Each step is a method that a subclass can change. |
+| `tinderbox.fillers.Prompts` | Six Jinja templates in a folder, each with a method. A deployment replaces a text, a folder or a method. |
+| `tinderbox.providers` | Removed. The model is Pydantic AI's, for an endpoint that speaks chat completions or for any other. |
+| `Dispatcher.run` | A coroutine. A filler is a coroutine function or a plain one (DISP-14). A turn that failed is reported with the ask (DISP-13). |
+| `examples/returns-desk/agent_desk.py` | The returns desk with a model at support and two tools. |
+
+**Run.** 100 tests in all, about 10 seconds; pyright finds nothing. Thirteen tests of AGENT-1 to AGENT-13, one of them over HTTP to a server on the same machine; DISP-13 and DISP-14. Eight deliberate breaks each fail a test. By hand, against a model at Richard's endpoint: four returns ended and no turn failed ([fillers.md](fillers.md) has the run and what it showed). The numbers are of that build; the next section changed DISP-13 and AGENT-13.
+
+**Dependencies.** `pydantic-ai-slim[openai]` (MIT) and `jinja2` (BSD); for the tests `pytest-asyncio`. None is GPL.
+
+**Not built:** the handler for a decision model, for which Pydantic AI has a model of `/v1/systemone`; the receipt that says which model decided; a server of coroutines for the example with a person.
+
+## Retry and escalation, built (2026-12-02)
+
+After the second build Claude asked whether a turn should fail when a limit leaves the model with nothing read. The talk that followed, in his words:
+
+| Subject | His words |
+|---|---|
+| Limits | "that threw me because I run my own inference so usage is unbounded at that level. Anyway, what's the recovery for protocols which failed due to limits?" |
+| Two kinds | "We should have transient failures and permanent failures. Transient should be retried under some policy. Permanent should escalate somehow to an operator. Setting limits, is that transient or permanent?" |
+| A limit that trips | Claude answered "permanent", because the same turn would trip it again. He: "Why? LLMs are not deterministic". He was right, and Claude's own two runs showed it: the same turn at temperature 0 once gave a reply of seventy tool calls and once did not. So a failure that went through the model is transient. |
+| The build | "Okay, build the retry policy and the escalation" |
+
+**What is there.**
+
+| Piece | What |
+|---|---|
+| `tinderbox.host.RetryPolicy` | Which classes of error are transient and which permanent; how often a turn is asked, and how long each wait is. |
+| `Dispatcher(policy=, escalate=)` | A transient failure is asked again, later each time. A permanent one, and a transient one that the policy gave up, is parked: the host writes an entry, and `escalate` is called. `parked()` lists the parked turns; `release(...)` has one asked again. `run` does not end while a turn waits. |
+| `tinderbox.fillers.TRANSIENT`, `PERMANENT` | The errors of the agent harness by kind, for the deployment to hand to the policy. |
+| `AgentFiller.work` | A limit that stops the model before it has read or said anything is a failed turn. At any other limit the model still decides on what it has. |
+
+**Run.** 111 tests in all, about 10 seconds; pyright finds nothing. DISP-13 and DISP-15 to DISP-22, HOST-18 and HOST-19, AGENT-4, AGENT-13 and AGENT-14 ([host.md](host.md), [fillers.md](fillers.md)). Twenty-one deliberate breaks each fail a test. By hand: an endpoint that is not there was asked and parked; the process was started again and the turn was still parked; with the endpoint there and `--release`, the return went to its end. A path that Richard's endpoint does not have was parked at the first ask.
+
+**In the log, at his word.** Claude first kept a parked turn in the dispatcher, and asked: "Should a parked turn also be written to the log?" His answer: "Write it to the log". So a parked turn and its release are entries of a second form, `host.turn/1`, which the host writes; a new dispatcher does not ask a parked turn, and tells the operator of it again.
+
+**Choices that Claude made, his to change.** A turn that waits to be asked again is not in the log. The operator is told by a function that the deployment gives, at least once. The policy has no library behind it.
+
+**Not built:** a release from outside the process of the host; an entry for a failure that is asked again.
 
 ## How decisions are kept
 

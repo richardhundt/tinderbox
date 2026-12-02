@@ -17,10 +17,10 @@ The pieces do not know each other.
 from __future__ import annotations
 
 import argparse
-import itertools
+import asyncio
 import json
 import sys
-import time
+from contextlib import aclosing
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,7 @@ from flint.engine import Engine
 from flint.engine.types import Record, Template
 from flint.model.protocol import Protocol
 
-from tinderbox.host import Dispatcher, Host, Registration, Turn
+from tinderbox.host import FORM, Dispatcher, Host, Registration, Turn
 from tinderbox.log import SqliteLog
 
 DOCUMENT = Path(__file__).parent / "refund.protocol.json"
@@ -142,6 +142,8 @@ def whole(of: Protocol, log: SqliteLog) -> dict[str, Record]:
     start = 0
     while len(entries := log.read(start, 500)) > 0:
         for kept in entries:
+            if kept.value["form"] != FORM:
+                continue  # an entry of a turn that is parked or released
             message = kept.value["message"]
             name = message["keys"]["returnId"]
             record = records.get(name, engine.initial_record({}))
@@ -156,8 +158,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--returns", type=int, default=1, help="how many returns there are to be")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds to wait after each message")
     parser.add_argument("--limit", type=int, default=1000, help="times that a filler is asked, at most")
-    options = parser.parse_args(arguments)
+    return asyncio.run(run(parser.parse_args(arguments)))
 
+
+async def run(options: argparse.Namespace) -> int:
     of = protocol()
     engine = Engine(of)
     with SqliteLog.open(options.log) if options.log.exists() else SqliteLog.create(options.log) as log:
@@ -166,18 +170,22 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"started at offset {log.end()}", flush=True)
         for name in begin(host, of, options.returns):
             print(f"{name} RequestReturn", flush=True)
-            time.sleep(options.pause)
+            await asyncio.sleep(options.pause)
         # First each role that has something to send in a return that was left unfinished;
         # then, entry by entry, the role that each new entry is for.
-        for asked in itertools.islice(dispatcher.run(), options.limit):
-            if asked["submitted"] is None:
-                continue
-            outcome = asked["submitted"]["outcome"]
-            if outcome["outcome"] != "accepted":
-                print(f"not accepted: {json.dumps(outcome)}", file=sys.stderr)
-                return 2
-            print(f"{outcome['keys']['returnId']} {outcome['message']}", flush=True)
-            time.sleep(options.pause)
+        count = 0
+        async with aclosing(dispatcher.run()) as asks:
+            async for asked in asks:
+                if asked["submitted"] is not None:
+                    outcome = asked["submitted"]["outcome"]
+                    if outcome["outcome"] != "accepted":
+                        print(f"not accepted: {json.dumps(outcome)}", file=sys.stderr)
+                        return 2
+                    print(f"{outcome['keys']['returnId']} {outcome['message']}", flush=True)
+                    await asyncio.sleep(options.pause)
+                count += 1
+                if count == options.limit:
+                    break
         records = whole(of, log)
         for name in sorted(records):
             print(f"done {name} {json.dumps(engine.done(records[name]))}", flush=True)

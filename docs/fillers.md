@@ -2,13 +2,14 @@
 
 A filler fills one role. It is handed a turn, and it gives a transaction or nothing. The engine decides.
 
-**Status, 2026-12-02:** the turn and a person's form are built. The agent harness, for a role that a language model fills, is not built; the last section says what Richard asked for. Richard has not reviewed the rules.
+**Status, 2026-12-02:** the turn, a person's form and the agent harness are built. The harness is on Pydantic AI, and a filler can be a coroutine. The handler for a decision model is not built. Richard has not reviewed the rules.
 
 | Kind of filler | What it needs | State |
 |---|---|---|
-| A function | Nothing. The function is the filler, and the host's `Dispatcher` asks it. | built |
+| A function | Nothing. The function is the filler, and the host's `Dispatcher` asks it. A coroutine function is awaited. | built |
 | A person | A turn as an HTML form, and the post as a transaction. | built |
-| A language model | An agent harness: a tool loop, then a final turn whose answer is decoded as one message. | not built |
+| A language model | The agent harness, on Pydantic AI: the model works with tools that read, then its answer is decoded as one message. | built |
+| A decision model | A handler for `/v1/systemone`, with enumerations from the ontology. | not built |
 
 ## The turn
 
@@ -88,7 +89,173 @@ python examples/returns-desk/counter.py desk.sqlite --role support --port 8765
 - **A `DateTime` is typed as text**, in the form that flint-lang takes. A browser's own input for a date and a time has no time zone.
 - **Nobody has looked at the page in a browser.** The tests read it with an HTML parser.
 
-## The agent harness: asked for, not built
+## The agent harness
+
+Built twice on 2026-12-02. The first build was Claude's: the standard library only, nested functions, the prompts written inline, and a provider of its own for chat completions. Richard, on seeing it:
+
+- "Unlike the pure engine which serves as a reference implementation and I wanted to limit external dependencies, that is not a constraint for this project. FastAPI, Pydantic, Pydantic AI are all on the table."
+- "Our `agent.py` makes too many assumptions about the prompts which are assembled inline, I can no control over that without editing the sources."
+- "It's all nested functions and not really OO, so before we get too deep into the project, I'd prefer a more object oriented structure using familiar tools where appropriate (including not inventing our own OpenAI compatible provider, unless absolutely required)."
+- And while it was being built again: "I would also lean toward async as first class (it's easier to call synchronous functions from coroutines, but the reverse isn't true)".
+
+What is here is the second build, on Pydantic AI (2.77).
+
+```python
+from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.usage import UsageLimits
+
+model = OpenAIChatModel("the-model", provider=OpenAIProvider(base_url="http://host:8000/v1"))
+support = AgentFiller(protocol, model, brief="...", instructions={...}, tools=[order, policy],
+                      prompts=Prompts(directory="deploy/prompts"), limits=UsageLimits(request_limit=8), attempts=3)
+transaction = await support(turn)
+Dispatcher(host, log, [(protocol, "support", support)], policy=RetryPolicy(transient=TRANSIENT, permanent=PERMANENT), escalate=tell)
+```
+
+From the outside `support` is a filler like any other: a turn in, a transaction out. It is a coroutine.
+
+| Whose | What |
+|---|---|
+| Pydantic AI | The loop of requests and tool calls; the tools and the schemas of their arguments; the retries; the limits of usage; the model and its endpoint; the function model that the tests use. |
+| Tinderbox, in `AgentFiller` | The turn as a prompt; the schema of the decision, from flint-lang; the engine as the judge of an answer; the tools closed while the model decides. |
+| The deployment | Each text that Tinderbox shows the model (`Prompts`); the tools; the limits; the model. |
+
+A turn has two steps, and each is a run of a Pydantic AI agent.
+
+| Step | The run | It ends |
+|---|---|---|
+| Work | `Agent(output_type=str)` with the tools and the deployment's `UsageLimits`. | When the model answers with no tool call, or at a limit. At a limit the model decides on what it has; when it has read and said nothing, the turn failed. |
+| Decide | An agent made for the turn, on the conversation of the work: `NativeOutput` of one schema for each message that the role can send, `tool_choice` `none`, the tools shown and closed, and `accept` as its output validator. | When an answer is one of those messages and the engine accepts it. Until then the model is told why and asked again, `attempts` times in all; then `NoMessage`. |
+
+There is no answer that sends nothing: the output has one schema for each message and no other.
+
+### The classes
+
+| Class | What | How a deployment changes it |
+|---|---|---|
+| `AgentFiller` | The filler. `__call__(turn)` runs `context`, `work` and `decide`; `decide` uses `decider`, `output` and `accept`. | A subclass overrides one step. |
+| `Prompts` | The texts, each a Jinja template with a method of the same name. | `templates=`, `directory=`, or a subclass. |
+| `TurnContext` | What a prompt and a tool read of a turn. It is the `deps` of each run, so a tool that takes a `RunContext` has the turn. | |
+| `Offer`, `Supply` | A message that the role can send, as a prompt shows it, and a value that it supplies. | |
+| `ClosedToolset` | The tools while the model decides: shown, and a call is answered with the `closed` prompt. | |
+| `NoMessage` | The error of a turn in which the model gave no message. | |
+
+A tool is a function, or anything else that Pydantic AI takes as a tool or a toolset. **A tool reads and changes nothing.** The harness cannot check that.
+
+### The prompts
+
+Each text is a file in `src/tinderbox/fillers/templates/`. A deployment replaces one and edits no source.
+
+```python
+Prompts(templates={"decide": "Entscheide. ..."})     # the text of a template
+Prompts(directory="deploy/prompts")                   # a folder; a template that it has not is Tinderbox's
+class Ours(Prompts): ...                              # a method that does something else
+```
+
+| Template | When the model is shown it |
+|---|---|
+| `instructions` | With each request, as the system's: the role, the brief, how a turn goes. |
+| `turn` | First: the record of the role, and each message that it can send. |
+| `work` | After the turn, to begin the work. |
+| `decide` | To ask for the decision. |
+| `closed` | When the model calls a tool while it decides. |
+| `refused` | When an answer is not taken; it has `why`. |
+
+A template can name `role`, `protocol`, `brief`, `record`, `tools` (whether the role has any) and `offers`; an offer has `message`, `instruction`, `copy`, `reads` and `supplies`, each with a `name` and a `kind`. The filter `json` writes a value as JSON. A name that the context has not is an error, not an empty text.
+
+**Three texts are Pydantic AI's and not in a template:** the frame that it puts around what a retry says ("Your previous response failed the application's validation …"), what it says of an answer that is not JSON, and the schema in the prompt for a model whose profile asks for that.
+
+### The rules of the harness
+
+`tests/fillers/test_agent.py` has a test for each rule, with the same number. No test reaches a model: the model is Pydantic AI's `FunctionModel`, which answers with the replies of the test.
+
+| Rule | |
+|---|---|
+| AGENT-1 | A turn in, a transaction out. The transaction is a message of the turn, and the engine accepts it as of the turn's record. |
+| AGENT-2 | The first request has the role, the brief, the record, and each message that the role can send: its instruction, what to copy, what it reads, and the kind of each value that it supplies. The same turn gives the same request. |
+| AGENT-3 | While the model works its tools are open. A tool call is answered with what the tool read, and the work ends when the model answers with no call. |
+| AGENT-4 | The limits bound the work, and then the model decides on what it has. A reply whose tool calls a limit stopped is not in the conversation of the decision. A limit that stops the model before it has read or said anything is a failed turn (`UsageLimitExceeded`). With no request for the work the model decides at once, in one request. |
+| AGENT-5 | The decision is held to one schema for each message that the role can send, each the schema that flint-lang publishes, with the tools as they were and `tool_choice` `none`. No alternative sends nothing. |
+| AGENT-6 | A call of a tool while the model decides does not run. The model is told that its tools are closed. |
+| AGENT-7 | An answer that is not JSON, not a message of the turn, or not accepted by the engine is not taken: the model is told why and asked again. After `attempts` answers it is `NoMessage`. |
+| AGENT-8 | A deployment changes a prompt by a text, a folder or a method, and edits no source. A template that is not one, a folder that is not there, and a name that a template cannot use are errors. |
+| AGENT-9 | A role with no tools has none in its requests, and its prompts do not speak of tools. |
+| AGENT-10 | A subclass changes one step. A turn of another form is an error. |
+| AGENT-11 | Over the wire, to an endpoint that speaks chat completions: the request of the decision has the same `tools` as the work, `tool_choice` `none`, and the schema as its `response_format`. |
+| AGENT-12 | The returns desk runs to its end with support filled by the harness. |
+| AGENT-13 | A model that gives no message is asked again under the dispatcher's policy, and then its turn is parked ([host.md](host.md), "A turn that failed"). |
+| AGENT-14 | The errors of the filler are of two kinds, `TRANSIENT` and `PERMANENT`. A request that the endpoint refuses is permanent: over the wire, a 401 parks the turn at the first ask. |
+
+On the wire the schema of the decision is in Pydantic AI's form for one of several outputs: `{"result": {"kind": "Approve", "data": {...}}}`, where `data` is the transaction as flint-lang's schema has it.
+
+### When a turn fails
+
+`AgentFiller` raises, and the dispatcher's policy says what becomes of the turn ([host.md](host.md), "A turn that failed"). The two lists are in `tinderbox.fillers`:
+
+| Error | Kind | Why |
+|---|---|---|
+| `NoMessage`: no answer to the decision was taken | Transient | A model does not answer the same twice (Richard, 2026-12-02: "LLMs are not deterministic"). |
+| `UsageLimitExceeded`: a limit stopped the model before it had read or said anything | Transient | The same. In two runs with the same model, prompt and settings, one turn tripped a limit and the other did not. |
+| `ModelAPIError` and what is under it: not reached, a timeout, a 5xx, overloaded, a rate limit | Transient | The endpoint recovers by itself. |
+| `ModelRequestRejectedError` and what is under it: the key, the name of the model, the size of the context, the schema | Permanent | The request is wrong until somebody changes the configuration. |
+| `ModelQuotaExceededError` | Permanent | Waiting does not fill a quota. |
+| Any other error | Neither | A fault of the program; it ends the run of the dispatcher. |
+
+The permanent errors are subclasses of `ModelAPIError`; the policy asks the permanent classes first. Beneath the policy, the client of the endpoint tries a request that was not answered twice more by itself, within one ask.
+
+By hand, 2026-12-02: an endpoint that is not there was asked three times, half a second and a second apart, and then parked as `exhausted`; a path that the endpoint does not have (404) was parked at the first ask as `permanent`.
+
+### The example, and a run against a model
+
+`examples/returns-desk/agent_desk.py` puts a model at support, with two tools that read: the order, and the shop's policy.
+
+```bash
+python examples/returns-desk/agent_desk.py desk.sqlite --url http://host:8000/v1 --model the-model --returns 4 --show
+```
+
+Richard gave an endpoint of his for a test by hand (2026-12-02). No test of the suite reaches it. One run of the second build, four returns, the model `qwen3.8-flash-next-unsloth-ud-q5_k_xl` behind llama.cpp's server:
+
+| | |
+|---|---|
+| Returns that ended | 4 of 4 |
+| Turns of support | 7: three `Approve`, one `Reject` (the worn item, with the settlement `none`), two `Refund`, one `Escalate` (the order of 249.00) |
+| Turns that failed | 0 |
+| Tool calls | 16 |
+| Time | 134 seconds |
+
+Three things that the runs showed:
+
+- **One reply of this model called the two tools about seventy times over.** `parallel_tool_calls=False`, a setting of Pydantic AI, ended that: the example sets it.
+- **A limit of tool calls made the model decide on nothing.** With `tool_calls_limit=12` the reply of seventy calls was stopped and dropped, the model had read no order, and it refunded `0.00`. The engine accepted that: it is a `Decimal`. Since then such a turn fails and is asked again, and the example has no limit of tool calls unless one is given.
+- **In the first build's run the `settlement` of a `Reject` was a sentence that made up an exchange window.** The schema holds an answer to what the charter says, and the charter says `String`. A value that must be one of a few is an enumeration in the charter.
+
+### Choices that Claude made
+
+| Choice | Why, and what it costs |
+|---|---|
+| Two runs of two agents, and not one run that changes in the middle. | Pydantic AI does not take an output type for one run of an agent that has an output validator, and the output of a decision is the turn's. So the agent of a decision is made for each turn. |
+| The tools are closed by `ClosedToolset`, beside `tool_choice` `none`. | A probe showed that Pydantic AI runs a tool that a model calls in spite of `tool_choice` `none`. The platform's rule is that no tool runs. |
+| Jinja for the templates, not Pydantic AI's own Handlebars strings. | A turn has lists, and Jinja is the template language that a Python programmer knows. The cost: one more dependency. |
+| The engine is the one judge of an answer; Pydantic AI does not check it against the schema. | One place says what is wrong, with the place of each wrong value. An endpoint that holds the answer to the schema has checked it already. |
+| No answer sends nothing. | Richard: the two steps are there "to remove the freedom from the model to return a response in prose which doesn't move the protocol forward". The cost: a message that the role should hold back is the protocol author's. |
+| `limits` is Pydantic AI's `UsageLimits`, not a number of steps. | It bounds requests, tool calls and tokens, and it is a type that people know. |
+| Anything that Pydantic AI calls unexpected behaviour of the model is `NoMessage`. | One error for a model that did not do its part. |
+| The filler raises, and has two lists of its errors by kind. | The fillers do not import the host: the deployment hands the lists to the dispatcher's policy. Any other error still ends `run`. |
+
+### Known limits
+
+- **A failure that is asked again is not in the log.** A parked turn is ([host.md](host.md), "The entry of a turn").
+- **A limit of requests after one tool call still lets the model decide on little.** Only a model that has read and said nothing is a failed turn.
+- **Which model decided is not in the envelope**, and nothing counts tokens or cost. Pydantic AI has both; the receipt is not designed.
+- **Pydantic AI prints a banner once in a process**, which names its maker's hosted service. `PYDANTIC_AI_NO_BANNER=1` ends it.
+- **Pydantic AI moves fast**: 2.77 on the day of the build, with a new version most weeks. The project asks for `>=2.77`.
+- **`counter.py` is still a server that is not a coroutine**, and gives the dispatcher a loop for each call. That is enough for fillers that are functions.
+- **The tools are the caller's.** Tinderbox has none of its own until there is a knowledge base.
+
+**For the decision model, not built:** Pydantic AI has a model for `/v1/systemone` (`SystemOneModel`) and an output of choices (`Choices`). So that handler can be a second class beside `AgentFiller`, on the same library.
+
+## The agent harness: what Richard said before it was built
 
 Claude asked how the language-model filler should reach a model, and Richard answered "Plug it in": the call of a model is a function that the caller gives. Claude then wrote a filler that makes one request for a turn and reads one answer. While it was being tested, Richard said more, 2026-12-02:
 
@@ -132,4 +299,4 @@ Claude had also offered a second reading of "the ontology", that the values are 
 
 **`/v1/systemone`**, read on 2026-12-02 from the documentation of llama.cpp's server on his machine: a decision model answers typed questions about a state (`choice`, `score`, or yes and no) and gives a probability for each answer. It writes no text and calls no tool.
 
-**Not designed:** the form of a request and a reply at the seam; what the tools of the first step are, before there is a knowledge base; what becomes of a failed decode; how a provider plugin is tested when no test calls a real model.
+**What was not designed then, and how it was settled.** Claude put its choices to Richard in a table, he answered "Yes, build it", and the first build followed the table: a request and a reply in the form of a chat completion, behind a function `call`, with a provider of Tinderbox's own. He did not want that build (the section above has his words), and the second has no such function: the model is Pydantic AI's `Model`, and the provider is Pydantic AI's. What stands from the table: the tools of the first step are the caller's; a failed decode is asked again and then `NoMessage`, which the dispatcher reports; no test reaches a model.
