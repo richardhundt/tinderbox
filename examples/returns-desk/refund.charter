@@ -1,0 +1,103 @@
+roleType User
+roleType Service
+/// The Refund contract from the Verilon brief: five roles, nine messages,
+/// two exclusive choices and a gate on the carrier's confirmation.
+/// Public: what every enactment ends by binding, `decision` from Approve or
+/// Reject and `settlement` from Reject or, at the end, Refunded.  Private:
+/// what one branch alone binds.
+protocol Refund {
+  roles {
+    customer: User;
+    support: Agent;
+    carrier: Service;
+    payments: Service;
+    finance: User;
+  }
+
+  bindings {
+    returnId: String @key;
+    orderId: String;
+    item: String;
+    reason: String;
+    decision: String;
+    settlement: String;
+    label: String @private;
+    rejection: String @private;
+    shippedAt: DateTime @private;
+    receivedAt: DateTime @private;
+    amount: Decimal(12, 2) @private;
+    escalation: String @private;
+    authorization: String @private;
+    transactionId: String @private;
+  }
+
+  messages {
+    /// Open a return for an item on an order.
+    customer -> support.RequestReturn {
+      out returnId;
+      out orderId;
+      out item;
+      out reason;
+    }
+
+    support -> customer.Approve {
+      in returnId;
+      in item;
+      in reason;
+      out decision;
+      out label;
+      nil rejection;
+    }
+
+    support -> customer.Reject {
+      in returnId;
+      in item;
+      in reason;
+      out decision;
+      out rejection;
+      out settlement;
+      nil label;
+    }
+
+    customer -> carrier.Ship {
+      in returnId;
+      in label;
+      out shippedAt;
+    }
+
+    carrier -> support.Received {
+      in returnId;
+      in shippedAt;
+      out receivedAt;
+    }
+
+    support -> payments.Refund {
+      in returnId;
+      in receivedAt;
+      out amount;
+      nil escalation;
+      nil authorization;
+    }
+
+    support -> finance.Escalate {
+      in returnId;
+      in receivedAt;
+      out escalation;
+      out amount;
+    }
+
+    finance -> payments.Authorize {
+      in returnId;
+      in escalation;
+      in amount;
+      out authorization;
+    }
+
+    payments -> customer.Refunded {
+      in returnId;
+      in amount;
+      out transactionId;
+      out settlement;
+    }
+  }
+}

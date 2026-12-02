@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools >= 77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinderbox"
+version = "0.0.1"
+requires-python = ">=3.13"
+description = "Tinderbox: a host with a durable log, role fillers and a knowledge base, for the protocols of flint-lang"
+# The log needs nothing but the standard library.  A piece that needs
+# flint-lang names it here when that piece is built.
+dependencies = []
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8",
+]
+
+# `tinderbox` has no module at the top: each piece is a package under it,
+# and no piece imports another (tests/test_pieces.py).
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

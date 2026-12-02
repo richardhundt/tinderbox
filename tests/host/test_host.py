@@ -1,0 +1,434 @@
+"""The host: records kept in a log (``docs/host.md``)."""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from flint.engine import Engine
+from flint.engine.errors import InvalidSeed
+from flint.model.protocol import Protocol
+
+from tinderbox.host import FORM, Host, LogDoesNotFit, NotAlone, hop, run
+from tinderbox.log import SqliteLog
+
+ROLES = ("customer", "support", "carrier", "payments", "finance")
+
+
+def all_roles(protocol: Protocol) -> list[tuple[Protocol, str]]:
+    return [(protocol, role) for role in ROLES]
+
+
+def values(log: SqliteLog) -> list[dict[str, Any]]:
+    return [kept.value for kept in log.read(0, 10_000)]
+
+
+def records(host: Host, protocol: Protocol) -> dict[str, list[Any]]:
+    return {role: host.records(protocol.content_hash, role) for role in ROLES}
+
+
+def one_return(log: SqliteLog, refund: Protocol, desk: ModuleType) -> Host:
+    """A host with every role, after one return that support approves."""
+    host = Host(log, all_roles(refund))
+    assert desk.begin(host, refund, 1) == ["R-1"]
+    assert all(result["outcome"]["outcome"] == "accepted" for result in run(host, desk.fillers(refund), limit=50))
+    return host
+
+
+# -- one host ----------------------------------------------------------------------
+
+
+def test_host_1_each_accepted_message_is_an_entry_for_its_sender_and_one_for_its_receiver(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    one_return(log, refund, desk)
+    entries = values(log)
+    assert [(e["kind"], e["role"], e["message"]["message"]) for e in entries] == [
+        ("sent", "customer", "RequestReturn"), ("received", "support", "RequestReturn"),
+        ("sent", "support", "Approve"), ("received", "customer", "Approve"),
+        ("sent", "customer", "Ship"), ("received", "carrier", "Ship"),
+        ("sent", "carrier", "Received"), ("received", "support", "Received"),
+        ("sent", "support", "Refund"), ("received", "payments", "Refund"),
+        ("sent", "payments", "Refunded"), ("received", "customer", "Refunded"),
+    ]
+    assert all(set(e) == {"form", "kind", "role", "seed", "message", "envelope"} and e["form"] == FORM for e in entries)
+    # The entry of a delivery says where the entry of the send is.
+    assert [e["envelope"] for e in entries if e["kind"] == "received"] == [{"sent_at": offset} for offset in range(0, 12, 2)]
+    assert entries[0]["envelope"] == {"by": "desk.py"}
+    assert entries[2]["message"] == {
+        "protocol": refund.content_hash, "message": "Approve", "keys": {"returnId": "R-1"},
+        "in": {"item": "Trail Runner shoes, size 44", "reason": "A full size too small"},
+        "out": {"decision": "approved", "label": "DHL-RET-R-1"},
+    }
+
+
+def test_host_2_a_role_has_a_record_of_its_own_with_only_its_messages(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = one_return(log, refund, desk)
+    found = refund.content_hash
+    names = {role: sorted(name for record in host.records(found, role) for cell in record["cells"] for name in cell["messages"]) for role in ROLES}
+    assert names == {
+        "customer": ["Approve", "Refunded", "RequestReturn", "Ship"],
+        "support": ["Approve", "Received", "Refund", "RequestReturn"],
+        "carrier": ["Received", "Ship"],
+        "payments": ["Refund", "Refunded"],
+        "finance": [],
+    }
+    # The carrier was told the label and the two times, and nothing of the item or the reason.
+    (carrier,) = host.records(found, "carrier")
+    assert sorted(carrier["cells"][0]["values"]) == ["label", "receivedAt", "shippedAt"]
+    # No record of one role says that the return is done; the roles do not all see the end.
+    assert [Engine(refund).done(record) for role in ROLES for record in host.records(found, role)] == [True, False, False, False]
+
+
+def test_host_3_a_host_that_starts_again_has_the_same_records_and_writes_nothing(
+    tmp_path: Path, refund: Protocol, desk: ModuleType
+) -> None:
+    with SqliteLog.create(tmp_path / "log.sqlite") as log:
+        before = records(one_return(log, refund, desk), refund)
+    with SqliteLog.open(tmp_path / "log.sqlite") as log:
+        again = Host(log, all_roles(refund))
+        assert records(again, refund) == before
+        assert log.end() == 12
+        assert again.undelivered == []
+        # It goes on: nothing is left to send, and a new return begins.
+        assert hop(again, desk.fillers(refund)) is None
+        assert desk.begin(again, refund, 2) == ["R-2"]
+        assert log.end() == 14
+
+
+def test_host_4_enabled_gives_the_templates_of_each_enactment_and_openings_begins_one(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = Host(log, all_roles(refund))
+    found = refund.content_hash
+    assert host.enabled(found, "support") == []
+    assert [template["message"] for template in host.openings(found, "customer")] == ["RequestReturn"]
+    assert host.openings(found, "carrier") == []
+    desk.begin(host, refund, 2)
+    offered = host.enabled(found, "support")
+    assert [[template["message"] for template in templates] for templates in offered] == [["Approve", "Reject"], ["Approve", "Reject"]]
+    assert [templates[0]["keys"] for templates in offered] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
+    # A role that began an enactment can begin another.
+    assert [template["message"] for template in host.openings(found, "customer")] == ["RequestReturn"]
+
+
+# -- what submit gives and refuses ---------------------------------------------------
+
+
+def test_host_5_what_the_engine_does_not_accept_is_an_outcome_and_nothing_is_written(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = Host(log, all_roles(refund))
+    found = refund.content_hash
+    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+
+    malformed = host.submit("customer", {**request, "out": {"returnId": "R-1"}})
+    assert malformed["outcome"]["outcome"] == "malformed" and malformed["offset"] is None and malformed["delivery"] is None
+    wrong_type = host.submit("customer", {**request, "out": {**request["out"], "returnId": 7}})
+    assert wrong_type["outcome"] == {"outcome": "malformed", "problems": [{"problem": "wrong type", "at": ["out", "returnId"]}]}
+    unknown = host.submit("customer", {**request, "message": "Nothing"})
+    assert unknown["outcome"] == {"outcome": "malformed", "problems": [{"problem": "unknown message", "at": ["message"]}]}
+    assert log.end() == 0
+
+    accepted = host.submit("customer", request)
+    assert accepted["delivery"] is not None
+    assert (accepted["outcome"]["outcome"], accepted["offset"], accepted["delivery"]["outcome"]) == ("accepted", 0, "accepted")
+    assert host.submit("customer", request) == {"outcome": {"outcome": "duplicate"}, "offset": None, "delivery": None}
+    # The customer has no label yet: support has not approved.
+    early = host.submit("customer", {"protocol": found, "message": "Ship", "keys": {"returnId": "R-1"}, "out": {"shippedAt": "2026-11-04T09:00:00Z"}})
+    assert early["outcome"] == {"outcome": "refused", "reasons": [{"parameter": "label", "reason": "unknown"}]}
+    assert log.end() == 2
+
+
+def test_host_6_submit_refuses_a_call_that_is_not_the_roles(log: SqliteLog, refund: Protocol, order: Protocol, desk: ModuleType) -> None:
+    host = Host(log, [(refund, "customer"), (refund, "support")])
+    found = refund.content_hash
+    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    with pytest.raises(ValueError, match="'support' does not send 'RequestReturn'.*'customer' does"):
+        host.submit("support", request)
+    with pytest.raises(ValueError, match="does not take the role 'carrier'"):
+        host.submit("carrier", request)
+    with pytest.raises(ValueError, match="does not take the role 'nobody'"):
+        host.enabled(found, "nobody")
+    with pytest.raises(ValueError, match="was not given the protocol"):
+        host.submit("customer", {**request, "protocol": order.content_hash})
+    with pytest.raises(ValueError, match="was not given the protocol"):
+        host.records(order.content_hash, "buyer")
+    with pytest.raises(ValueError, match="an object that names its 'protocol' and its 'message'"):
+        host.submit("customer", "RequestReturn")
+    with pytest.raises(ValueError, match="'nobody' is not a role of protocol 'Refund'"):
+        Host(log, [(refund, "nobody")])
+    assert log.end() == 0
+
+
+def test_host_7_an_envelope_is_kept_as_it_is_given_and_one_that_is_not_json_changes_nothing(
+    log: SqliteLog, refund: Protocol, desk: ModuleType
+) -> None:
+    host = Host(log, [(refund, "customer")])
+    found = refund.content_hash
+    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    with pytest.raises(ValueError, match="an envelope is an object"):
+        host.submit("customer", request, envelope=["by", "me"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="an entry is a JSON value"):
+        host.submit("customer", request, envelope={"receipts": {1, 2}})
+    assert log.end() == 0 and host.records(found, "customer") == []
+
+    envelope = {"by": "alice", "receipts": [{"query": "orders of C-7", "offset": 48112, "hash": "sha256:ab12"}]}
+    assert host.submit("customer", request, envelope=envelope)["offset"] == 0
+    assert values(log)[0]["envelope"] == envelope
+
+
+# -- two hosts -------------------------------------------------------------------------
+
+
+def carry(source: SqliteLog, start: int, to: Host, takes: set[str]) -> int:
+    """Give *to* each message from offset *start* of *source* that a role
+    among *takes* receives.  The offset to go on from."""
+    for kept in source.read(start, 1000):
+        entry = kept.value
+        if entry["kind"] == "sent" and to_role(entry) in takes:
+            assert to.receive(entry["message"], envelope={"from": "the other host", "offset": kept.offset})["outcome"]["outcome"] == "accepted"
+        start = kept.offset + 1
+    return start
+
+
+def to_role(entry: dict[str, Any]) -> str:
+    return {"RequestReturn": "support", "Approve": "customer", "Reject": "customer", "Ship": "carrier", "Received": "support",
+            "Refund": "payments", "Escalate": "finance", "Authorize": "payments", "Refunded": "customer"}[entry["message"]["message"]]
+
+
+def test_host_8_two_hosts_with_a_log_each_have_the_records_that_one_host_has(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+    with SqliteLog.create(tmp_path / "one.sqlite") as log:
+        one = records(one_return(log, refund, desk), refund)
+
+    front, back = {"customer", "carrier"}, {"support", "payments", "finance"}
+    with SqliteLog.create(tmp_path / "front.sqlite") as front_log, SqliteLog.create(tmp_path / "back.sqlite") as back_log:
+        front_host = Host(front_log, [(refund, role) for role in sorted(front)])
+        back_host = Host(back_log, [(refund, role) for role in sorted(back)])
+        fillers = desk.fillers(refund)
+        front_fillers = [filler for filler in fillers if filler[1] in front]
+        back_fillers = [filler for filler in fillers if filler[1] in back]
+
+        desk.begin(front_host, refund, 1)
+        carried_front = carried_back = 0
+        for _ in range(50):
+            moved = hop(front_host, front_fillers) is not None
+            carried_front = carry(front_log, carried_front, back_host, back)
+            moved = hop(back_host, back_fillers) is not None or moved
+            carried_back = carry(back_log, carried_back, front_host, front)
+            if not moved:
+                break
+
+        two = {role: (front_host if role in front else back_host).records(refund.content_hash, role) for role in ROLES}
+        assert two == one
+        # A message between two roles of one host is delivered there; one to the other host is sent only.
+        assert [(e["kind"], e["message"]["message"]) for e in values(front_log)] == [
+            ("sent", "RequestReturn"), ("received", "Approve"), ("sent", "Ship"), ("received", "Ship"), ("sent", "Received"),
+            ("received", "Refunded"),
+        ]
+
+        # Each message a second time, last first: a duplicate each, and nothing is written.
+        ends = (front_log.end(), back_log.end())
+        for entry in reversed(values(front_log)):
+            if entry["kind"] == "sent" and to_role(entry) in back:
+                assert back_host.receive(entry["message"]) == {"outcome": {"outcome": "duplicate"}, "offset": None}
+        assert (front_log.end(), back_log.end()) == ends
+
+
+def test_host_9_a_message_can_arrive_before_the_one_that_it_reads_from(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+    with SqliteLog.create(tmp_path / "one.sqlite") as log:
+        host = one_return(log, refund, desk)
+        in_order = host.records(refund.content_hash, "support")
+        to_support = [e["message"] for e in values(log) if e["kind"] == "received" and e["role"] == "support"]
+    assert [message["message"] for message in to_support] == ["RequestReturn", "Received"]
+    # `Received` reads the time of shipping; here it comes before anything else.  Support sent two
+    # messages itself, which this host does not have, so its record has the two that it received.
+    with SqliteLog.create(tmp_path / "late.sqlite") as log:
+        late = Host(log, [(refund, "support")])
+        assert [late.receive(message)["outcome"]["outcome"] for message in reversed(to_support)] == ["accepted", "accepted"]
+        (record,) = late.records(refund.content_hash, "support")
+    with SqliteLog.create(tmp_path / "early.sqlite") as log:
+        early = Host(log, [(refund, "support")])
+        assert [early.receive(message)["outcome"]["outcome"] for message in to_support] == ["accepted", "accepted"]
+        assert early.records(refund.content_hash, "support") == [record]
+    assert record != in_order[0]
+
+
+def test_host_10_receive_refuses_a_message_for_a_role_that_the_host_does_not_take(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = Host(log, [(refund, "customer")])
+    found = refund.content_hash
+    request = {"protocol": found, "message": "RequestReturn", "keys": {"returnId": "R-1"}, "in": {}, "out": {k: v for k, v in desk.request(1).items() if k != "returnId"}}
+    with pytest.raises(ValueError, match="does not take the role 'support'"):
+        host.receive(request)
+    unknown = host.receive({**request, "message": "Nothing"})
+    assert unknown == {"outcome": {"outcome": "malformed", "problems": [{"problem": "unknown message", "at": ["message"]}]}, "offset": None}
+    assert log.end() == 0
+
+
+# -- starting from a log -------------------------------------------------------------
+
+
+def test_host_11_a_host_delivers_at_its_start_what_was_sent_and_not_delivered(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+    path = tmp_path / "log.sqlite"
+    with SqliteLog.create(path) as log:
+        alone = Host(log, [(refund, "customer")])
+        desk.begin(alone, refund, 1)
+        # Support is not a role of this host: the message is sent, and it is not delivered.
+        assert [(e["kind"], e["role"]) for e in values(log)] == [("sent", "customer")]
+    with SqliteLog.open(path) as log:
+        both = Host(log, [(refund, "customer"), (refund, "support")])
+        assert [(e["kind"], e["role"], e["envelope"]) for e in values(log)] == [("sent", "customer", {"by": "desk.py"}), ("received", "support", {"sent_at": 0})]
+        assert [[t["message"] for t in templates] for templates in both.enabled(refund.content_hash, "support")] == [["Approve", "Reject"]]
+    with SqliteLog.open(path) as log:
+        Host(log, [(refund, "customer"), (refund, "support")])
+        assert log.end() == 2
+
+
+def test_host_12_a_host_stops_when_another_writer_appends_to_its_log(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = Host(log, [(refund, "customer")])
+    found = refund.content_hash
+    first = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    second = Engine.fill(host.openings(found, "customer")[0], desk.request(2))
+    assert host.submit("customer", first)["offset"] == 0
+    log.append({"written": "by another"})
+    with pytest.raises(NotAlone, match="went to offset 2.*expected offset 1"):
+        host.submit("customer", second)
+    # It takes no further call, and the record does not have the message.
+    with pytest.raises(NotAlone):
+        host.submit("customer", second)
+    with pytest.raises(NotAlone):
+        host.receive({"protocol": found, "message": "Approve", "keys": {"returnId": "R-1"}, "in": {}, "out": {}})
+    assert len(host.records(found, "customer")) == 1
+
+
+def test_host_13_a_host_refuses_a_log_that_does_not_fit(tmp_path: Path, refund: Protocol, order: Protocol, desk: ModuleType) -> None:
+    path = tmp_path / "log.sqlite"
+    with SqliteLog.create(path) as log:
+        one_return(log, refund, desk)
+        entries = values(log)
+        with pytest.raises(LogDoesNotFit, match="offset 1 is of the role 'support' of protocol 'Refund', which this host does not take"):
+            Host(log, [(refund, "customer")])
+        with pytest.raises(LogDoesNotFit, match="offset 0 is of the protocol sha256:.*which this host was not given"):
+            Host(log, [(order, "buyer")])
+
+    def refused(name: str, written: list[Any], match: str) -> None:
+        with SqliteLog.create(tmp_path / f"{name}.sqlite") as made:
+            for value in written:
+                made.append(value)
+            with pytest.raises(LogDoesNotFit, match=match):
+                Host(made, all_roles(refund))
+
+    refused("other", [{"written": "by another"}], "offset 0 is not an entry of a host")
+    refused("form", [{**entries[0], "form": "host.entry/2"}], "offset 0 has the form 'host.entry/2'")
+    refused("kind", [{**entries[0], "kind": "lost"}], "offset 0 has the kind 'lost'")
+    refused("role", [{**entries[0], "role": "support"}], "offset 0 says that 'support' sent 'RequestReturn'; that is 'customer'")
+    refused("message", [{**entries[0], "message": {**entries[0]["message"], "message": "Nothing"}}], "'Nothing' is not a message of protocol 'Refund'")
+    refused("twice", [entries[0], entries[0]], "offset 1: the record of 'customer' does not take it: {'outcome': 'duplicate'}")
+    refused("seed", [{**entries[0], "seed": {"extra": 1}}], "offset 0: the seed: not expected at extra")
+    # Two values for one parameter: support approved, and the log also says that it rejected.
+    reject = {**entries[2], "message": {
+        "protocol": refund.content_hash, "message": "Reject", "keys": {"returnId": "R-1"},
+        "in": entries[2]["message"]["in"], "out": {"decision": "rejected", "rejection": "worn", "settlement": "none"}}}
+    refused("conflict", [entries[0], entries[1], entries[2], reject], "offset 3: the record of 'support' does not take it: {'outcome': 'conflict'")
+
+
+# -- a protocol with a seed -----------------------------------------------------------
+
+
+def test_host_14_a_seed_begins_an_enactment_and_is_kept_with_each_entry(tmp_path: Path, order: Protocol) -> None:
+    found = order.content_hash
+    seed = {"orderId": "O-1", "budget": "50"}
+    path = tmp_path / "log.sqlite"
+    with SqliteLog.create(path) as log:
+        host = Host(log, [(order, "buyer"), (order, "seller")])
+        with pytest.raises(InvalidSeed, match="missing at budget; missing at orderId"):
+            host.openings(found, "buyer")
+        (ask,) = host.openings(found, "buyer", seed)
+        assert ask == {"protocol": found, "message": "Ask", "keys": {"orderId": "O-1"}, "in": {"budget": "50.00"}, "supply": ["item"]}
+        with pytest.raises(InvalidSeed):
+            host.submit("buyer", Engine.fill(ask, {"item": "lamp"}))
+        # A seed of another enactment: the engine says so.
+        other = host.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed={"orderId": "O-2", "budget": "50"})
+        assert other["outcome"] == {"outcome": "refused", "reasons": [{"parameter": "orderId", "reason": "another enactment"}]}
+
+        assert host.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed=seed)["delivery"] == {
+            "outcome": "accepted", "message": "Ask", "keys": {"orderId": "O-1"}, "in": {"budget": "50.00"}, "out": {"item": "lamp"},
+        }
+        assert [e["seed"] for e in values(log)] == [{"orderId": "O-1", "budget": "50.00"}] * 2
+        # The enactment has begun: nothing opens it again, and the seed is not needed any more.
+        assert host.openings(found, "buyer", seed) == []
+        ((quote,),) = host.enabled(found, "seller")
+        assert host.submit("seller", Engine.fill(quote, {"price": "45"}))["outcome"]["outcome"] == "accepted"
+        # The same seed again is fine; another value for the budget is not.
+        assert host.submit("seller", Engine.fill(quote, {"price": "45"}), seed={"orderId": "O-1", "budget": "50.0"})["outcome"] == {"outcome": "duplicate"}
+        with pytest.raises(ValueError, match="another seed"):
+            host.submit("seller", Engine.fill(quote, {"price": "45"}), seed={"orderId": "O-1", "budget": "60"})
+
+        (second,) = host.openings(found, "buyer", {"orderId": "O-2", "budget": "9.5"})
+        assert host.submit("buyer", Engine.fill(second, {"item": "bulb"}), seed={"orderId": "O-2", "budget": "9.5"})["outcome"]["outcome"] == "accepted"
+        before = {role: host.records(found, role) for role in ("buyer", "seller")}
+        assert [record["seed"] for record in before["seller"]] == [{"orderId": "O-1", "budget": "50.00"}, {"orderId": "O-2", "budget": "9.50"}]
+        assert [Engine(order).done(record) for record in before["buyer"]] == [True, False]
+    with SqliteLog.open(path) as log:
+        again = Host(log, [(order, "buyer"), (order, "seller")])
+        assert {role: again.records(found, role) for role in ("buyer", "seller")} == before
+
+
+def test_host_15_a_message_from_another_host_needs_the_seed_of_its_enactment(tmp_path: Path, order: Protocol) -> None:
+    found = order.content_hash
+    seed = {"orderId": "O-1", "budget": "50"}
+    with SqliteLog.create(tmp_path / "buyer.sqlite") as buyer_log, SqliteLog.create(tmp_path / "seller.sqlite") as seller_log:
+        buyer, seller = Host(buyer_log, [(order, "buyer")]), Host(seller_log, [(order, "seller")])
+        (ask,) = buyer.openings(found, "buyer", seed)
+        assert buyer.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed=seed)["delivery"] is None
+        (sent,) = values(buyer_log)
+        with pytest.raises(InvalidSeed):
+            seller.receive(sent["message"])
+        # `Ask` reads the budget.  With another budget in the seed, it is of another record.
+        wrong = seller.receive(sent["message"], seed={"orderId": "O-1", "budget": "60"})
+        assert wrong == {"outcome": {"outcome": "refused", "reasons": [{"parameter": "budget", "reason": "another seed"}]}, "offset": None}
+        assert seller.receive(sent["message"], seed=sent["seed"])["offset"] == 0
+        ((quote,),) = seller.enabled(found, "seller")
+        assert quote["in"] == {"item": "lamp"}
+
+
+# -- fillers, and threads ----------------------------------------------------------------
+
+
+def test_host_16_run_ends_when_no_filler_moves_and_fails_at_its_limit(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = Host(log, all_roles(refund))
+    fillers = desk.fillers(refund)
+    assert list(run(host, fillers, limit=10)) == []
+    desk.begin(host, refund, 2)
+    with pytest.raises(RuntimeError, match="have not stopped after 3 steps"):
+        list(run(host, fillers, limit=3))
+    rest = [str(result["outcome"].get("message")) for result in run(host, fillers, limit=50)]
+    assert sorted(rest) == ["Received", "Refund", "Refunded"]
+    assert hop(host, fillers) is None
+
+
+def test_host_17_several_threads_can_submit_and_each_message_has_an_offset_of_its_own(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = Host(log, [(refund, "customer"), (refund, "support")])
+    found = refund.content_hash
+    opening = host.openings(found, "customer")[0]
+    offsets: list[int] = []
+
+    def begin(numbers: range) -> None:
+        for number in numbers:
+            result = host.submit("customer", Engine.fill(opening, desk.request(number)))
+            offsets.append(result["offset"])  # type: ignore[arg-type]
+
+    threads = [threading.Thread(target=begin, args=(range(start, start + 10),)) for start in (1, 11, 21, 31)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30.0)
+    # A send and its delivery are two entries, one after the other.
+    assert sorted(offsets) == list(range(0, 80, 2))
+    assert [e["kind"] for e in values(log)] == ["sent", "received"] * 40
+    assert len(host.records(found, "support")) == 40
+    assert json.dumps(Host(log, [(refund, "customer"), (refund, "support")]).records(found, "support")) == json.dumps(host.records(found, "support"))

@@ -1,0 +1,50 @@
+# Tinderbox
+
+A small system that runs the protocols of [flint-lang](../flint-lang/README.md): a host with a durable log, role fillers, and a knowledge base behind one gate.
+
+**Status, 2026-12-02:** two pieces are built: the log and the host. The others are not. Start with [docs/founding.md](docs/founding.md).
+
+```bash
+python3.13 -m venv _venv
+_venv/bin/pip install -e ../flint-lang      # the engine, from its checkout
+_venv/bin/pip install -e '.[test]'
+_venv/bin/python -m pytest
+_venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
+```
+
+## What it is to be
+
+| Piece | What |
+|---|---|
+| Log | A durable list of entries: append, read from an offset, subscribe. SQLite first; Kafka second. |
+| Host | Keeps the record of each agent that it runs, as the log folded through flint-lang's engine. |
+| Role fillers | A rule, a language model, a person or a service: templates in, one transaction or nothing out. |
+| Knowledge base | SQLite with full-text search, one file for each tenant, behind one gate, over REST. |
+| Bridge | Writes the facts of accepted messages to the knowledge base. |
+
+The pieces share data forms and import nothing of each other. Each runs alone.
+
+## What it is not
+
+- **Not the platform.** No second plane, no shared database, no control plane, no agent runtime of its own. The founding note has the list of what is left out.
+- **Not flint-lang.** The language, the engine and the verifier are there. This project uses the engine as a library.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `docs/founding.md` | what was said and decided, what is proposed, what is open, and the order of work |
+| `docs/log.md` | the log: its port, its rules, and what "durable" rests on |
+| `src/tinderbox/log/` | the log: the port, a log in a SQLite file, and the same from a shell |
+| `tests/log/` | the rules of every log as tests, and the tests of the SQLite log and of the shell |
+| `docs/host.md` | the host: its functions, the form of an entry, its rules, the choices and the limits |
+| `src/tinderbox/host/` | the host: the records of the roles that it takes, kept in a log |
+| `tests/host/` | the rules of the host as tests, and the test that kills a process and starts another |
+| `examples/returns-desk/` | the returns desk on one host with a log in a file; the charter and the document are flint-lang's |
+| `tests/test_pieces.py` | no piece imports another |
+| `PRINCIPLES.md` | the rules of this project, proposed |
+| `CLAUDE.md` | guidance for Claude Code in this repository |
+
+## Licence
+
+Not chosen yet.
