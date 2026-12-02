@@ -1,5 +1,5 @@
 """The SQLite grant store: the rules of every grant store, and what is its
-own (``docs/gate.md``, GRANT-1 to GRANT-5)."""
+own (``docs/gate.md``, GRANT-1 to GRANT-6)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import grant_rules
 import pytest
 
 from tinderbox.gate import NotAGrantStore, SqliteGrantStore
-from tinderbox.knowledge import SqliteStore
 
 
 @pytest.fixture
@@ -34,9 +33,10 @@ def test_the_sqlite_grant_store_holds_each_rule_of_a_grant_store(rule, make) -> 
 def test_grant_4_a_store_that_is_opened_again_has_its_grants(tmp_path: Path) -> None:
     path = tmp_path / "grants.sqlite"
     with SqliteGrantStore.create(path) as store:
-        grant_rules.seeded(lambda: store)
+        grant_rules.seeded(lambda: store).learn("Refund", ["support"])
     with SqliteGrantStore.open(path) as again:
         assert again.scopes("Refund/support") == ["Customer:read", "Order:read"] and len(again.grants()) == 3
+        assert again.roles() == [("Refund", "support")]
     with pytest.raises(FileExistsError):
         SqliteGrantStore.create(path)
     with pytest.raises(FileNotFoundError):
@@ -47,14 +47,16 @@ def test_grant_5_the_file_is_the_stores_alone_and_another_file_is_refused(tmp_pa
     with SqliteGrantStore.create(tmp_path / "grants.sqlite") as store:
         grant_rules.seeded(lambda: store)
     connection = sqlite3.connect(tmp_path / "grants.sqlite")
-    assert [name for (name,) in connection.execute("select name from sqlite_master where type = 'table'")] == ["grants"]
+    assert [name for (name,) in connection.execute("select name from sqlite_master where type = 'table' order by name")] == ["grants", "roles"]
     connection.close()
     (tmp_path / "text.sqlite").write_text("not a database")
     with pytest.raises(NotAGrantStore, match="is not a database"):
         SqliteGrantStore.open(tmp_path / "text.sqlite")
-    # The file of another store of Tinderbox is not this one's, and this one's is not the other's.
-    SqliteStore.create(tmp_path / "knowledge.sqlite").close()
-    with pytest.raises(NotAGrantStore, match="is not a grant store of form 1"):
-        SqliteGrantStore.open(tmp_path / "knowledge.sqlite")
-    with pytest.raises(Exception, match="is not a knowledge store"):
-        SqliteStore.open(tmp_path / "grants.sqlite")
+    # A database that is another's, with tables of the same names, is not this store's.
+    other = sqlite3.connect(tmp_path / "other.sqlite")
+    other.execute("create table grants (role, scope)")
+    other.execute("pragma application_id = 1234")
+    other.commit()
+    other.close()
+    with pytest.raises(NotAGrantStore, match="is not a grant store of form 2"):
+        SqliteGrantStore.open(tmp_path / "other.sqlite")

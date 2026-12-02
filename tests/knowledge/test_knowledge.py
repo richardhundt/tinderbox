@@ -1,5 +1,5 @@
 """The knowledge base (``docs/knowledge.md``): the ontology (ONT-1 to
-ONT-4), entities and links (KB-1 to KB-9), lists in PostgREST's syntax
+ONT-7), entities and links (KB-1 to KB-9), lists in PostgREST's syntax
 (FIND-1 to FIND-8) and the search (SEARCH-1 to SEARCH-6)."""
 
 from __future__ import annotations
@@ -8,13 +8,15 @@ import copy
 from typing import Any
 
 import pytest
-from conftest import SHOP, customer, order
+from shop_data import SHOP, customer, order
 from pydantic import ValidationError
 
 from tinderbox.knowledge import (
     Delete,
+    DoesNotFit,
     Join,
     KnowledgeBase,
+    NoOntology,
     NotFound,
     Ontology,
     Part,
@@ -96,6 +98,86 @@ def test_ont_4_a_value_that_is_not_of_its_type_is_unfit(ontology: Ontology) -> N
             ontology.cell(of, ontology.entity_type(of).named(name), value)  # type: ignore[arg-type]
     with pytest.raises(Unfit, match="'Shop' is not an entity type"):
         ontology.entity_type("Shop")
+
+
+def test_ont_5_a_knowledge_base_has_the_ontology_of_its_store(tmp_path: Any, ontology: Ontology) -> None:
+    from tinderbox.knowledge import SqliteStore
+
+    with SqliteStore.create(tmp_path / "k.sqlite") as store:
+        with pytest.raises(NoOntology, match="the store has no ontology"):
+            KnowledgeBase(store)
+        assert KnowledgeBase.create(store, ontology).ontology == ontology
+        with pytest.raises(ValueError, match="has an ontology already"):
+            KnowledgeBase.create(store, ontology)
+    with SqliteStore.open(tmp_path / "k.sqlite") as store:
+        # No ontology is handed over: the store has its own.
+        assert KnowledgeBase(store).ontology == ontology
+
+
+async def test_ont_6_an_ontology_is_replaced_and_each_entity_is_kept_as_the_new_one_says(shop: KnowledgeBase) -> None:
+    assert await shop.search("gold") == [] and (await shop.get("Order", "O-1")).properties["items"] == 1
+    wider = copy.deepcopy(SHOP)
+    wider["entity_types"].append({"label": "Ticket", "properties": [{"name": "ticket_id", "identity": True}]})
+    wider["relationships"].append({"type": "about", "source": "Ticket", "target": "Order"})
+    wider["entity_types"][1]["properties"].append({"name": "colour"})
+    # What was an enumeration is text, and what was a whole number is a decimal.
+    wider["entity_types"][0]["properties"][2] = {"name": "tier"}
+    wider["entity_types"][1]["properties"][2] = {"name": "items", "type": "decimal"}
+    after = Ontology.model_validate(wider)
+    await shop.replace(after)
+    assert shop.ontology == after and KnowledgeBase(shop.store).ontology == after
+    # What is new can be written.
+    await shop.put("Ticket", {"ticket_id": "T-1"})
+    await shop.link(Ref(type="Ticket", id="T-1"), "about", order("O-1"))
+    await shop.patch("Order", "O-1", {"colour": "red"})
+    # What is there is kept as the new ontology says: text is searched, a decimal has its form and compares as a number.
+    assert [found.entity.id for found in await shop.search("gold")] == ["C-1"]
+    assert (await shop.get("Order", "O-1")).properties["items"] == "1" and await ids(shop, items="gt.1.5") == ["O-2", "O-3"]
+    assert len(await shop.links()) == 5 and await ids(shop, "Customer", tier="eq.plain") == ["C-2"]
+
+
+async def test_ont_7_an_ontology_that_what_is_there_does_not_fit_is_refused_and_nothing_changes(shop: KnowledgeBase) -> None:
+    before = shop.ontology
+    narrower = copy.deepcopy(SHOP)
+    narrower["relationships"] = [narrower["relationships"][1]]
+    narrower["entity_types"][1]["properties"] = [one for one in narrower["entity_types"][1]["properties"] if one["name"] != "note"]
+    narrower["entity_types"][1]["properties"].append({"name": "currency", "required": True})
+    with pytest.raises(DoesNotFit) as refused:
+        await shop.replace(Ontology.model_validate(narrower))
+    assert isinstance(refused.value, Unfit) and refused.value.misfits == [
+        "Order 'O-1': 'note' is not a property of 'Order'",
+        "Order 'O-2': 'note' is not a property of 'Order'",
+        "Order 'O-3': a Order has 'currency'",
+        "Order 'O-4': 'note' is not a property of 'Order'",
+        "no relationship 'placed_by' joins a Order to a Customer, and O-1 is joined to C-1",
+        "no relationship 'placed_by' joins a Order to a Customer, and O-2 is joined to C-1",
+        "no relationship 'placed_by' joins a Order to a Customer, and O-3 is joined to C-2",
+        "no relationship 'placed_by' joins a Order to a Customer, and O-4 is joined to C-3",
+    ]
+    assert "what is there does not fit the ontology: Order 'O-1'" in str(refused.value)
+    # A type that is gone, a value of another type, and another identity.
+    gone = {"entity_types": [SHOP["entity_types"][1]]}
+    retyped = copy.deepcopy(SHOP)
+    retyped["entity_types"][1]["properties"][4] = {"name": "placed_on", "type": "integer"}
+    renamed = copy.deepcopy(SHOP)
+    renamed["entity_types"][0]["properties"][0] = {"name": "customer_id"}
+    renamed["entity_types"][0]["properties"][1] = {"name": "name", "identity": True}
+    for changed, said in (
+        (gone, "Customer 'C-1': 'Customer' is not an entity type of the ontology"),
+        (retyped, "Order 'O-1': 'Order.placed_on' is a integer"),
+        (renamed, "Customer 'C-1': its identity would be 'Hans Müller'"),
+    ):
+        with pytest.raises(DoesNotFit, match=said):
+            await shop.replace(Ontology.model_validate(changed))
+    # Nothing changed: not the ontology, not the store's, not an entity.
+    assert shop.ontology == before and KnowledgeBase(shop.store).ontology == before
+    assert (await shop.get("Order", "O-1")).properties["note"] == "Trail Runner shoes, size 44" and len(await shop.links()) == 4
+    # Many misfits are counted, and twenty are named.
+    for number in range(30):
+        await shop.put("Order", {"order_id": f"X-{number:02}", "price": "1.00", "note": "x"})
+    with pytest.raises(DoesNotFit, match=r"and 18 more$") as many:
+        await shop.replace(Ontology.model_validate(narrower))
+    assert len(many.value.misfits) == 38
 
 
 # -- entities and links ----------------------------------------------------------------
@@ -197,7 +279,7 @@ async def test_kb_8_the_identity_of_an_entity_is_the_value_of_its_identity_prope
     from tinderbox.knowledge import SqliteStore
 
     with TemporaryDirectory() as folder, SqliteStore.create(Path(folder) / "k.sqlite") as store:
-        seats = KnowledgeBase(ontology, store)
+        seats = KnowledgeBase.create(store, ontology)
         made = await seats.put("Seat", {"number": 12, "free": True})
         assert (made.id, made.properties) == ("12", {"number": 12, "free": True}) and (await seats.get("Seat", "12")) == made
 
@@ -206,12 +288,12 @@ async def test_kb_9_what_a_knowledge_base_has_is_there_when_its_store_is_opened_
     from tinderbox.knowledge import SqliteStore
 
     with SqliteStore.create(tmp_path / "k.sqlite") as store:
-        first = KnowledgeBase(ontology, store)
+        first = KnowledgeBase.create(store, ontology)
         await first.put("Customer", {"customer_id": "C-1", "name": "Hans Müller"})
         await first.put("Order", {"order_id": "O-1", "price": "5.00"})
         await first.link(order("O-1"), "placed_by", customer("C-1"))
     with SqliteStore.open(tmp_path / "k.sqlite") as store:
-        again = KnowledgeBase(ontology, store)
+        again = KnowledgeBase(store)
         assert (await again.get("Order", "O-1")).properties == {"order_id": "O-1", "price": "5.00"}
         assert len(await again.links()) == 1 and [found.entity.id for found in await again.search("muller")] == ["C-1"]
 
@@ -352,6 +434,6 @@ async def test_search_6_the_search_follows_each_write(shop: KnowledgeBase) -> No
         def fold(self, text: str) -> str:
             return super().fold(text.replace("ü", "ue").replace("Ü", "Ue"))
 
-    german = German(shop.ontology, shop.store)
+    german = German(shop.store)
     await german.put("Customer", {"customer_id": "C-1", "name": "Hans Müller"})
     assert (await found(german, "mueller"))[0][1] == 1.0 and {one for one, _ in await found(german, "Müller")} == {"C-1", "C-2"}

@@ -2,7 +2,7 @@
 
 Given an ontology, it reads and writes entities and their relationships. That is all it knows.
 
-**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). The gate that stands in front of it is a piece of its own, built the same day ([gate.md](gate.md)). Richard has not reviewed the rules.
+**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). Changed the same day when the knowledge server was built ("Okay, build it"): the ontology is kept in the store, and the HTTP module moved out to the server's surface ([server.md](server.md)). Richard has not reviewed the rules.
 
 ## Its scope, in Richard's words
 
@@ -10,11 +10,12 @@ Given an ontology, it reads and writes entities and their relationships. That is
 - On where the truth of a deployment lives: "it's a source of truth question. I don't think the knowledge base should know or care though. That's a broader system design question. I'd imagine the knowledge base should just have an interface for putting data in and getting it out."
 - On the stores of the log, the access rules and the knowledge base: "each storage layer should be cleanly replaceable by a different store without interfering with the other two."
 
-So it has no log, no journal and no history. It knows no principal, no role and no protocol. A gate, a bridge from the host's log, and whatever keeps a history are other pieces, put around it by the deployment.
+So it has no log, no journal and no history. It knows no principal, no role, no protocol and no HTTP. A gate, a bridge from the host's log, and whatever keeps a history are other pieces; the service puts the gate in front ([server.md](server.md)).
 
 ```python
 ontology = Ontology.model_validate({...})                 # the platform's shape
-knowledge = KnowledgeBase(ontology, SqliteStore.create("knowledge.sqlite"))
+knowledge = KnowledgeBase.create(SqliteStore.create("knowledge.sqlite"), ontology)
+knowledge = KnowledgeBase(SqliteStore.open("knowledge.sqlite"))     # later: the store has its ontology
 
 await knowledge.put("Order", {"order_id": "O-1", "price": "89.90"})
 await knowledge.link(Ref(type="Order", id="O-1"), "placed_by", Ref(type="Customer", id="C-7"))
@@ -68,6 +69,11 @@ The identity of an entity is the value of the one property that its type marks `
 | ONT-2 | An entity type names exactly one property as its identity, a string or an integer. Each type of a property is one that there is, and each end of a relationship is an entity type. |
 | ONT-3 | A value has the normal form of its type, and the text or the number that it is compared by. |
 | ONT-4 | A value that is not of its type is `Unfit`. |
+| ONT-5 | A knowledge base has the ontology of its store. A store that was given none is `NoOntology`; `create` gives it one, once. |
+| ONT-6 | `replace` makes another ontology the ontology, and each entity is kept as the new one says: compared by what its types now are, and searched by what is now text. |
+| ONT-7 | An ontology that what is there does not fit is `DoesNotFit`, with each misfit, and nothing changes: a property or a type that is gone, a value of another type, another identity, a relationship that is gone and has links. |
+
+**The ontology is kept in the store** (Richard, 2026-12-02: "where the ontology is loaded into it and persists"). Before, it was handed over each time a knowledge base was made, and nothing checked that a file was opened under the ontology it was written under. Now a store is opened with nothing handed over, and the ontology changes by `replace` alone.
 
 ## Entities and links
 
@@ -127,9 +133,9 @@ A whole match has the score 1, so a part of a text is found exactly; a text with
 
 ## The store
 
-`Store` is a port, as the log has one. It keeps entities, cells and links, and it knows no ontology: a write comes with each cell made, and a read with a selection.
+`Store` is a port, as the log has one. It keeps entities, cells and links: a write comes with each cell made, and a read with a selection. It also keeps the ontology, as a document that it does not read.
 
-`SqliteStore` is the first. It has three tables whatever the ontology says, `entities`, `attributes` and `links`, and an FTS5 index with the trigram tokenizer. An attribute has its value as JSON, and beside it a `text` column and a `number` column: what it is compared by, in a column of that type. Another database can lay the same out in its own way.
+`SqliteStore` is the first. It has three tables whatever the ontology says, `entities`, `attributes` and `links`, an FTS5 index with the trigram tokenizer, and a table of one row for the ontology. An attribute has its value as JSON, and beside it a `text` column and a `number` column: what it is compared by, in a column of that type. Another database can lay the same out in its own way.
 
 **The file is the store's alone** (Richard, of one file for each store: "That's good hygiene. It'll keep us honest."). No other piece opens it, no table of it is joined with another piece's, and nothing commits together with it.
 
@@ -143,44 +149,13 @@ A whole match has the score 1, so a part of a text is found exactly; a text with
 | STORE-4 | Links are read from either end, and go with their entity. |
 | STORE-5 | The candidates of a search are the texts that have one of its trigrams. |
 | STORE-6 | A store that is opened again has what was written. A file that is no store is refused. |
-| STORE-7 | The SQLite store has its three tables and the index, and no table for an entity type. |
+| STORE-7 | The SQLite store has its three tables, the index and the ontology's table, and no table for an entity type. |
 | STORE-8 | What is no write is refused, and the writes before it are not made. |
+| STORE-9 | The ontology is kept as a document, as it was given. It is set together with writes, or not at all. Each entity is listed. |
 
 ## Over HTTP
 
-```python
-app = create_app(view)        # tinderbox.knowledge.api, on FastAPI
-```
-
-`view` is the deployment's: a request in, the knowledge that this caller gets out. It is where one caller is told from another and where a gate is put in front. There is no default, and this module knows neither a gate nor a principal. `Knowledge` is a `typing.Protocol` with the methods of `KnowledgeBase`; what stands in front of one has the same methods and need not import it.
-
-| Route | |
-|---|---|
-| `GET /ontology` | The ontology |
-| `GET /entities/{type}` | A list, in PostgREST's syntax |
-| `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity |
-| `GET /links` | Links by `type`, `source_type` and `source_id`, `target_type` and `target_id` |
-| `PUT`, `DELETE /links` | Add and remove a link |
-| `GET /search?q=` | The search, with `type`, `limit` and `least` |
-| `POST /batch` | A list of changes, whole or not at all |
-
-| Status | When |
-|---|---|
-| 404 | There is no such entity |
-| 403 | The view, or what it gave, raised `PermissionError` |
-| 422 | A write does not fit the ontology; the answer says what is wrong |
-| 400 | A list's query is not in the syntax, or the ontology does not bear it |
-
-| Rule | |
-|---|---|
-| REST-1 | The ontology and one entity. |
-| REST-2 | A list is asked for in PostgREST's syntax, with `select=*` as a client of it sends. |
-| REST-3 | `PUT` replaces, `PATCH` sets, `DELETE` removes. |
-| REST-4 | A write that does not fit the ontology is 422 with what is wrong, and the body cannot name another entity than the path. |
-| REST-5 | Links by their type and either end. |
-| REST-6 | The search gives entities with their scores, the best first. |
-| REST-7 | A batch is made whole or not at all. |
-| REST-8 | Each request is answered by the knowledge that the view gives for it. |
+Not here. The piece had an app of its own, with a `view` for the deployment to fill in and no default. Richard, 2026-12-02: "I would move it out completely. It is insufficient as an HTTP layer because it is insecure". The routes are in the server's surface now, each behind a token, with their rules REST-1 to REST-8 ([server.md](server.md)). `Knowledge` stays: a `typing.Protocol` with the methods of `KnowledgeBase`, which the service's `GatedKnowledge` has too.
 
 ## Choices that Claude made
 
@@ -193,11 +168,14 @@ app = create_app(view)        # tinderbox.knowledge.api, on FastAPI
 | The folding of a search is ours, done before a text reaches the store. | One rule for every store. The store's own tokenizer only cuts trigrams. |
 | A search looks at a thousand texts at most. | The score is counted outside the index. The cost: for a query whose trigrams are very common, an entity past the thousandth is not found. |
 | The store is not a coroutine; the knowledge base gives each call a thread. | As the host does with the log: the calls are short. |
-| A view's refusal is Python's `PermissionError`. | The HTTP surface need not import the piece that refuses. |
+| `replace` holds each entity of a changed type to the new ontology and writes it again, with the document, in one write of the store. | So a value is compared and searched as its type now says, and the ontology never differs from what is under it. The cost: replacing reads every entity of a type that changed. |
+| `refit` leaves alone an entity of a type that is the same in both ontologies, when the enumerations are the same. | Most replaces add something. |
 
 ## Known limits
 
-- **No gate inside.** Whoever reaches a `KnowledgeBase` itself reads and writes everything. The gate is a piece of its own, put in front by the deployment ([gate.md](gate.md)); access to one's own data is parked.
+- **No gate inside.** Whoever reaches a `KnowledgeBase` itself reads and writes everything. The service puts the gate in front ([server.md](server.md)); access to one's own data is parked.
+- **A replace and a write at the same moment are not kept apart.** A write that is held to the old ontology while the new one is being fitted can land after it. One writer at a time is the deployment's to see to.
+- **A property is not renamed by `replace`.** To the new ontology its values belong to a property that is gone, so it is refused. A type changes when each value that is there is also a value of the new type: a whole number becomes a decimal, text does not become a number.
 - **No history.** A value that is replaced is gone. Whether a deployment keeps one, and where, is its own question.
 - **No path of more than one link,** no aggregate, and no alias in a list.
 - **`ilike` folds only the letters of ASCII** in the SQLite store. The search has no such limit.

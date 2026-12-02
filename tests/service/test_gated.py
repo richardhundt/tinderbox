@@ -1,28 +1,23 @@
-"""A knowledge base behind some scopes (``docs/gate.md``, VIEW-1 to VIEW-9).
-
-The knowledge base behind is a real one: the gate's code imports nothing
-of it, and these tests put the two together as a deployment does.
-"""
+"""A knowledge base behind some scopes (``docs/server.md``, VIEW-1 to
+VIEW-8)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pytest
-from fastapi import Request
-from fastapi.testclient import TestClient
 
-from tinderbox.gate import Gate, Gated, Refused, Scopes, UnknownRole
+from tinderbox.gate import Scopes
 from tinderbox.knowledge import Delete, Join, Knowledge, KnowledgeBase, NotFound, Part, Patch, Put, Ref, parse_query_params
-from tinderbox.knowledge.api import create_app
+from tinderbox.service import GatedKnowledge, KnowledgeService, Refused
 
 
 def ref(type: str, id: str) -> Ref:
     return Ref(type=type, id=id)
 
 
-def seen(shop: KnowledgeBase, *scopes: str) -> Gated:
-    return Gated(shop, Scopes(scopes))
+def seen(shop: KnowledgeBase, *scopes: str) -> GatedKnowledge:
+    return GatedKnowledge(shop, Scopes(scopes))
 
 
 def names(found: Any) -> list[str]:
@@ -144,59 +139,20 @@ async def test_view_7_a_batch_with_one_change_that_is_refused_is_refused_whole(s
     with pytest.raises(NotFound):
         await shop.get("Order", "O-3")
     with pytest.raises(TypeError, match="is not a change"):
-        await writer.apply([Put(type="Order", properties={"order_id": "O-3", "price": "1.00"}), Ref(type="Order", id="O-3").model_copy(update={"op": "drop"})])  # type: ignore[list-item]
+        await writer.apply([Put(type="Order", properties={"order_id": "O-3", "price": "1.00"}), "drop everything"])  # type: ignore[list-item]
     assert names(await shop.find("Order")) == ["O-1", "O-2"]
 
 
-async def test_view_8_a_view_has_the_scopes_that_it_was_made_with(shop: KnowledgeBase, gate: Gate) -> None:
+async def test_view_8_a_view_has_the_scopes_that_it_was_made_with(shop: KnowledgeBase, service: KnowledgeService) -> None:
+    gate = service.gate
     await gate.grant("Refund/support", "Order:read")
-    first = Gated(shop, await gate.scopes("Refund/support"))
+    first = GatedKnowledge(shop, await gate.scopes("Refund/support"))
     assert names(await first.find("Order")) == ["O-1", "O-2"]
     await gate.revoke("Refund/support", "Order:read")
     # The view that was made keeps what it had; the next one has what the gate has now.
     assert names(await first.find("Order")) == ["O-1", "O-2"]
     with pytest.raises(Refused):
-        await Gated(shop, await gate.scopes("Refund/support")).find("Order")
+        await GatedKnowledge(shop, await gate.scopes("Refund/support")).find("Order")
     # A role with no grant is allowed nothing.
     with pytest.raises(Refused):
-        await Gated(shop, await gate.scopes("Refund/customer")).get("Order", "O-1")
-
-
-async def test_view_9_over_http_each_request_is_answered_through_the_scopes_of_its_role(shop: KnowledgeBase, gate: Gate) -> None:
-    await gate.grant("Refund/support", "Order:read")
-    await gate.grant("Refund/support", "Customer:read")
-    await gate.grant("loader", "*:write")
-
-    async def view(request: Request) -> Knowledge:
-        # In a deployment an outer layer says who is asking and in which role.  Here a header stands for it.
-        try:
-            return Gated(shop, await gate.scopes(request.headers.get("x-role", "")))
-        except (UnknownRole, ValueError) as error:
-            raise PermissionError(str(error)) from error
-
-    def support(extra: str = "Refund/support") -> dict[str, str]:
-        return {"x-role": extra}
-
-    with TestClient(create_app(view)) as client:
-        assert client.get("/entities/Order/O-1", headers=support()).json()["properties"]["price"] == "89.90"
-        assert [one["id"] for one in client.get("/entities/Order?price=gt.10", headers=support()).json()] == ["O-1"]
-        found = client.get("/search?q=muller", headers=support()).json()
-        assert [(one["entity"]["type"], one["entity"]["id"]) for one in found] == [("Customer", "C-1"), ("Order", "O-2"), ("Customer", "C-2")]
-        assert len(client.get("/links", headers=support()).json()) == 2
-        assert len(client.get("/ontology", headers=support()).json()["entity_types"]) == 3
-
-        refused = client.get("/entities/Ticket/T-1", headers=support())
-        assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller read Ticket: it takes Ticket:read"}
-        assert client.put("/entities/Order/O-3", json={"price": "1.00"}, headers=support()).status_code == 403
-        # A role with no grant, a role that there is not, and no role.
-        assert client.get("/entities/Order/O-1", headers=support("Refund/customer")).status_code == 403
-        assert client.get("/entities/Order/O-1", headers=support("Refund/clerk")).json()["error"] == "PermissionError"
-        assert client.get("/entities/Order/O-1").status_code == 403
-
-        # A name outside any protocol: it writes, and reads nothing.
-        batch = [{"op": "put", "type": "Order", "properties": {"order_id": "O-3", "price": "1.00"}}]
-        assert client.post("/batch", json=batch, headers=support("loader")).status_code == 204
-        assert client.get("/entities/Order/O-3", headers=support("loader")).status_code == 403
-        assert client.put("/entities/Order/O-4", json={"price": "2.00"}, headers=support("loader")).status_code == 200
-        assert client.patch("/entities/Order/O-4", json={"note": "x"}, headers=support("loader")).status_code == 403
-    assert [one.id for one in await shop.find("Order")] == ["O-1", "O-2", "O-3", "O-4"]
+        await GatedKnowledge(shop, await gate.scopes("Refund/customer")).get("Order", "O-1")

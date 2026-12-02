@@ -7,6 +7,10 @@ ontology into DDL statements and a fixed table-per-type schema").  It has
 no log and no history, it knows no principal and no protocol, and where
 the truth of a deployment lives is not its question.  What stands in front
 of it, a gate for one, has the same methods: ``Knowledge``.
+
+The ontology is kept in the store, with what was written under it.  A
+knowledge base is made from a store and has that store's ontology;
+``replace`` changes it, when everything that is there fits the new one.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import unicodedata
 from collections.abc import Mapping, Sequence
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 
 from pydantic import JsonValue
 
@@ -26,6 +30,23 @@ from tinderbox.knowledge.store import AddLink, DropEntity, DropLink, SetEntity, 
 
 CANDIDATES = 1000
 """The texts that a search looks at, at most."""
+
+MISFITS = 20
+"""The misfits that a refused ontology names, at most."""
+
+
+class NoOntology(Exception):
+    """The store was given no ontology, so it is not a knowledge base yet."""
+
+
+class DoesNotFit(Unfit):
+    """What a store has does not fit the ontology that was to replace its
+    own.  ``misfits`` says what, for each entity and link."""
+
+    def __init__(self, misfits: Sequence[str]) -> None:
+        more = f", and {len(misfits) - MISFITS} more" if len(misfits) > MISFITS else ""
+        super().__init__(f"what is there does not fit the ontology: {'; '.join(misfits[:MISFITS])}{more}")
+        self.misfits = list(misfits)
 
 
 class Knowledge(Protocol):
@@ -80,9 +101,56 @@ class KnowledgeBase:
     is asked.
     """
 
-    def __init__(self, ontology: Ontology, store: Store) -> None:
-        self.ontology = ontology
+    def __init__(self, store: Store) -> None:
+        """The knowledge base of *store*, with the ontology that the store
+        keeps.  ``NoOntology`` for a store that was given none: ``create``
+        gives it one."""
+        document = store.ontology()
+        if document is None:
+            raise NoOntology("the store has no ontology: KnowledgeBase.create(store, ontology) gives it one")
+        self.ontology = Ontology.model_validate(document)
         self.store = store
+
+    @classmethod
+    def create(cls, store: Store, ontology: Ontology) -> Self:
+        """A knowledge base in a store that has no ontology yet."""
+        if store.ontology() is not None:
+            raise ValueError("the store has an ontology already; replace() changes it")
+        store.set_ontology(ontology.model_dump(mode="json"))
+        return cls(store)
+
+    async def replace(self, ontology: Ontology) -> None:
+        """Make *ontology* the ontology.  Each entity is held to it and
+        kept as it says: compared by what its types now are, and searched
+        by what is now text.  ``DoesNotFit``, with what does not fit, when
+        an entity or a link has no place in it; then nothing changes."""
+        await asyncio.to_thread(lambda: self.store.set_ontology(ontology.model_dump(mode="json"), self.refit(ontology)))
+        self.ontology = ontology
+
+    def refit(self, ontology: Ontology) -> list[Write]:
+        """The writes that keep what is there as *ontology* says, or
+        ``DoesNotFit``.  An entity of a type that is the same in both, with
+        the same enumerations, is left as it is."""
+        same = {one.label for one in ontology.entity_types if one in self.ontology.entity_types} if ontology.enumerations == self.ontology.enumerations else set()
+        writes: list[Write] = []
+        misfits: list[str] = []
+        for ref in self.store.refs():
+            if ref.type in same:
+                continue
+            try:
+                write = self._set(ontology, ref.type, self.store.entity(ref) or {})
+                if write.ref != ref:
+                    raise Unfit(f"its identity would be '{write.ref.id}'")
+            except Unfit as error:
+                misfits.append(f"{ref.type} '{ref.id}': {error}")
+            else:
+                writes.append(write)
+        for link in self.store.links(None, None, None):
+            if not ontology.joins(link.source.type, link.type, link.target.type):
+                misfits.append(f"no relationship '{link.type}' joins a {link.source.type} to a {link.target.type}, and {link.source.id} is joined to {link.target.id}")
+        if len(misfits) > 0:
+            raise DoesNotFit(misfits)
+        return writes
 
     # -- reads -------------------------------------------------------------------------
 
@@ -173,7 +241,7 @@ class KnowledgeBase:
                     if held is None:
                         raise NotFound(f"there is no {change.type} '{change.id}'")
                     properties = {name: value for name, value in {**held, **change.properties}.items() if value is not None}
-                write = self._set(change.type, properties)
+                write = self._set(self.ontology, change.type, properties)
                 if isinstance(change, Patch) and write.ref.id != change.id:
                     raise Unfit(f"the identity of {change.type} '{change.id}' does not change")
                 after[write.ref] = {name: cell.value for name, cell in write.cells.items()}
@@ -196,15 +264,16 @@ class KnowledgeBase:
                 writes.append(AddLink(link) if isinstance(change, Join) else DropLink(link))
         return writes
 
-    def _set(self, type: str, properties: Mapping[str, Any]) -> SetEntity:
-        """The write of an entity of *type* with exactly *properties*."""
-        entity_type = self.ontology.entity_type(type)
+    def _set(self, ontology: Ontology, type: str, properties: Mapping[str, Any]) -> SetEntity:
+        """The write of an entity of *type* with exactly *properties*, as
+        *ontology* has it."""
+        entity_type = ontology.entity_type(type)
         cells, texts = {}, {}
         for name, value in properties.items():
             described = entity_type.named(name)
             if described is None:
                 raise Unfit(f"'{name}' is not a property of '{type}'")
-            cells[name] = self.ontology.cell(type, described, value)
+            cells[name] = ontology.cell(type, described, value)
             if described.type == "string":
                 texts[name] = self.fold(str(value))
         missing = [one.name for one in entity_type.properties if (one.required or one.identity) and one.name not in cells]

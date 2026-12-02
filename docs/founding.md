@@ -141,7 +141,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed. A second form, `host.turn/1`, has a turn that is parked or released (2026-12-02, at Richard's word: "Write it to the log").
 4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent. **Decided by Richard, 2026-12-02: its role's record.** He was asked with three options (templates only; the role's record; the record and the role's messages in the order they came) and chose "Its role's record". The host keeps one record for each role, with only what that role sent or received, so the record tells a filler nothing that its role has not seen. Built the same day: a turn ([fillers.md](fillers.md)).
 5. **How a deployment says which facts an accepted message makes.** The platform had `project` blocks in a charter; flint-lang left them out.
-6. **The statements of the gate**, and whether the host uses the same form. **Discussed 2026-12-02, not built:** a role of a protocol is the role of the gate ("Why can't they just mean the same thing?"); a grant is a scope `noun:verb` on a type of the ontology; the gate knows no principal, "Some outer layer does"; it is "not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else", with scopes outside any protocol as a convenience. Access to one's own data is parked by him: it "leads inevitably to row-level access control". **Built 2026-12-02 (Richard: "Build the gate"), for the knowledge base;** see "The gate, built" below and [gate.md](gate.md). Still open: whether the host uses the same form for who may submit as a role, and access to one's own data.
+6. **The statements of the gate**, and whether the host uses the same form. **Discussed 2026-12-02, not built:** a role of a protocol is the role of the gate ("Why can't they just mean the same thing?"); a grant is a scope `noun:verb` on a type of the ontology; the gate knows no principal, "Some outer layer does"; it is "not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else", with scopes outside any protocol as a convenience. Access to one's own data is parked by him: it "leads inevitably to row-level access control". **Built 2026-12-02 (Richard: "Build the gate"), for the knowledge base;** see "The gate, built" below and [gate.md](gate.md). Still open: whether the host uses the same form for who may submit as a role, and access to one's own data. **The outer layer that knows principals is built too, 2026-12-02:** [identity.md](identity.md), behind the knowledge server ([server.md](server.md)).
 7. **Transport between two hosts.** The first version can run every role on one host.
 8. **Whether the platform's rules engine comes over** as a kind of role filler.
 9. **The licence.** flint-lang is Apache-2.0.
@@ -154,6 +154,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
 4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The filler for a decision model is done, 2026-12-02 (Richard: "Build the decision-model handler"); see "The decision filler, built" below.
 5. The knowledge base: entities and relationships held to an ontology, lists, a search by trigrams, the REST surface. Tested alone, with no host. Done, 2026-12-02 (Richard: "bring the parser over and build the knowledge base"); see "The knowledge base, built" below. Its scope was narrowed in the talk before: no log, no receipts and no gate inside it. The gate is a piece of its own: done, 2026-12-02 (Richard: "Build the gate"); see "The gate, built" below.
+   The knowledge server, not in this order when it was written: done, 2026-12-02 (Richard: "Okay, build it"); see "The knowledge server, built" below.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
 
@@ -374,7 +375,38 @@ On Richard's word: "Build the gate". What he settled in the talk before is in [g
 
 **Dependencies.** None new: flint-lang, for the roles of a protocol.
 
-**Not built:** access to one's own data (parked by Richard); a principal, a sign-in, or keys (the outer layer's); the host's use of the same form; an HTTP surface or a command line for grants; a scope for one property. The fillers' tools still do not read the knowledge base.
+**Not built:** access to one's own data (parked by Richard); a principal, a sign-in, or keys (the outer layer's); the host's use of the same form; an HTTP surface or a command line for grants; a scope for one property. The fillers' tools still do not read the knowledge base. (The principals, the sign-in, and grants over HTTP and from a shell came later the same day, with the knowledge server, below. `Gated` moved out of the piece then.)
+
+## The knowledge server, built (2026-12-02)
+
+Richard asked how to make "a stand-alone knowledge database, where the ontology is loaded into it and persists, has the auth layer in front of it and presents a REST endpoint for its surface", and the talk settled its shape; [server.md](server.md) has his words. Then: "Okay, build it".
+
+| Claude proposed or had built | He said, and what was built |
+|---|---|
+| `Gated` inside the gate piece, reading the knowledge base's data by the names of its members | "`GatedKnowledge` must combine `Gate` and `Knowledge` somehow, so a fourth thing". It is in a service now, with real types, and the gate piece names nothing of the knowledge base. Claude's version kept "no piece imports another" in letter only. |
+| One class for the server, with FastAPI's `Depends` on its methods | "a service component which does the combining but knows nothing about HTTP, and [...] a thin HTTP layer which uses FastAPI's DI [...] Again, two layers. Separate concerns. Wiring it all together can happen in `lifespan`". Two packages. |
+| The knowledge piece's own app, with a `view` to fill in | "I would move it out completely. It is insufficient as an HTTP layer because it is insecure". Deleted; the routes are in the surface, each behind a token. |
+| Tokens as random text looked up in a store, and a JSON sign-in, because no JWT package was installed | "FastAPI has building blocks for all this", with its guide to OAuth2 with a password and JWT. Built again on `OAuth2PasswordBearer`, `OAuth2PasswordRequestForm`, PyJWT and pwdlib. |
+
+**Tripwire 2, restated.** Three kinds of package: a piece imports no other package of Tinderbox and has a store of its own; a service combines pieces, keeps no store and knows no HTTP; a surface carries a service to its callers and decides nothing. Nothing imports upward. `PRINCIPLES.md` (still proposed) and `tests/test_pieces.py` say so.
+
+**What is there.**
+
+| Package | Kind | What |
+|---|---|---|
+| `tinderbox.knowledge` | Piece | Changed: the ontology is kept in the store, `KnowledgeBase(store)` has it, and `replace` changes it when what is there fits. Its HTTP module is gone. |
+| `tinderbox.gate` | Piece | Changed: it keeps the roles of the protocols it loaded. Its view is gone. |
+| `tinderbox.identity` | Piece, new | Principals with a key kept as its Argon2 hash, the roles of each, and tokens as JWTs for one role. |
+| `tinderbox.service` | Service, new | `KnowledgeService`, `GatedKnowledge`, the administration behind three nouns of its own, a deployment in a directory, and the operator's commands. |
+| `tinderbox.rest` | Surface, new | The dependencies, three routers, the errors, the app with its lifespan, and `python -m tinderbox.rest`. |
+
+**Run.** 219 tests in all, about 15 seconds; pyright finds nothing. 94 of them are these five packages': 39 the knowledge base's, 17 the gate's, 10 identity's, 16 the service's, 12 the surface's. Of 56 deliberate breaks, 55 each failed a test; one passed (a token of ours that lacks a claim), and its rule got an assertion that now fails for it. By hand: a deployment made from the shell, served by uvicorn on a local port, signed in to with OAuth2's form, written to and searched; no token is 401. No model and no network is used by a test.
+
+**Lines.** Against the commit before: 3,454 added and 778 removed in 54 files. Source 1,740 added and 282 removed; tests 1,334 and 365; documents and settings 380 and 131. `server.md` 219, `identity.md` 73.
+
+**Dependencies, new:** `pyjwt` (MIT), `pwdlib` with `argon2-cffi` (MIT), `python-multipart` (Apache-2.0), `uvicorn` (BSD-3-Clause). They are the ones that FastAPI's guide names, and one to serve with.
+
+**Not built:** access to one's own data (parked by Richard); the host's use of any of this; a filler's tools reading through the service; HTTPS; a list of who did what; a second store.
 
 ## How decisions are kept
 

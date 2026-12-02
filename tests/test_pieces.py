@@ -1,8 +1,18 @@
-"""No piece imports another piece (principle 2, tripwire 2).
+"""Three kinds of package, and what each may import (principle 2,
+tripwire 2).
 
-A piece is a package under ``src/tinderbox``.  It imports the standard
-library, itself, and what ``ALLOWED`` names for it, and nothing else.  A new
-piece, and a new thing that a piece may import, is added here on purpose.
+A package under ``src/tinderbox`` is one of three kinds:
+
+- a **piece** has one concern and a store of its own.  It imports no other
+  package of Tinderbox;
+- a **service** combines pieces.  It imports pieces, and keeps no store;
+- a **surface** carries a service to its callers, over HTTP for one.  It
+  imports services and pieces.
+
+Nothing imports upward: no piece imports a service or a surface, and no
+service a surface.  Beside that, a package imports the standard library,
+itself, and what is named for it here.  A new package, and a new thing
+that one may import, is added here on purpose.
 """
 
 from __future__ import annotations
@@ -11,24 +21,37 @@ import ast
 import sys
 from pathlib import Path
 
-PIECES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
+PACKAGES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
 
-ALLOWED: dict[str, set[str]] = {
+PIECES: dict[str, set[str]] = {
     "log": set(),
     "host": {"flint"},
     "fillers": {"flint", "pydantic_ai", "jinja2"},
-    "knowledge": {"pydantic", "fastapi"},
+    "knowledge": {"pydantic"},
     "gate": {"flint"},
+    "identity": {"jwt", "pwdlib"},
 }
 """For each piece, the packages outside the standard library that it may
 import."""
 
+SERVICES: dict[str, tuple[set[str], set[str]]] = {
+    "service": ({"knowledge", "gate", "identity"}, {"flint", "pydantic"}),
+}
+"""For each service, the pieces that it combines, and the packages outside
+the standard library that it may import."""
 
-def imports(piece: str) -> list[tuple[str, str]]:
-    """Each import of *piece*: the file, and the name that is imported."""
+SURFACES: dict[str, tuple[set[str], set[str]]] = {
+    "rest": ({"service", "knowledge", "gate", "identity"}, {"fastapi", "pydantic", "flint", "uvicorn"}),
+}
+"""For each surface, the services and the pieces that it may import, and
+the packages outside the standard library."""
+
+
+def imports(package: str) -> list[tuple[str, str]]:
+    """Each import of *package*: the file, and the name that is imported."""
     found: list[tuple[str, str]] = []
-    for file in sorted((PIECES / piece).rglob("*.py")):
-        where = str(file.relative_to(PIECES))
+    for file in sorted((PACKAGES / package).rglob("*.py")):
+        where = str(file.relative_to(PACKAGES))
         for node in ast.walk(ast.parse(file.read_text(), filename=str(file))):
             if isinstance(node, ast.Import):
                 found.extend((where, alias.name) for alias in node.names)
@@ -38,18 +61,45 @@ def imports(piece: str) -> list[tuple[str, str]]:
     return found
 
 
-def test_each_piece_is_listed_and_there_is_no_module_at_the_top() -> None:
-    assert sorted(path.name for path in PIECES.iterdir() if path.name != "__pycache__") == sorted(ALLOWED)
-    assert all((PIECES / piece).is_dir() for piece in ALLOWED)
+def wrong(package: str, ours: set[str], others: set[str]) -> list[str]:
+    """The imports of *package* that are neither the standard library, nor
+    itself, nor one of *ours* (packages of Tinderbox) or *others*."""
+    found: list[str] = []
+    for where, name in imports(package):
+        parts = name.split(".")
+        if parts[0] == "tinderbox":
+            if len(parts) < 2 or (parts[1] != package and parts[1] not in ours):
+                found.append(f"{where} imports {name}")
+        elif parts[0] not in sys.stdlib_module_names and parts[0] not in others:
+            found.append(f"{where} imports {name}")
+    return found
 
 
-def test_no_piece_imports_another() -> None:
-    wrong: list[str] = []
-    for piece, others in ALLOWED.items():
-        for where, name in imports(piece):
-            top = name.split(".")[0]
-            inside = name == f"tinderbox.{piece}" or name.startswith(f"tinderbox.{piece}.")
-            if inside or top in sys.stdlib_module_names or top in others:
-                continue
-            wrong.append(f"{where} imports {name}")
-    assert wrong == []
+def test_each_package_is_of_one_kind_and_there_is_no_module_at_the_top() -> None:
+    kinds = [*PIECES, *SERVICES, *SURFACES]
+    assert sorted(path.name for path in PACKAGES.iterdir() if path.name != "__pycache__") == sorted(kinds)
+    assert len(kinds) == len(set(kinds)) and all((PACKAGES / package).is_dir() for package in kinds)
+
+
+def test_no_piece_imports_another_package_of_tinderbox() -> None:
+    assert [found for piece, others in PIECES.items() for found in wrong(piece, set(), others)] == []
+
+
+def test_a_service_imports_pieces_and_nothing_above_it() -> None:
+    for service, (pieces, others) in SERVICES.items():
+        assert pieces <= set(PIECES), f"{service} combines pieces"
+        assert wrong(service, pieces, others) == []
+
+
+def test_a_surface_imports_services_and_pieces_and_no_surface() -> None:
+    for surface, (below, others) in SURFACES.items():
+        assert below <= set(PIECES) | set(SERVICES), f"{surface} is over services and pieces"
+        assert wrong(surface, below, others) == []
+
+
+def test_a_service_and_a_surface_keep_no_store() -> None:
+    """Every durable thing is in a piece: a service and a surface open no
+    database of their own."""
+    for package in (*SERVICES, *SURFACES):
+        opened = [where for where, name in imports(package) if name.split(".")[0] in ("sqlite3", "dbm", "shelve", "pickle")]
+        assert opened == [], f"{package} keeps a store"

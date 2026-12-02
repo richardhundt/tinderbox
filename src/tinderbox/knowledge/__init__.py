@@ -2,7 +2,8 @@
 relationships.
 
     ontology = Ontology.model_validate({...})                 # the platform's shape
-    knowledge = KnowledgeBase(ontology, SqliteStore.create("knowledge.sqlite"))
+    knowledge = KnowledgeBase.create(SqliteStore.create("knowledge.sqlite"), ontology)
+    knowledge = KnowledgeBase(SqliteStore.open("knowledge.sqlite"))     # later: the store has its ontology
 
     await knowledge.put("Order", {"order_id": "O-1", "price": "89.90"})
     await knowledge.link(Ref(type="Order", id="O-1"), "placed_by", Ref(type="Customer", id="C-7"))
@@ -12,18 +13,16 @@ relationships.
     await knowledge.search("mueler")                          # by trigrams: a typo still finds
 
 The store has three tables whatever the ontology says: no table for a
-type, and no DDL from the ontology.  ``Store`` is its port, and
-``SqliteStore`` the first store.  ``tinderbox.knowledge.api.create_app``
-is the same over HTTP.
+type, and no DDL from the ontology.  It keeps the ontology beside them, as
+a document.  ``Store`` is its port, and ``SqliteStore`` the first store.
 
-It knows no log, no principal and no protocol.  ``docs/knowledge.md`` has
-the rules, the choices and the limits.
+It knows no log, no principal, no protocol and no HTTP.
+``docs/knowledge.md`` has the rules, the choices and the limits.
 
-This piece imports Pydantic, and FastAPI in ``api``.  It imports no other
-piece.
+This piece imports Pydantic.  It imports no other piece.
 """
 
-from tinderbox.knowledge.base import Knowledge, KnowledgeBase, fold, trigrams
+from tinderbox.knowledge.base import DoesNotFit, Knowledge, KnowledgeBase, NoOntology, fold, trigrams
 from tinderbox.knowledge.model import Change, Delete, Entity, Found, Join, Link, NotFound, Part, Patch, Put, Ref
 from tinderbox.knowledge.ontology import Cell, EntityType, EnumValue, Ontology, Property, Relationship, Unfit
 from tinderbox.knowledge.query import ParsedQuery, QueryParseError, QueryValidationError, parse_query_params
@@ -32,8 +31,8 @@ from tinderbox.knowledge.sqlite import NotAStore, SqliteStore
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write
 
 __all__ = [
-    "AddLink", "Candidate", "Cell", "Change", "Condition", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EnumValue", "Found", "Group",
-    "Join", "Knowledge", "KnowledgeBase", "Link", "NotAStore", "NotFound", "Ontology", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
+    "AddLink", "Candidate", "Cell", "Change", "Condition", "Delete", "DoesNotFit", "DropEntity", "DropLink", "Entity", "EntityType", "EnumValue", "Found",
+    "Group", "Join", "Knowledge", "KnowledgeBase", "Link", "NoOntology", "NotAStore", "NotFound", "Ontology", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
     "QueryParseError", "QueryValidationError", "Ref", "Relationship", "Selection", "SetEntity", "SqliteStore", "Store", "Unfit", "Write",
     "compiled", "fold", "parse_query_params", "trigrams",
 ]

@@ -6,6 +6,7 @@ Read this before any design discussion and before changing behaviour.
 
 1. **One synchronous write.** A component that keeps state has one log, and the append to it is its only synchronous write. Every other store is a projection: it can be deleted and built again from the log.
 2. **Pieces couple through data, not imports.** The forms are few and written down: flint-lang's protocol document, record, transaction, outcome, message template and sent message; and this project's entry, envelope, fact and receipt. No piece imports another piece. Each may import flint-lang.
+   **Three kinds of package** (Richard, 2026-12-02: "loosely coupled pieces that have a *clear separation of concerns* so that we don't end up with the same spaghetti we had before"; "Again, two layers. Separate concerns."). A **piece** has one concern and a store of its own, and imports no other package of Tinderbox. A **service** combines pieces: it imports them, keeps no store, and knows no HTTP. A **surface** carries a service to its callers: it imports services and pieces, and decides nothing. Nothing imports upward. `tests/test_pieces.py` holds each row.
 3. **Each piece runs alone.** A piece is run and tested with files or JSON in and out, and with none of the other pieces.
 4. **The engine is flint-lang's.** It is used as a library. It is not copied and not changed from here. What this project needs of it is asked for there.
 5. **A filler proposes, the engine decides.** A role filler is handed a turn, the templates of its role and its role's record (Richard, 2026-12-02), and returns one transaction or nothing. What happens in the world happens after the entry is in the log, in a consumer of the log.
@@ -23,7 +24,7 @@ Read this before any design discussion and before changing behaviour.
 Ask these before a design change. A "yes" means stop and talk first.
 
 1. Does it add a second synchronous write, or need two stores to commit together?
-2. Does it make one piece import another?
+2. Does it make one piece import another package of Tinderbox, give a service or a surface a store of its own, or put a refusal in a surface?
 3. Does it let anything but the record change what a role may send?
 4. Does it need an order between two agents, or one place that holds a whole enactment? flint-lang has neither.
 5. Does it keep something in a projection that the log cannot build again?

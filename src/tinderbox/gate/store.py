@@ -1,7 +1,9 @@
 """The port of a grant store: what a gate asks of the database under it.
 
-A store keeps grants, each a role and a scope, both as text.  It does not
-read either: which roles there are and what a scope means is the gate's.
+A store keeps grants, each a role and a scope, both as text, and the
+roles of the protocols that the gate has loaded, each by the name of its
+protocol.  It does not read any of it: what a role is and what a scope
+means is the gate's.
 
 A store is not a coroutine; a gate gives it a thread.  One store has one
 database of its own, which no other piece opens.
@@ -9,6 +11,7 @@ database of its own, which no other piece opens.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 
@@ -30,6 +33,19 @@ class GrantStore(Protocol):
 
     def grants(self) -> list[tuple[str, str]]:
         """Each grant, a role and a scope, in order."""
+        ...
+
+    def learn(self, protocol: str, roles: Sequence[str]) -> None:
+        """Keep *roles* as roles of *protocol*, beside the ones that it
+        has."""
+        ...
+
+    def forget(self, protocol: str) -> None:
+        """Remove each role of *protocol*.  Its grants stay."""
+        ...
+
+    def roles(self) -> list[tuple[str, str]]:
+        """Each role that is kept, a protocol and a role, in order."""
         ...
 
     def close(self) -> None: ...

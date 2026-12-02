@@ -1,6 +1,7 @@
 """A grant store in one SQLite file.
 
-One table, ``grants``: a role and a scope.
+Two tables: ``grants``, a role and a scope, and ``roles``, a protocol and
+a role of it.
 
 The file is this store's alone.  It is marked as one, and a file that is
 not is refused.
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -17,10 +19,13 @@ from typing import Self
 APPLICATION_ID = 0x544B4754
 """Marks a file as a grant store of Tinderbox ("TKGT")."""
 
-FORM = 1
-"""The form of the table; a file of another form is refused."""
+FORM = 2
+"""The form of the tables; a file of another form is refused."""
 
-_TABLE = "CREATE TABLE grants (role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (role, scope)) WITHOUT ROWID"
+_TABLES = (
+    "CREATE TABLE grants (role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (role, scope)) WITHOUT ROWID",
+    "CREATE TABLE roles (protocol TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (protocol, role)) WITHOUT ROWID",
+)
 
 
 class NotAGrantStore(Exception):
@@ -44,7 +49,8 @@ class SqliteGrantStore:
         connection = cls._connect(where)
         connection.execute("PRAGMA journal_mode = WAL")
         with connection:
-            connection.execute(_TABLE)
+            for statement in _TABLES:
+                connection.execute(statement)
             connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             connection.execute(f"PRAGMA user_version = {FORM}")
         return cls(connection)
@@ -96,3 +102,15 @@ class SqliteGrantStore:
     def grants(self) -> list[tuple[str, str]]:
         with self._lock:
             return [(role, scope) for role, scope in self._connection.execute("SELECT role, scope FROM grants ORDER BY role, scope")]
+
+    def learn(self, protocol: str, roles: Sequence[str]) -> None:
+        with self._lock, self._connection as connection:
+            connection.executemany("INSERT OR IGNORE INTO roles VALUES (?, ?)", [(protocol, role) for role in roles])
+
+    def forget(self, protocol: str) -> None:
+        with self._lock, self._connection as connection:
+            connection.execute("DELETE FROM roles WHERE protocol = ?", (protocol,))
+
+    def roles(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return [(protocol, role) for protocol, role in self._connection.execute("SELECT protocol, role FROM roles ORDER BY protocol, role")]

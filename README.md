@@ -1,8 +1,8 @@
 # Tinderbox
 
-A small system that runs the protocols of [flint-lang](../flint-lang/README.md): a host with a durable log, role fillers, and a knowledge base behind one gate.
+A small system that runs the protocols of [flint-lang](../flint-lang/README.md): a host with a durable log, role fillers, and a knowledge server: a knowledge base behind one gate, with sign-in, over REST.
 
-**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; the knowledge base; and the gate in front of it. The bridge is not, and nothing says yet who a caller is. Start with [docs/founding.md](docs/founding.md).
+**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; and the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface. The bridge from the host's log is not, and a filler's tools do not read the knowledge base yet. Start with [docs/founding.md](docs/founding.md).
 
 ```bash
 python3.13 -m venv _venv
@@ -10,6 +10,13 @@ _venv/bin/pip install -e ../flint-lang      # the engine, from its checkout
 _venv/bin/pip install -e '.[test]'
 _venv/bin/python -m pytest
 _venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
+
+# the knowledge server
+_venv/bin/python -m tinderbox.service create kb --ontology ontology.json
+_venv/bin/python -m tinderbox.service grant kb owner '*:*'
+_venv/bin/python -m tinderbox.service add kb owner            # prints the key, this once
+_venv/bin/python -m tinderbox.service bind kb owner owner
+_venv/bin/python -m tinderbox.rest kb --port 8765             # http://127.0.0.1:8765/docs
 ```
 
 ## What it is to be
@@ -19,11 +26,19 @@ _venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
 | Log | A durable list of entries: append, read from an offset, subscribe. SQLite first; Kafka second. |
 | Host | Keeps the record of each agent that it runs, as the log folded through flint-lang's engine. Its dispatcher asks a role's filler when an entry changes the role's record. |
 | Role fillers | A function, a person at a form, a language model in the agent harness, or a decision model, both on Pydantic AI: a turn in, one transaction or nothing out. |
-| Knowledge base | Given an ontology, reads and writes entities and their relationships: three tables whatever the ontology says, lists in PostgREST's syntax, a search by trigrams, and the same over HTTP. A store port, with SQLite first, in a file of its own. |
-| Gate | In front of the knowledge base, with the same methods: the scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal. |
+| Knowledge base | Given an ontology, reads and writes entities and their relationships: three tables whatever the ontology says, lists in PostgREST's syntax, a search by trigrams. It keeps its ontology. A store port, with SQLite first, in a file of its own. |
+| Gate | The scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal and no entity. |
+| Identity | Who is asking, in which role: principals with a key, kept as its Argon2 hash, and tokens as JWTs. A store of its own. |
 | Bridge | Writes the facts of accepted messages to the knowledge base. |
 
 The pieces share data forms and import nothing of each other. Each runs alone.
+
+Over the pieces, two more kinds of package, and nothing imports upward:
+
+| Kind | Package | What |
+|---|---|---|
+| Service | `tinderbox.service` | The knowledge base, the gate and identity together: what a read and a write take of a role's scopes, and who administers. It keeps no store and knows no HTTP. |
+| Surface | `tinderbox.rest` | The service over HTTP, on FastAPI: OAuth2's password form to sign in, a bearer token on every other route, Pydantic models in and out. It decides nothing. |
 
 ## What it is not
 
@@ -46,13 +61,20 @@ The pieces share data forms and import nothing of each other. Each runs alone.
 | `tests/fillers/` | the rules of the form and of the harness as tests, and the example with a person, over HTTP |
 | `examples/returns-desk/` | the returns desk on one host with a log in a file (`desk.py`), with a person at a web page (`counter.py`), and with a language model at support (`agent_desk.py`); the charter and the document are flint-lang's |
 | `docs/knowledge.md` | the knowledge base: its scope, its model, the ontology, the rules, the choices and the limits |
-| `src/tinderbox/knowledge/` | the ontology, the knowledge base, the store port and the SQLite store, the query parser, and the HTTP surface |
-| `tests/knowledge/` | the rules of the knowledge base and of every store as tests, and the HTTP surface through FastAPI's test client |
-| `docs/gate.md` | the gate: scopes, the roles of protocols and their grants, the view in front of a knowledge base, the rules, the choices and the limits |
-| `src/tinderbox/gate/` | scopes, the gate, the grant store port and the SQLite grant store, and the gated view |
-| `tests/gate/` | the rules of the gate and of every grant store as tests, and the view in front of a real knowledge base, also over HTTP |
+| `src/tinderbox/knowledge/` | the ontology, the knowledge base, the store port and the SQLite store, and the query parser |
+| `tests/knowledge/` | the rules of the knowledge base and of every store as tests |
+| `docs/gate.md` | the gate: scopes, the roles of protocols and their grants, the rules, the choices and the limits |
+| `src/tinderbox/gate/` | scopes, the gate, the grant store port and the SQLite grant store |
+| `tests/gate/` | the rules of the gate and of every grant store as tests |
+| `docs/identity.md` | identity: principals, keys, roles and tokens, the rules, the choices and the limits |
+| `src/tinderbox/identity/` | identity on PyJWT and pwdlib, the principal store port and the SQLite principal store |
+| `tests/identity/` | the rules of identity and of every principal store as tests |
+| `docs/server.md` | the knowledge server: the layers, the service, what a read and a write take, the administration, the routes, the rules, the choices and the limits |
+| `src/tinderbox/service/` | the service: `GatedKnowledge`, the administration, a deployment in a directory, and the operator's commands |
+| `src/tinderbox/rest/` | the HTTP surface: the dependencies, the routes, the errors, the app with its lifespan, and the command that serves |
+| `tests/service/`, `tests/rest/` | the rules of the service and of the surface as tests, through FastAPI's test client |
 | `examples/triage/` | tickets sorted by a decision model: a charter that such a model can fill, and its ontology |
-| `tests/test_pieces.py` | no piece imports another |
+| `tests/test_pieces.py` | three kinds of package, and nothing imports upward |
 | `PRINCIPLES.md` | the rules of this project, proposed |
 | `CLAUDE.md` | guidance for Claude Code in this repository |
 

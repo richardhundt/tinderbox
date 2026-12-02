@@ -1,28 +1,24 @@
 """A knowledge base as some scopes let it be seen: the same methods, and
 fewer answers.
 
-    seen = Gated(knowledge, await gate.scopes("Refund/support"))
+    seen = GatedKnowledge(knowledge, await gate.scopes("Refund/support"))
     await seen.get("Order", "O-1")          # with Order:read
     await seen.put("Order", {...})          # Refused, without Order:write
 
-This module imports nothing of the knowledge base.  It is coupled to it by
-the form of its data alone, and reads this much of it:
-
-- of an entity and of each end of a link, its ``type``;
-- of a change, its ``op``, and its ``type`` or the ``type`` of each end;
-- of the ontology, the ``label`` of each entity type;
-- of what a search finds, its ``score`` and its ``entity``.
-
-Whatever has the methods of ``Behind`` can stand behind a gate, and a
-``Gated`` can stand wherever a knowledge base is asked for.
+This is where the gate and the knowledge base meet.  Neither piece knows
+the other: the gate answers whether a verb may be done to a noun, the
+knowledge base reads and writes, and what a read or a write takes is said
+here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Protocol
 
-from tinderbox.gate.scopes import READ, WRITE, Scopes
+from pydantic import JsonValue
+
+from tinderbox.gate import READ, WRITE, Scopes
+from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, ParsedQuery, Part, Patch, Put, Ref
 
 
 class Refused(PermissionError):
@@ -34,37 +30,7 @@ class Refused(PermissionError):
         self.noun = noun
 
 
-class Behind(Protocol):
-    """What a gate stands in front of: the methods of a knowledge base.
-    What goes in and what comes out is the knowledge base's, and is not
-    named here."""
-
-    ontology: Any
-
-    async def get(self, type: str, id: str) -> Any: ...
-
-    async def find(self, type: str, query: Any = None) -> Any: ...
-
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> Any: ...
-
-    async def links(self, *, source: Any = None, type: str | None = None, target: Any = None) -> Any: ...
-
-    async def neighbours(self, of: Any, type: str, *, incoming: bool = False) -> Any: ...
-
-    async def apply(self, changes: Sequence[Any]) -> None: ...
-
-    async def put(self, type: str, properties: Mapping[str, Any]) -> Any: ...
-
-    async def patch(self, type: str, id: str, properties: Mapping[str, Any]) -> Any: ...
-
-    async def delete(self, type: str, id: str) -> None: ...
-
-    async def link(self, source: Any, type: str, target: Any) -> None: ...
-
-    async def unlink(self, source: Any, type: str, target: Any) -> None: ...
-
-
-class Gated:
+class GatedKnowledge:
     """A knowledge base, behind some scopes.
 
     What the scopes allow is answered by the knowledge base, as it would
@@ -80,7 +46,7 @@ class Gated:
     type is of.
     """
 
-    def __init__(self, knowledge: Behind, scopes: Scopes) -> None:
+    def __init__(self, knowledge: Knowledge, scopes: Scopes) -> None:
         self.knowledge = knowledge
         self.scopes = scopes
         self.ontology = knowledge.ontology
@@ -98,15 +64,15 @@ class Gated:
 
     # -- reads -------------------------------------------------------------------------
 
-    async def get(self, type: str, id: str) -> Any:
+    async def get(self, type: str, id: str) -> Entity:
         self.need(READ, type)
         return await self.knowledge.get(type, id)
 
-    async def find(self, type: str, query: Any = None) -> Any:
+    async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
         self.need(READ, type)
         return await self.knowledge.find(type, query)
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> Any:
+    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
         """The search of a type that may be read.  With no type, the search
         of each type that may be read, in the one order of a search."""
         if type is not None:
@@ -118,7 +84,7 @@ class Gated:
         found = [one for label in readable for one in await self.knowledge.search(text, type=label, limit=limit, least=least)]
         return sorted(found, key=lambda one: (-one.score, one.entity.type, one.entity.id))[:limit]
 
-    async def links(self, *, source: Any = None, type: str | None = None, target: Any = None) -> Any:
+    async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
         """The links of which both ends may be read.  An end that is named
         and may not be read is refused."""
         for end in (source, target):
@@ -127,7 +93,7 @@ class Gated:
         found = await self.knowledge.links(source=source, type=type, target=target)
         return [link for link in found if self.scopes.allows(READ, link.source.type) and self.scopes.allows(READ, link.target.type)]
 
-    async def neighbours(self, of: Any, type: str, *, incoming: bool = False) -> Any:
+    async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
         """The neighbours that may be read, of an entity that may be read."""
         self.need(READ, of.type)
         found = await self.knowledge.neighbours(of, type, incoming=incoming)
@@ -135,31 +101,31 @@ class Gated:
 
     # -- writes ------------------------------------------------------------------------
 
-    async def apply(self, changes: Sequence[Any]) -> None:
+    async def apply(self, changes: Sequence[Change]) -> None:
         """Each change, or none: one that is refused refuses the batch,
         before any is made."""
         for change in changes:
             self.check(change)
         await self.knowledge.apply(changes)
 
-    def check(self, change: Any) -> None:
+    def check(self, change: Change) -> None:
         """What *change* takes.  An entity is written by who may write its
         type.  A link is its source's: it is written by who may write the
         type of its source and read the type of its target."""
-        if change.op in ("put", "patch", "delete"):
+        if isinstance(change, (Put, Patch, Delete)):
             self.need(WRITE, change.type)
-        elif change.op in ("link", "unlink"):
+        elif isinstance(change, (Join, Part)):  # pyright: ignore[reportUnnecessaryIsInstance]
             self.need(WRITE, change.source.type)
             self.need(READ, change.target.type)
         else:
             raise TypeError(f"{change!r} is not a change")
 
-    async def put(self, type: str, properties: Mapping[str, Any]) -> Any:
+    async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
         """A write.  What comes back is what was written."""
         self.need(WRITE, type)
         return await self.knowledge.put(type, properties)
 
-    async def patch(self, type: str, id: str, properties: Mapping[str, Any]) -> Any:
+    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
         """A write and a read: the whole entity comes back.  Who may write
         and not read sends the patch in a batch."""
         self.need(WRITE, type)
@@ -170,12 +136,12 @@ class Gated:
         self.need(WRITE, type)
         await self.knowledge.delete(type, id)
 
-    async def link(self, source: Any, type: str, target: Any) -> None:
+    async def link(self, source: Ref, type: str, target: Ref) -> None:
         self.need(WRITE, source.type)
         self.need(READ, target.type)
         await self.knowledge.link(source, type, target)
 
-    async def unlink(self, source: Any, type: str, target: Any) -> None:
+    async def unlink(self, source: Ref, type: str, target: Ref) -> None:
         self.need(WRITE, source.type)
         self.need(READ, target.type)
         await self.knowledge.unlink(source, type, target)

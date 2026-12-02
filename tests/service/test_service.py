@@ -1,0 +1,235 @@
+"""The knowledge service (``docs/server.md``, SERVICE-1 to SERVICE-8).  No
+key and no token is printed here."""
+
+from __future__ import annotations
+
+import copy
+import json
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+from service_data import SHOP
+from flint.model.models import RuleBroken
+
+from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownRole
+from tinderbox.identity import BadCredentials, BadToken, Identity, NotBound, SqlitePrincipalStore, Tokens
+from tinderbox.knowledge import KnowledgeBase, Ontology, SqliteStore, Unfit
+from tinderbox.service import KnowledgeService, Refused, RoleGone
+from tinderbox.service.__main__ import main
+
+
+async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_and_a_secret(tmp_path: Path) -> None:
+    where, ontology = tmp_path / "deployment", Ontology.model_validate(SHOP)
+    with KnowledgeService.create(where, ontology) as made:
+        files = sorted(file.name for file in where.iterdir() if not file.name.endswith(("-wal", "-shm")))
+        assert files == ["grants.sqlite", "knowledge.sqlite", "principals.sqlite", "token.secret"]
+        # Only its owner reads the secret, and it is long enough to sign with.
+        assert stat.S_IMODE((where / "token.secret").stat().st_mode) == 0o600 and len((where / "token.secret").read_text()) == 64
+        key = await made.administration.add("loader")
+        await made.administration.bind("loader", "loader")
+        token = await made.token("loader", key)
+    with KnowledgeService.open(where) as again:
+        # Nothing is handed over: the ontology is the store's, and the secret is the directory's.
+        assert again.knowledge.ontology == ontology and (await again.claims(token.text)).principal == "loader"
+        assert "Order" in again.gate.nouns and "grants" in again.gate.nouns
+    with pytest.raises(FileExistsError, match="is not empty"):
+        KnowledgeService.create(where, ontology)
+    with pytest.raises(FileNotFoundError, match="is no deployment"):
+        KnowledgeService.open(tmp_path)
+    taken = {"entity_types": [{"label": "grants", "properties": [{"name": "id", "identity": True}]}]}
+    with pytest.raises(Unfit, match="an entity type cannot be named 'grants'"):
+        KnowledgeService.create(tmp_path / "other", Ontology.model_validate(taken))
+    assert not (tmp_path / "other").exists()
+
+
+async def test_service_2_a_principal_signs_in_and_sees_the_knowledge_as_its_role_may(service: KnowledgeService) -> None:
+    admin = service.administration
+    key = await admin.add("desk-agent")
+    await admin.bind("desk-agent", "Refund/support")
+    await admin.grant("Refund/support", "Order:read")
+    token = await service.token("desk-agent", key, "Refund/support")
+    claims = await service.claims(token.text)
+    assert (claims.principal, claims.role) == ("desk-agent", "Refund/support")
+    seen = await service.seen(claims.role)
+    assert (await seen.get("Order", "O-1")).properties["price"] == "89.90"
+    with pytest.raises(Refused, match="Customer:read"):
+        await seen.get("Customer", "C-1")
+    with pytest.raises(BadCredentials):
+        await service.token("desk-agent", "not the key")
+    with pytest.raises(NotBound):
+        await service.token("desk-agent", key, "Refund/finance")
+    with pytest.raises(BadToken):
+        await service.claims("not a token")
+    # A grant that is taken is gone from the next view; the token is as good as before.
+    await admin.revoke("Refund/support", "Order:read")
+    with pytest.raises(Refused, match="Order:read"):
+        await (await service.seen(claims.role)).get("Order", "O-1")
+    assert (await service.claims(token.text)).role == "Refund/support"
+
+
+async def test_service_3_the_administration_is_behind_three_nouns_of_its_own(service: KnowledgeService, document: Any) -> None:
+    admin = service.administration
+    for role, scopes in (("auditor", ["grants:read", "principals:read"]), ("registrar", ["principals:write"]), ("warden", ["grants:*", "ontology:write"])):
+        for scope in scopes:
+            await admin.grant(role, scope)
+    auditor, registrar, warden = await service.administer("auditor"), await service.administer("registrar"), await service.administer("warden")
+
+    assert "Refund/support" in await auditor.roles() and "auditor" in await auditor.grants() and await auditor.stale() == []
+    assert await auditor.principals() == []
+    for asked, takes in (
+        (auditor.grant("auditor", "Order:read"), "grants:write"),
+        (auditor.revoke("auditor", "grants:read"), "grants:write"),
+        (auditor.load(document), "grants:write"),
+        (auditor.forget("Refund"), "grants:write"),
+        (auditor.add("x"), "principals:write"),
+        (auditor.rekey("x"), "principals:write"),
+        (auditor.remove("x"), "principals:write"),
+        (auditor.bind("x", "auditor"), "principals:write"),
+        (auditor.unbind("x", "auditor"), "principals:write"),
+        (auditor.replace_ontology(service.knowledge.ontology), "ontology:write"),
+        (registrar.principals(), "principals:read"),
+        (registrar.roles(), "grants:read"),
+        (registrar.grants(), "grants:read"),
+        (registrar.stale(), "grants:read"),
+    ):
+        with pytest.raises(Refused, match=f"it takes {takes}"):
+            await asked
+
+    key = await registrar.add("desk-agent")
+    await registrar.bind("desk-agent", "Refund/support")
+    assert [(one.name, one.roles) for one in await auditor.principals()] == [("desk-agent", ("Refund/support",))]
+    assert await registrar.rekey("desk-agent") != key
+    await registrar.unbind("desk-agent", "Refund/support")
+    await registrar.remove("desk-agent")
+    await warden.grant("Refund/support", "Order:read")
+    await warden.revoke("Refund/support", "Order:read")
+    await warden.forget("Refund")
+    assert await warden.load(document) == "Refund" and len(await warden.roles()) == 5
+    await warden.replace_ontology(service.knowledge.ontology)
+
+
+async def test_service_4_a_star_is_every_entity_type_and_none_of_the_services_own_nouns(service: KnowledgeService) -> None:
+    admin = service.administration
+    await admin.grant("loader", "*:*")
+    loader = await service.administer("loader")
+    # Whoever may write every type may not grant itself the rest.
+    for asked in (loader.grant("loader", "grants:write"), loader.add("x"), loader.replace_ontology(service.knowledge.ontology), loader.roles(), loader.principals()):
+        with pytest.raises(Refused):
+            await asked
+    assert (await (await service.seen("loader")).get("Order", "O-1")).id == "O-1"
+    # And the service's own nouns say nothing of the knowledge.
+    await admin.grant("warden", "grants:*")
+    with pytest.raises(Refused, match="Order:read"):
+        await (await service.seen("warden")).get("Order", "O-1")
+    assert await service.scopes("warden") == Scopes(["grants:*"])
+
+
+async def test_service_5_the_ontology_is_replaced_and_the_nouns_of_the_gate_follow(service: KnowledgeService) -> None:
+    admin = service.administration
+    await admin.grant("Refund/support", "Ticket:read")
+    with pytest.raises(ValueError, match="'Return' of 'Return:read' is not a noun here"):
+        await admin.grant("Refund/support", "Return:read")
+    wider = copy.deepcopy(SHOP)
+    wider["entity_types"].append({"label": "Return", "properties": [{"name": "return_id", "identity": True}]})
+    await admin.replace_ontology(Ontology.model_validate(wider))
+    await admin.grant("Refund/support", "Return:read")
+    assert (await service.seen("Refund/support")).ontology == Ontology.model_validate(wider)
+    # A name of the service's own is refused, and nothing changes.
+    taken = copy.deepcopy(wider)
+    taken["entity_types"].append({"label": "principals", "properties": [{"name": "id", "identity": True}]})
+    with pytest.raises(Unfit, match="cannot be named 'principals'"):
+        await admin.replace_ontology(Ontology.model_validate(taken))
+    # What is there has to fit: a ticket is there, so its type stays.
+    gone = copy.deepcopy(wider)
+    gone["entity_types"] = [one for one in gone["entity_types"] if one["label"] != "Ticket"]
+    gone["relationships"] = [gone["relationships"][0]]
+    with pytest.raises(Unfit, match="Ticket 'T-1'"):
+        await admin.replace_ontology(Ontology.model_validate(gone))
+    assert service.knowledge.ontology == Ontology.model_validate(wider) and await admin.stale() == []
+    # With the ticket deleted the type can go, and the grant on it is stale.
+    await service.knowledge.delete("Ticket", "T-1")
+    await admin.replace_ontology(Ontology.model_validate(gone))
+    assert await admin.stale() == [("Refund/support", "Ticket:read")] and "Ticket" not in service.gate.nouns
+
+
+async def test_service_6_a_protocol_is_loaded_with_its_verdict_and_a_role_is_one_that_the_gate_has(service: KnowledgeService, document: Any) -> None:
+    admin = service.administration
+    assert await admin.roles() == ["Refund/carrier", "Refund/customer", "Refund/finance", "Refund/payments", "Refund/support"]
+    unshown = copy.deepcopy(document)
+    unshown["head"]["verdicts"] = []
+    with pytest.raises(RuleBroken, match="is not shown safe"):
+        await admin.load(unshown)
+    key = await admin.add("desk-agent")
+    with pytest.raises(UnknownRole, match="'clerk' is not a role of protocol 'Refund'"):
+        await admin.bind("desk-agent", "Refund/clerk")
+    await admin.bind("desk-agent", "Refund/support")
+    await admin.bind("desk-agent", "loader")
+    token = await service.token("desk-agent", key, "Refund/support")
+    # The protocol is forgotten: the token is read, and its role is no role.
+    await admin.forget("Refund")
+    role = (await service.claims(token.text)).role
+    for asked in (service.seen(role), service.administer(role), service.scopes(role)):
+        with pytest.raises(RoleGone, match="'Refund/support' is no role any more") as gone:
+            await asked
+        assert isinstance(gone.value, PermissionError)
+
+
+async def test_service_7_a_service_is_made_from_the_pieces_whatever_their_stores_are(tmp_path: Path) -> None:
+    with SqliteStore.create(tmp_path / "a.db") as knowledge, SqliteGrantStore.create(tmp_path / "b.db") as grants, SqlitePrincipalStore.create(tmp_path / "c.db") as principals:
+        made = KnowledgeService(
+            KnowledgeBase.create(knowledge, Ontology.model_validate(SHOP)),
+            Gate(grants, nouns=()),
+            Identity(principals, Tokens(Tokens.new_secret())),
+        )
+        await made.administration.grant("loader", "Order:*")
+        key = await made.administration.add("loader")
+        await made.administration.bind("loader", "loader")
+        seen = await made.seen((await made.claims((await made.token("loader", key)).text)).role)
+        assert (await seen.put("Order", {"order_id": "O-1", "price": "1.00"})).id == "O-1"
+        # It did not open the stores, so it does not close them.
+        made.close()
+        assert principals.principals() == ["loader"]
+
+
+async def test_service_8_the_operators_commands(tmp_path: Path, document: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    where = str(tmp_path / "deployment")
+    (tmp_path / "ontology.json").write_text(json.dumps(SHOP))
+    (tmp_path / "refund.json").write_text(json.dumps(document))
+
+    def run(*arguments: str) -> list[str]:
+        assert main(list(arguments)) == 0, capsys.readouterr().err
+        return capsys.readouterr().out.splitlines()
+
+    import asyncio
+
+    def commands() -> str:
+        """The commands run outside the loop of this test, as from a shell.  The key comes back and is not shown."""
+        assert run("create", where, "--ontology", str(tmp_path / "ontology.json")) == []
+        assert run("load", where, str(tmp_path / "refund.json")) == ["Refund"]
+        assert len(run("roles", where)) == 5
+        assert run("grant", where, "Refund/support", "Order:read") == [] and run("grant", where, "Refund/support", "Ticket:read") == []
+        assert run("revoke", where, "Refund/support", "Ticket:read") == []
+        assert run("grants", where) == ["Refund/support Order:read"] and run("stale", where) == []
+        (key,) = run("add", where, "desk-agent")
+        (other,) = run("add", where, "loader")
+        assert run("bind", where, "desk-agent", "Refund/support") == [] and run("bind", where, "loader", "loader") == []
+        assert run("principals", where) == ["desk-agent Refund/support", "loader loader"]
+        assert run("unbind", where, "loader", "loader") == [] and run("remove", where, "loader") == []
+        (key,) = run("rekey", where, "desk-agent")
+        assert Ontology.model_validate_json("\n".join(run("ontology", where))) == Ontology.model_validate(SHOP)
+        assert run("replace", where, str(tmp_path / "ontology.json")) == []
+        # What is refused is said on the error stream, and the command fails.
+        assert main(["grant", where, "Refund/clerk", "Order:read"]) == 1
+        assert "UnknownRole: 'clerk' is not a role of protocol 'Refund'" in capsys.readouterr().err
+        assert main(["create", where, "--ontology", str(tmp_path / "ontology.json")]) == 1 and "is not empty" in capsys.readouterr().err
+        assert main(["roles", str(tmp_path / "nowhere")]) == 1 and "is no deployment" in capsys.readouterr().err
+        assert run("forget", where, "Refund") == [] and run("roles", where) == [] and run("stale", where) == ["Refund/support Order:read"]
+        return key
+
+    key = await asyncio.to_thread(commands)
+    with KnowledgeService.open(where) as service:
+        await service.administration.load(document)
+        token = await service.token("desk-agent", key)
+        assert (await service.claims(token.text)).role == "Refund/support"

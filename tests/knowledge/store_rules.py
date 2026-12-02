@@ -1,5 +1,5 @@
 """The rules of every store, as tests (``docs/knowledge.md``, STORE-1 to
-STORE-6).  A test module of one store calls each with a function that
+STORE-5 and STORE-9).  A test module of one store calls each with a function that
 makes an empty store."""
 
 from __future__ import annotations
@@ -108,3 +108,24 @@ def store_5_candidates_are_the_texts_that_have_a_trigram(make: Make) -> None:
     # The text of an entity that is set again, or dropped, is not found.
     store.apply([entity("Order", "O-1", price=number(1.0)), DropEntity(Ref(type="Customer", id="C-1"))])
     assert store.candidates(["sho", "han"], None, 10) == []
+
+
+def store_9_the_ontology_is_kept_as_a_document_and_is_set_with_writes_or_not_at_all(make: Make) -> None:
+    store = make()
+    assert store.ontology() is None and store.refs() == []
+    store.set_ontology({"entity_types": [], "any": ["thing", 1]})
+    # A store does not read the document: it gives back what it was given.
+    assert store.ontology() == {"entity_types": [], "any": ["thing", 1]}
+    store.set_ontology({"version": 2}, [entity("Order", "O-1", price=number(1.0)), entity("Customer", "C-1", name=text("Hans"))])
+    assert store.ontology() == {"version": 2} and store.entity(Ref(type="Order", id="O-1")) == {"price": 1.0}
+    assert store.refs() == [Ref(type="Customer", id="C-1"), Ref(type="Order", id="O-1")]
+
+    class Broken:
+        """Not a write: the store cannot make it."""
+
+    try:
+        store.set_ontology({"version": 3}, [entity("Order", "O-2", price=number(2.0)), Broken()])  # type: ignore[list-item]
+    except Exception:
+        pass
+    # The document and the writes are made together or not at all.
+    assert (store.ontology() == {"version": 3}) == (store.entity(Ref(type="Order", id="O-2")) is not None)

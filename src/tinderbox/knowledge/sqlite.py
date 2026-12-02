@@ -3,7 +3,8 @@
 Three tables, whatever the ontology says: ``entities``, ``attributes`` and
 ``links``.  An attribute has its value as JSON, and beside it the text or
 the number that it is compared by, so each kind of value has a column of
-its own type.  A fourth table is the index of the search, by trigrams.
+its own type.  A fourth table is the index of the search, by trigrams, and
+a fifth has one row: the ontology, as a document.
 
 The file is this store's alone.  It is marked as one, and a file that is
 not is refused.
@@ -28,7 +29,7 @@ from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, 
 APPLICATION_ID = 0x544B4E57
 """Marks a file as a knowledge store of Tinderbox ("TKNW")."""
 
-FORM = 1
+FORM = 2
 """The form of the tables; a file of another form is refused."""
 
 _TABLES = (
@@ -44,6 +45,7 @@ _TABLES = (
            target_type TEXT NOT NULL, target_id TEXT NOT NULL,
            PRIMARY KEY (source_type, source_id, type, target_type, target_id)) WITHOUT ROWID""",
     "CREATE INDEX links_target ON links (target_type, target_id, type)",
+    "CREATE TABLE ontology (one INTEGER PRIMARY KEY CHECK (one = 1), document TEXT NOT NULL)",
     "CREATE VIRTUAL TABLE search USING fts5 (type UNINDEXED, id UNINDEXED, name UNINDEXED, body, tokenize = 'trigram case_sensitive 1')",
 )
 
@@ -111,23 +113,37 @@ class SqliteStore:
 
     # -- writes ------------------------------------------------------------------------
 
+    def ontology(self) -> JsonValue | None:
+        with self._lock:
+            row = self._connection.execute("SELECT document FROM ontology").fetchone()
+            return None if row is None else json.loads(row[0])
+
+    def set_ontology(self, document: JsonValue, writes: Sequence[Write] = ()) -> None:
+        with self._lock, self._connection as connection:
+            # One transaction: the document and each write, or none of them.
+            connection.execute("INSERT OR REPLACE INTO ontology VALUES (1, ?)", (json.dumps(document, ensure_ascii=False),))
+            self._make(connection, writes)
+
     def apply(self, writes: Sequence[Write]) -> None:
         with self._lock, self._connection as connection:
             # One transaction: each write, or none.
-            for write in writes:
-                if isinstance(write, SetEntity):
-                    self._set(connection, write)
-                elif isinstance(write, DropEntity):
-                    self._drop(connection, write.ref)
-                elif isinstance(write, AddLink):
-                    connection.execute("INSERT OR IGNORE INTO links VALUES (?, ?, ?, ?, ?)", self._link_row(write.link))
-                elif isinstance(write, DropLink):
-                    connection.execute(
-                        "DELETE FROM links WHERE source_type = ? AND source_id = ? AND type = ? AND target_type = ? AND target_id = ?",
-                        self._link_row(write.link),
-                    )
-                else:
-                    raise TypeError(f"{write!r} is not a write")
+            self._make(connection, writes)
+
+    def _make(self, connection: sqlite3.Connection, writes: Sequence[Write]) -> None:
+        for write in writes:
+            if isinstance(write, SetEntity):
+                self._set(connection, write)
+            elif isinstance(write, DropEntity):
+                self._drop(connection, write.ref)
+            elif isinstance(write, AddLink):
+                connection.execute("INSERT OR IGNORE INTO links VALUES (?, ?, ?, ?, ?)", self._link_row(write.link))
+            elif isinstance(write, DropLink):
+                connection.execute(
+                    "DELETE FROM links WHERE source_type = ? AND source_id = ? AND type = ? AND target_type = ? AND target_id = ?",
+                    self._link_row(write.link),
+                )
+            else:
+                raise TypeError(f"{write!r} is not a write")
 
     def _set(self, connection: sqlite3.Connection, write: SetEntity) -> None:
         key = (write.ref.type, write.ref.id)
@@ -152,6 +168,10 @@ class SqliteStore:
         return (link.source.type, link.source.id, link.type, link.target.type, link.target.id)
 
     # -- reads -------------------------------------------------------------------------
+
+    def refs(self) -> list[Ref]:
+        with self._lock:
+            return [Ref(type=type, id=id) for type, id in self._connection.execute("SELECT type, id FROM entities ORDER BY type, id")]
 
     def entity(self, ref: Ref) -> dict[str, JsonValue] | None:
         with self._lock:

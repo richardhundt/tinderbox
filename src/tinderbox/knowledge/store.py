@@ -1,10 +1,14 @@
 """The port of a store: what a knowledge base asks of the database under
 it.
 
-A store keeps three things and knows no ontology: entities, the cells of
-their properties, and links.  It has no table for an entity type.  What a
-value is and how it compares is settled before a store sees it: a write
-comes with each cell, and a read with a selection.
+A store keeps three things: entities, the cells of their properties, and
+links.  It has no table for an entity type.  What a value is and how it
+compares is settled before a store sees it: a write comes with each cell,
+and a read with a selection.
+
+It also keeps the ontology that its entities were written under, as a
+document that it does not read.  So a store cannot be opened under
+another ontology than its own.
 
 A store is not a coroutine; a knowledge base gives it a thread.  One store
 has one database of its own, which no other piece opens.
@@ -67,8 +71,22 @@ class Store(Protocol):
     """What every store does.  ``tests/knowledge/store_rules.py`` has the
     rules that each implementation is held to."""
 
+    def ontology(self) -> JsonValue | None:
+        """The ontology that the store keeps, as it was given, or ``None``
+        for a store that was given none."""
+        ...
+
+    def set_ontology(self, document: JsonValue, writes: Sequence[Write] = ()) -> None:
+        """Keep *document* as the ontology and make each of *writes*: both,
+        or neither."""
+        ...
+
     def apply(self, writes: Sequence[Write]) -> None:
         """Make each of *writes*, in order, or none of them."""
+        ...
+
+    def refs(self) -> list[Ref]:
+        """Each entity that there is, by its type and its id."""
         ...
 
     def entity(self, ref: Ref) -> dict[str, JsonValue] | None:
