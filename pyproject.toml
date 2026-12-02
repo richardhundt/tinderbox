@@ -11,7 +11,8 @@ description = "Tinderbox: a host with a durable log, role fillers and a knowledg
 # Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
 # tokens and pwdlib (Argon2) for keys.  The HTTP surface is on FastAPI, with
-# python-multipart for OAuth2's form and uvicorn to serve.  flint-lang is
+# python-multipart for OAuth2's form and uvicorn to serve.  The kernel reads
+# a deployment from YAML, with PyYAML.  flint-lang is
 # installed from its checkout (README.md) and is not named here yet.
 dependencies = [
   "fastapi>=0.115",
@@ -21,8 +22,16 @@ dependencies = [
   "pydantic-ai-slim[openai]>=2.77",
   "pyjwt>=2.10",
   "python-multipart>=0.0.20",
+  "pyyaml>=6",
   "uvicorn>=0.30",
 ]
+
+# What a deployment file names by a short name (docs/kernel.md).  A plugin of
+# another package is named the same way, in that package's own entry points.
+[project.entry-points."tinderbox.plugins"]
+knowledge-server = "tinderbox.service:KnowledgeServer"
+rest = "tinderbox.rest:Rest"
+webserver = "tinderbox.rest:WebServer"
 
 [project.optional-dependencies]
 # jsonschema is for the tests only: they hold the schema of a model's answer

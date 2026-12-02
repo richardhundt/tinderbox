@@ -1,0 +1,260 @@
+# Tinderbox system primitives map (taxonomy)
+#
+# Stable vocabulary for saying what a change touches and what a decision
+# record defends. This is NOT a living feature changelog and NOT derived
+# source-of-truth for behavior — the documents under `docs:` are. Code is the
+# truth for implementation.
+#
+# Risk labels for describing a change:
+#   composes - wires existing primitives without changing them
+#   extends  - changes a primitive's behavior, shape, or contract
+#   adds     - introduces a new primitive (update this file in the same change)
+#
+# Update this file only when adding, removing, or materially reshaping a
+# primitive (id, name, group, code roots, or meaning). Do NOT edit `summary`
+# for ordinary feature work — put that in the linked documents.
+#
+# `code` entries are coarse ownership roots (longest-prefix match). Prefer
+# directories over file lists. Keep the map small.
+#
+# `adrs` lists the decision records (docs/contributing/decisions/) that define
+# or materially shape the primitive; `adrs: []` when none does. Every primitive
+# declares it. Link the current record, never a superseded one. Decision
+# records go in `adrs`, not `docs`. When you add or supersede a record, update
+# the matching entries in the same change. Nothing checks this file yet: there
+# is no command that fails on missing, superseded, or misplaced paths.
+#
+# The shape is Richard's (2026-12-02, from an example of another project).
+# Which primitives there are, their groups and their code roots are Claude's
+# first cut, and his to change.
+
+version: 1
+
+groups:
+  - id: surfaces
+    name: Entry points
+  - id: access
+    name: Identity & access
+  - id: knowledge
+    name: Knowledge for agents
+  - id: runtime
+    name: Protocol runtime
+  - id: storage
+    name: Storage & infrastructure
+
+primitives:
+  # --- Entry points -------------------------------------------------------
+  - id: rest-api
+    group: surfaces
+    name: HTTP surface (FastAPI)
+    summary:
+      The knowledge service over HTTP. OAuth2's password form to sign in, a
+      bearer token on every other route, Pydantic models in and out. It
+      decides nothing.
+    code:
+      - src/tinderbox/rest/
+    docs:
+      - docs/server.md
+    adrs: []
+
+  - id: operator-cli
+    group: surfaces
+    name: Operator's commands
+    summary:
+      What the operator of a deployment does from a shell, with no token.
+      Makes a deployment, loads protocols, grants scopes, makes principals.
+    code:
+      - src/tinderbox/service/__main__.py
+    docs:
+      - docs/server.md
+    adrs: []
+
+  # --- Identity & access --------------------------------------------------
+  - id: identity
+    group: access
+    name: Principals, keys and tokens
+    summary:
+      Who is asking, in which role. Principals with a key kept as its hash,
+      the roles that each may act in, and a JWT for one role.
+    code:
+      - src/tinderbox/identity/
+    docs:
+      - docs/identity.md
+    adrs: []
+
+  - id: gate
+    group: access
+    name: Scopes of a role
+    summary:
+      The roles of the protocols that were loaded, and the scopes (noun:verb)
+      granted to each. It knows no principal and nothing of what its scopes
+      guard.
+    code:
+      - src/tinderbox/gate/
+    docs:
+      - docs/gate.md
+    adrs: []
+
+  # --- Knowledge for agents -----------------------------------------------
+  - id: knowledge-base
+    group: knowledge
+    name: Knowledge base
+    summary:
+      Given an ontology, entities and their relationships, with no table for a
+      type. Lists in PostgREST's syntax and a search by trigrams. It keeps its
+      ontology.
+    code:
+      - src/tinderbox/knowledge/
+    docs:
+      - docs/knowledge.md
+    adrs: []
+
+  - id: knowledge-service
+    group: knowledge
+    name: Knowledge service
+    summary:
+      The knowledge base, the gate and identity together, with no HTTP and no
+      store of its own. What a read and a write take of a role's scopes, the
+      administration, and a deployment in a directory.
+    code:
+      - src/tinderbox/service/
+    docs:
+      - docs/server.md
+      - docs/contributing/architecture.md
+    adrs: []
+
+  # --- Protocol runtime ---------------------------------------------------
+  - id: protocol-engine
+    group: runtime
+    name: Protocol and engine (flint-lang)
+    summary:
+      The protocol document, the pure engine and the verifier. Used as a
+      library from its own checkout; it says what a role may send, and nothing
+      here says it a second time.
+    code: [] # not in this repository
+    docs:
+      - docs/founding.md
+      - docs/contributing/project-intent.md
+    adrs: []
+
+  - id: host
+    group: runtime
+    name: Host
+    summary:
+      The record of each role that it runs, as its log folded through the
+      engine. Submits a filler's transaction and receives a message.
+    code:
+      - src/tinderbox/host/
+    docs:
+      - docs/host.md
+    adrs: []
+
+  - id: dispatch
+    group: runtime
+    name: Dispatch, retry and parked turns
+    summary:
+      Dispatch by the log. A role with a message enabled is asked; a turn that
+      fails is tried again by a policy or parked for an operator.
+    code:
+      - src/tinderbox/host/dispatch.py
+      - src/tinderbox/host/retries.py
+    docs:
+      - docs/host.md
+    adrs: []
+
+  - id: fillers
+    group: runtime
+    name: Role fillers and the turn
+    summary:
+      What fills a role. A turn in, one transaction or nothing out. A function,
+      and a person at a form.
+    code:
+      - src/tinderbox/fillers/
+    docs:
+      - docs/fillers.md
+    adrs: []
+
+  - id: agent-harness
+    group: runtime
+    name: Agent harness (Pydantic AI)
+    summary:
+      A language model fills a role. It works with tools that read, then its
+      answer is decoded as one message that the engine allows. Its prompts are
+      templates that a deployment replaces.
+    code:
+      - src/tinderbox/fillers/agent.py
+      - src/tinderbox/fillers/model.py
+      - src/tinderbox/fillers/prompts.py
+      - src/tinderbox/fillers/templates/
+    docs:
+      - docs/fillers.md
+    adrs: []
+
+  - id: decision-filler
+    group: runtime
+    name: Decision filler
+    summary:
+      A decision model fills a role. It chooses the message and each value
+      among enumerations, in one request.
+    code:
+      - src/tinderbox/fillers/decision.py
+    docs:
+      - docs/fillers.md
+    adrs: []
+
+  # --- Storage & infrastructure -------------------------------------------
+  - id: log
+    group: storage
+    name: Log
+    summary:
+      A durable list of entries, each with an offset, that never change. A port
+      with a SQLite log first.
+    code:
+      - src/tinderbox/log/
+    docs:
+      - docs/log.md
+    adrs: []
+
+  - id: stores
+    group: storage
+    name: Store ports and SQLite stores
+    summary:
+      Each piece that keeps state has a port, and a first store in a SQLite
+      file of its own. Another database is another class with the methods of
+      the port.
+    code:
+      - src/tinderbox/knowledge/store.py
+      - src/tinderbox/knowledge/sqlite.py
+      - src/tinderbox/gate/store.py
+      - src/tinderbox/gate/sqlite.py
+      - src/tinderbox/identity/store.py
+      - src/tinderbox/identity/sqlite.py
+    docs:
+      - docs/contributing/architecture.md
+    adrs: []
+
+  - id: kernel
+    group: storage
+    name: Kernel, plugins and the deployment file
+    summary:
+      Mounts plugins in the order of the services that they need and provide,
+      and undoes what each registered when it is unmounted. A deployment is a
+      YAML list of entries with patches over it by id.
+    code:
+      - src/tinderbox/kernel/
+    docs:
+      - docs/kernel.md
+    adrs: []
+
+  - id: package-kinds
+    group: storage
+    name: Pieces, services and surfaces
+    summary:
+      The three kinds of package and what each may import. Nothing imports
+      upward, and a service and a surface keep no store.
+    code:
+      - tests/test_pieces.py
+    docs:
+      - docs/contributing/architecture.md
+      - PRINCIPLES.md
+    adrs: []

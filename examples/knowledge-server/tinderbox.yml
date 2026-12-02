@@ -1,0 +1,21 @@
+# A knowledge server, as a list of plugins.  What is the same on every machine
+# is here; what is this machine's own is in tinderbox.patch.yml.
+#
+#   python -m tinderbox.service create kb --ontology ontology.json
+#   python -m tinderbox.service grant kb owner '*:*'
+#   python -m tinderbox.service add kb owner          # prints the key, this once
+#   python -m tinderbox.service bind kb owner owner
+#   python -m tinderbox.kernel plan tinderbox.yml
+#   python -m tinderbox.kernel run tinderbox.yml      # then http://127.0.0.1:8765/docs
+- id: knowledge
+  name: knowledge-server
+  config:
+    directory: kb
+- id: rest
+  name: rest
+- id: about
+  name: about:About
+  config:
+    title: The shop's knowledge
+- id: webserver
+  name: webserver

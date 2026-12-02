@@ -1,0 +1,7 @@
+{
+  "entity_types": [
+    {"label": "Customer", "properties": [{"name": "customer_id", "identity": true}, {"name": "name", "required": true}]},
+    {"label": "Order", "properties": [{"name": "order_id", "identity": true}, {"name": "price", "type": "decimal", "required": true}, {"name": "note"}]}
+  ],
+  "relationships": [{"type": "placed_by", "source": "Order", "target": "Customer"}]
+}

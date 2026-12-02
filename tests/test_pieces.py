@@ -30,18 +30,19 @@ PIECES: dict[str, set[str]] = {
     "knowledge": {"pydantic"},
     "gate": {"flint"},
     "identity": {"jwt", "pwdlib"},
+    "kernel": {"pydantic", "yaml"},
 }
 """For each piece, the packages outside the standard library that it may
 import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
-    "service": ({"knowledge", "gate", "identity"}, {"flint", "pydantic"}),
+    "service": ({"knowledge", "gate", "identity", "kernel"}, {"flint", "pydantic"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
-    "rest": ({"service", "knowledge", "gate", "identity"}, {"fastapi", "pydantic", "flint", "uvicorn"}),
+    "rest": ({"service", "knowledge", "gate", "identity", "kernel"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
 }
 """For each surface, the services and the pieces that it may import, and
 the packages outside the standard library."""

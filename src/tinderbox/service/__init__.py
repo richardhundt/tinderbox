@@ -27,6 +27,7 @@ the limits.
 
 from tinderbox.service.admin import GRANTS, ONTOLOGY, PRINCIPALS, RESERVED, Administration, GatedAdministration, nouns
 from tinderbox.service.gated import GatedKnowledge, Refused
+from tinderbox.service.plugin import KnowledgeServer, KnowledgeServerConfig
 from tinderbox.service.service import KnowledgeService, RoleGone
 
-__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeService", "ONTOLOGY", "PRINCIPALS", "RESERVED", "Refused", "RoleGone", "nouns"]
+__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "ONTOLOGY", "PRINCIPALS", "RESERVED", "Refused", "RoleGone", "nouns"]

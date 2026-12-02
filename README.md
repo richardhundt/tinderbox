@@ -1,8 +1,8 @@
 # Tinderbox
 
-A small system that runs the protocols of [flint-lang](../flint-lang/README.md): a host with a durable log, role fillers, and a knowledge server: a knowledge base behind one gate, with sign-in, over REST.
+A minimal but extensible runtime stack for hosting the protocols of [flint-lang](../flint-lang/README.md), written in Agent Interaction Language, and useful in real applications: two-phase propose-dispose, an agent loop, a person in the loop, tools, access control, decision models, and knowledge management for the agents. What it does not have is to be added as a plugin. [docs/contributing/project-intent.md](docs/contributing/project-intent.md) has the intent in Richard's words, and what of it is built.
 
-**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; and the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface. The bridge from the host's log is not, and a filler's tools do not read the knowledge base yet. Start with [docs/founding.md](docs/founding.md).
+**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; and the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface; and the kernel, which mounts plugins from a YAML file, for the knowledge server so far. The bridge from the host's log is not built, and a filler's tools do not read the knowledge base yet. Start with [docs/founding.md](docs/founding.md).
 
 ```bash
 python3.13 -m venv _venv
@@ -17,6 +17,10 @@ _venv/bin/python -m tinderbox.service grant kb owner '*:*'
 _venv/bin/python -m tinderbox.service add kb owner            # prints the key, this once
 _venv/bin/python -m tinderbox.service bind kb owner owner
 _venv/bin/python -m tinderbox.rest kb --port 8765             # http://127.0.0.1:8765/docs
+
+# the same as plugins, with one of the deployment's own (examples/knowledge-server)
+_venv/bin/python -m tinderbox.kernel plan tinderbox.yml
+_venv/bin/python -m tinderbox.kernel run tinderbox.yml
 ```
 
 ## What it is to be
@@ -29,6 +33,7 @@ _venv/bin/python -m tinderbox.rest kb --port 8765             # http://127.0.0.1
 | Knowledge base | Given an ontology, reads and writes entities and their relationships: three tables whatever the ontology says, lists in PostgREST's syntax, a search by trigrams. It keeps its ontology. A store port, with SQLite first, in a file of its own. |
 | Gate | The scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal and no entity. |
 | Identity | Who is asking, in which role: principals with a key, kept as its Argon2 hash, and tokens as JWTs. A store of its own. |
+| Kernel | Plugins, the services that they need and provide, and a deployment as a YAML list of entries with patches over it. What a plugin registered is undone when it is unmounted. |
 | Bridge | Writes the facts of accepted messages to the knowledge base. |
 
 The pieces share data forms and import nothing of each other. Each runs alone.
@@ -49,6 +54,8 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 
 | Path | What |
 |---|---|
+| `docs/contributing/` | for whoever changes the code: where to start, the architecture, the engineering principles, the code style |
+| `docs/contributing/decisions/` | the decision records, their template, and when to write one |
 | `docs/founding.md` | what was said and decided, what is proposed, what is open, and the order of work |
 | `docs/log.md` | the log: its port, its rules, and what "durable" rests on |
 | `src/tinderbox/log/` | the log: the port, a log in a SQLite file, and the same from a shell |
@@ -69,6 +76,10 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/identity.md` | identity: principals, keys, roles and tokens, the rules, the choices and the limits |
 | `src/tinderbox/identity/` | identity on PyJWT and pwdlib, the principal store port and the SQLite principal store |
 | `tests/identity/` | the rules of identity and of every principal store as tests |
+| `docs/kernel.md` | the kernel: plugins and their context, the deployment file and its patches, the plugins of the knowledge server, the rules, the choices and the limits |
+| `src/tinderbox/kernel/` | the plugin and its context, the kernel, the YAML deployment file, and the commands `plan` and `run` |
+| `tests/kernel/` | the rules of the kernel and of the deployment file as tests |
+| `examples/knowledge-server/` | a knowledge server as a deployment file with a patch, and a plugin of its own that adds a route |
 | `docs/server.md` | the knowledge server: the layers, the service, what a read and a write take, the administration, the routes, the rules, the choices and the limits |
 | `src/tinderbox/service/` | the service: `GatedKnowledge`, the administration, a deployment in a directory, and the operator's commands |
 | `src/tinderbox/rest/` | the HTTP surface: the dependencies, the routes, the errors, the app with its lifespan, and the command that serves |

@@ -1,0 +1,5 @@
+# This machine's own settings, laid over tinderbox.yml by the ids of its entries.
+- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 8765

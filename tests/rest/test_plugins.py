@@ -1,0 +1,155 @@
+"""The knowledge server as plugins (``docs/kernel.md``, PLUGIN-1 to
+PLUGIN-4): the example deployment under ``examples/knowledge-server``, over
+a knowledge base in a temporary directory."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
+from fastapi.testclient import TestClient
+from rest_data import signed_in
+
+from tinderbox.kernel import Context, Entry, Kernel, NotProvided, Plugin, load, patched, plugins
+from tinderbox.kernel.__main__ import main
+from tinderbox.rest import RestApp, WebServer
+from tinderbox.rest.deps import Caller
+from tinderbox.service import KnowledgeService
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "knowledge-server"
+
+
+@pytest.fixture
+def example(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The example, with its own plugin where Python finds it: the example
+    is run from its directory."""
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    return EXAMPLE / "tinderbox.yml"
+
+
+def over(example: Path, directory: Path, *more: Entry) -> list[Entry]:
+    """The entries of the example, with the knowledge base of the test."""
+    return patched(load(example), [Entry(id="knowledge", config={"directory": str(directory)}), *more])
+
+
+async def test_plugin_1_a_deployment_file_mounts_the_knowledge_service_the_app_and_a_plugin_of_its_own(example: Path, directory: Path, owner_key: str) -> None:
+    entries = over(example, directory, Entry(id="webserver", disabled=True))
+    # The patch beside the root was laid over it: the port is this machine's.
+    assert next(entry for entry in load(example) if entry.id == "webserver").config == {"host": "127.0.0.1", "port": 8765}
+    kernel = Kernel(plugins(entries), root=example.parent)
+    assert kernel.order() == ["knowledge", "rest", "about"]
+    async with kernel:
+        service, rest = kernel.get(KnowledgeService), kernel.get(RestApp)
+        assert len(rest.routers) == 1
+        with TestClient(rest.build()) as client:
+            header = signed_in(client, "owner", owner_key)
+            # The plugin's route, with the plugin's settings, behind a token like every other.
+            assert client.get("/about", headers=header).json() == {"title": "The shop's knowledge", "principal": "owner", "role": "owner"}
+            assert client.get("/about").status_code == 401
+            assert "/about" in client.get("/openapi.json").json()["paths"]
+            # The app's own routes are there as before, over the same service.
+            assert client.put("/entities/Order/O-1", json={"price": "1.00"}, headers=header).status_code == 200
+        assert (await service.knowledge.get("Order", "O-1")).properties["price"] == "1.00"
+    # Unmounted: the plugin's route is taken away, the service is gone, and its stores are closed.
+    assert rest.routers == []
+    with pytest.raises(NotProvided):
+        kernel.get(KnowledgeService)
+    with pytest.raises(Exception, match="closed"):
+        service.knowledge.store.refs()
+
+
+async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_until_it_is_stopped(example: Path, directory: Path, owner_key: str) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+    made = plugins(over(example, directory, Entry(id="webserver", config={"port": free})))
+    webserver = made["webserver"]
+    assert isinstance(webserver, WebServer)
+    kernel = Kernel(made, root=example.parent)
+    running = asyncio.create_task(kernel.run())
+    for _ in range(200):
+        if webserver.server is not None and webserver.server.started:
+            break
+        await asyncio.sleep(0.01)
+    # It serves on the port of its settings.
+    assert webserver.port == free
+    url = f"http://127.0.0.1:{webserver.port}"
+    async with httpx.AsyncClient(base_url=url, timeout=5) as client:
+        assert (await client.get("/about")).status_code == 401
+        token = (await client.post("/token", data={"username": "owner", "password": owner_key})).json()["access_token"]
+        about = await client.get("/about", headers={"Authorization": f"Bearer {token}"})
+        assert about.json()["principal"] == "owner"
+    # The server is asked to end: ``run`` returns, and everything is unmounted.
+    webserver.stop()
+    await asyncio.wait_for(running, timeout=10)
+    with pytest.raises(NotProvided):
+        kernel.get(RestApp)
+    with pytest.raises(RuntimeError, match="has not started"):
+        WebServer().port
+
+
+def test_plugin_3_the_plan_of_the_example(example: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["plan", str(example)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService",
+        "rest: Rest, needs KnowledgeService, provides RestApp",
+        "about: About, needs RestApp, provides nothing",
+        "webserver: WebServer, needs RestApp, provides nothing",
+    ]
+    # A deployment whose knowledge base is not there fails when it is mounted, and says so.
+    nowhere = tmp_path / "nowhere.yml"
+    nowhere.write_text(f"- id: knowledge\n  config:\n    directory: {tmp_path / 'no-such-kb'}\n")
+    assert main(["run", str(example), "--patch", str(nowhere)]) == 1
+    assert "is no deployment" in capsys.readouterr().err
+
+
+class Streams(Plugin):
+    """Adds a route whose answer never ends, as a stream of events does."""
+
+    needs = (RestApp,)
+
+    async def mount(self, ctx: Context) -> None:
+        router = APIRouter()
+
+        @router.get("/stream")
+        async def stream(caller: Caller) -> StreamingResponse:
+            async def forever() -> AsyncIterator[bytes]:
+                yield b"first\n"
+                await asyncio.Event().wait()
+
+            return StreamingResponse(forever(), media_type="text/plain")
+
+        await ctx.enter(ctx.get(RestApp).include(router))
+
+
+async def test_plugin_4_the_web_server_ends_within_the_grace_with_a_request_still_open(example: Path, directory: Path, owner_key: str) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+    made = plugins(over(example, directory, Entry(id="webserver", config={"port": free})))
+    made["streams"] = Streams()
+    webserver = made["webserver"]
+    assert isinstance(webserver, WebServer)
+    running = asyncio.create_task(Kernel(made, root=example.parent, grace=1.0).run())
+    for _ in range(200):
+        if webserver.server is not None and webserver.server.started:
+            break
+        await asyncio.sleep(0.01)
+    assert webserver.server is not None and webserver.server.config.timeout_graceful_shutdown == 1
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{free}", timeout=5) as client:
+        token = (await client.post("/token", data={"username": "owner", "password": owner_key})).json()["access_token"]
+        async with client.stream("GET", "/stream", headers={"Authorization": f"Bearer {token}"}) as response:
+            assert await anext(response.aiter_bytes()) == b"first\n"
+            # The request is open, and would stay open for ever.  The server is asked to end.
+            began = time.monotonic()
+            webserver.stop()
+            # A server that waited for the request would never return: this fails then, and does not hang.
+            await asyncio.wait_for(running, timeout=8)
+            assert time.monotonic() - began < 4

@@ -22,6 +22,8 @@ A knowledge base for agents: entities and relationships held to an ontology, beh
 | Service | `tinderbox.service` | The three together: what a read and a write take, who administers | The pieces | None |
 | Surface | `tinderbox.rest` | HTTP in, HTTP out | The service; the pieces' data and errors | None |
 
+The service and the surface each have a plugin beside them, so that a [kernel](kernel.md) can mount them from a deployment file and another plugin can add to them.
+
 Nothing imports upward, and `tests/test_pieces.py` holds each row.
 
 A request goes down through them:
@@ -147,6 +149,7 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 ```
 
 - **`lifespan` does the wiring.** The service is made when the app starts and closed when it ends. Nothing is opened at import.
+- **Or a kernel does.** As plugins, `knowledge-server` opens the service, `rest` provides the app, another plugin adds routes of its own to it, and `webserver` serves it: [kernel.md](kernel.md). Then the app is `app_over(service, routers=...)`, over a service that its plugin closes.
 - **A route gets what it needs from FastAPI's dependencies:** `Service`, `Caller` (the claims of the token), `Seen` (the knowledge as the caller's role may see it), `Admin`. Each of the last three is behind `OAuth2PasswordBearer`, so a request with no token is 401 before any route.
 - **It decides nothing.** A route hands over what was sent and returns what came back. `errors.py` says which status each named error is.
 - **Signing in is OAuth2's password form** (`OAuth2PasswordRequestForm`): `username` is the principal, `password` its key, and `scope` names the one role. The "Authorize" button of the documentation page works for a principal with one role.

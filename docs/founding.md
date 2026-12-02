@@ -10,6 +10,8 @@ Written 2026-12-02 from a design conversation between Richard and Claude, held o
 
 Tinderbox runs the protocols of flint-lang in practice, and it is small. A tinderbox holds flint, steel and tinder: what is needed to make fire, in one small box. A host keeps the record of each agent durable in a log. Role fillers propose messages, and the engine of flint-lang decides. A knowledge base stands alone behind one gate. It is the useful part of the platform, built again with the coupling taken out. Nothing is built yet.
 
+**The intent, in Richard's words, 2026-12-02:** "Tinderbox is an minimal but extensible runtime stack for hosting Agent Interaction Language protocols while being useful in real world applications. That means the two-phase propose-dispose, agent loop, human in the loop, tools, access control, decision models and other useful features. If it doesn't have a feature, it should be easy to add plugins (see Cordis from DeepSeek). Extensions could include A2A, MCP, AG-UI, transaction signing and more." And then: "I forgot knowledge management for the agents". The paragraph above is Claude's, from the first day; where the two differ, his holds. [contributing/project-intent.md](contributing/project-intent.md) works it out. A first plugin mechanism, the kernel, was built the same day; see "The kernel, built" below.
+
 ## Names
 
 | Name | What | Where |
@@ -127,6 +129,8 @@ A tenant has a log and a knowledge-base file of its own. No query has a tenant f
 ## What is left out
 
 Not built unless Richard asks for it: a second plane in another language; a database that every component shares; a bi-temporal model; a control plane of declared resources; the ontology life cycle; the Studio; every upload made into a PDF; A2A and AG-UI.
+
+**Corrected 2026-12-02 (Richard), a second time:** "Extensions could include A2A, MCP, AG-UI, transaction signing and more." A2A and AG-UI are left out of the core, and are named as things that a plugin adds.
 
 **Corrected 2026-12-02 (Richard):** this list also had "an agent runtime, model providers and tools of our own" and "the Rete rules engine". He asked for the first on that day: "Tinderbox is essentially still an agent harness". Of the second he said that a logic role can be filled by "a Rete engine if we choose", so it is not ruled out. See "The fillers, in part".
 
@@ -408,6 +412,26 @@ Richard asked how to make "a stand-alone knowledge database, where the ontology 
 
 **Not built:** access to one's own data (parked by Richard); the host's use of any of this; a filler's tools reading through the service; HTTPS; a list of who did what; a second store.
 
+## The kernel, built (2026-12-02)
+
+Richard's intent asks that a missing feature be "easy to add" as a plugin, "see Cordis from DeepSeek". Claude showed a shape with three points for him to decide; he answered: "Yes, build it, but can we have YAML for the config? I actually have a real example. I have the DeepSeek harness installed. There's a Cordis patch file in ~/.dsh/profiles/superagent/".
+
+**What was read there.** A root `cordis.yml` that is an empty list, and a `cordis.patch.yml` beside it: a YAML list of entries, each an `id`, sometimes a `name`, and a `config`. An entry of the patch with a known id changes that entry's settings; one with a `name` adds a plugin. A secret is not in the file: a setting names the variable that has it. The deployment file here has that form.
+
+**What is there.** The piece `tinderbox.kernel`: `Plugin` with `needs`, `provides`, settings of its own and `mount`; `Context`, through which a plugin gets, provides, enters, defers and spawns, all undone at unmount; `Kernel`, which finds the order before mounting and unmounts in the reverse; the YAML deployment file with patches by id; `python -m tinderbox.kernel plan` and `run`. Beside the service and the surface, the plugins `knowledge-server`, `rest` and `webserver`, found by entry points. `RestApp` lets a plugin add routes. `examples/knowledge-server/` has a deployment with a plugin of its own.
+
+**The three points.** His "Yes, build it" is taken for the two that were recommended: no piece imports the kernel, and the kernel is ours, with entry points, not `pluggy`. The third is not built: a step in the host before a message is sent or received, which signing needs, could refuse a message on receipt, and waits for his word.
+
+**Run.** 238 tests in all, about 16 seconds; pyright finds nothing. 19 are new: KERNEL-1 to 8, CONFIG-1 to 7 and PLUGIN-1 to 4, two of which serve over a real local port. Of 35 deliberate breaks, 33 each failed a test at once and two passed; each of the two got an assertion that now fails for it. Two more breaks were not run at first because they made the run hang.
+
+**The grace, the same day.** Richard asked of those two: "Should I be worried? Why are they hanging? Are they just slow or is this a deadlock?" Neither was a fault: each break took out the line that ends something. But the real kernel did wait for ever for a task whose `stop` did not end it, and uvicorn waits without limit for an open request. His word: "Do that". Unmounting now gives a task ten seconds, `grace`, to end when it is asked, then cancels it, and leaves one that will not be cancelled; the web server hands the same time to uvicorn. Eight more breaks, each of which now fails a test and none of which hangs; one needed an assertion first. He also asked whether `pluggy` has what is wanted: it has hooks, and no services, no order by need, no undo and nothing for coroutines (read from version 1.7.0 as installed), so the kernel stays.
+
+**Dependencies, new:** `pyyaml` (MIT).
+
+**Not built:** plugins for the log, the host and the fillers; the host's step before send and receive; replacing a plugin while the kernel runs; bundles of entries that a package brings; any of the extensions that he named.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.
+
+**Changed 2026-12-02 (Richard):** "under `./docs/contributing/decisions/` I want an ADR discipline with a `template.md`". From now a decision that is worth defending later is a record there, by his template: usually a no, written after the decision, half a page, with what would reopen it ([contributing/decisions/](contributing/decisions/index.md)). What is in this note stays here and is not written again as records.

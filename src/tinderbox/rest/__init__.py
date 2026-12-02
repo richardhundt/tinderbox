@@ -14,10 +14,14 @@ form at ``POST /token``, and a bearer token on every other route
 (``OAuth2PasswordBearer``).  ``docs/server.md`` has the routes and the
 rules.
 
-It imports the service, and of the pieces their data and their errors.
-Nothing imports it.
+A plugin adds routes of its own through ``RestApp`` (``plugin.py``): ``Rest``
+provides it, and ``WebServer`` serves the app with every plugin's routes.
+
+It imports the service, the kernel, and of the other pieces their data and
+their errors.  Nothing imports it.
 """
 
-from tinderbox.rest.app import create_app
+from tinderbox.rest.app import app_over, create_app
+from tinderbox.rest.plugin import Rest, RestApp, WebServer, WebServerConfig
 
-__all__ = ["create_app"]
+__all__ = ["Rest", "RestApp", "WebServer", "WebServerConfig", "app_over", "create_app"]

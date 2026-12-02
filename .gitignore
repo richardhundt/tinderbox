@@ -8,3 +8,9 @@ _venv/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# A knowledge base that someone made while trying the example.
+examples/knowledge-server/kb/
+
+# The secret of a deployment that someone made inside the checkout.
+token.secret

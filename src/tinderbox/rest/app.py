@@ -1,24 +1,29 @@
-"""The app: the routes, the errors, and the service that its lifespan
-opens and closes.
+"""The app: the routes, the errors, and the service behind them.
 
-    app = create_app(lambda: KnowledgeService.open("deployment"))
+    app = create_app(lambda: KnowledgeService.open("deployment"))     # opens and closes the service
+    app = app_over(service, routers=[mine])                           # a service that another owns
 
-Nothing is put together at import: the service is made when the app
-starts, and each request reaches it through FastAPI's dependencies.
+Nothing is put together at import.  Each request reaches the service
+through FastAPI's dependencies.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+from starlette.types import Lifespan
 
 from tinderbox.rest import admin, auth, errors, knowledge
 from tinderbox.service import KnowledgeService
 
+TITLE = "Tinderbox knowledge server"
+SUMMARY = "A knowledge base for agents: entities and relationships held to an ontology, behind the scopes of a role."
 
-def create_app(make: Callable[[], KnowledgeService]) -> FastAPI:
+
+def create_app(make: Callable[[], KnowledgeService], *, routers: Sequence[APIRouter] = ()) -> FastAPI:
     """An app over the service that *make* gives.  It is made when the app
-    starts and closed when it ends."""
+    starts and closed when it ends.  *routers* are added after the app's
+    own."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -26,9 +31,19 @@ def create_app(make: Callable[[], KnowledgeService]) -> FastAPI:
             app.state.service = service
             yield
 
-    app = FastAPI(title="Tinderbox knowledge server", summary="A knowledge base for agents: entities and relationships held to an ontology, behind the scopes of a role.", lifespan=lifespan)
+    return _assembled(FastAPI(title=TITLE, summary=SUMMARY, lifespan=lifespan), routers)
+
+
+def app_over(service: KnowledgeService, *, routers: Sequence[APIRouter] = (), lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
+    """An app over *service*, which is open and is another's to close: a
+    plugin's, when a kernel mounted it."""
+    app = _assembled(FastAPI(title=TITLE, summary=SUMMARY, lifespan=lifespan), routers)
+    app.state.service = service
+    return app
+
+
+def _assembled(app: FastAPI, routers: Sequence[APIRouter]) -> FastAPI:
     errors.install(app)
-    app.include_router(auth.router)
-    app.include_router(knowledge.router)
-    app.include_router(admin.router)
+    for router in (auth.router, knowledge.router, admin.router, *routers):
+        app.include_router(router)
     return app
