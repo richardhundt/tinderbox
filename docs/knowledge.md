@@ -2,7 +2,7 @@
 
 Given an ontology, it reads and writes entities and their relationships. That is all it knows.
 
-**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). The gate that stands in front of it is not built. Richard has not reviewed the rules.
+**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). The gate that stands in front of it is a piece of its own, built the same day ([gate.md](gate.md)). Richard has not reviewed the rules.
 
 ## Its scope, in Richard's words
 
@@ -197,7 +197,7 @@ app = create_app(view)        # tinderbox.knowledge.api, on FastAPI
 
 ## Known limits
 
-- **No gate.** Whoever reaches a `KnowledgeBase` reads and writes everything. The gate is a piece of its own, discussed and not built; access to one's own data is parked.
+- **No gate inside.** Whoever reaches a `KnowledgeBase` itself reads and writes everything. The gate is a piece of its own, put in front by the deployment ([gate.md](gate.md)); access to one's own data is parked.
 - **No history.** A value that is replaced is gone. Whether a deployment keeps one, and where, is its own question.
 - **No path of more than one link,** no aggregate, and no alias in a list.
 - **`ilike` folds only the letters of ASCII** in the SQLite store. The search has no such limit.

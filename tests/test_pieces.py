@@ -18,6 +18,7 @@ ALLOWED: dict[str, set[str]] = {
     "host": {"flint"},
     "fillers": {"flint", "pydantic_ai", "jinja2"},
     "knowledge": {"pydantic", "fastapi"},
+    "gate": {"flint"},
 }
 """For each piece, the packages outside the standard library that it may
 import."""

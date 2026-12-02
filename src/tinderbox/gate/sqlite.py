@@ -1,0 +1,98 @@
+"""A grant store in one SQLite file.
+
+One table, ``grants``: a role and a scope.
+
+The file is this store's alone.  It is marked as one, and a file that is
+not is refused.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+APPLICATION_ID = 0x544B4754
+"""Marks a file as a grant store of Tinderbox ("TKGT")."""
+
+FORM = 1
+"""The form of the table; a file of another form is refused."""
+
+_TABLE = "CREATE TABLE grants (role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (role, scope)) WITHOUT ROWID"
+
+
+class NotAGrantStore(Exception):
+    """The file is not a grant store of Tinderbox, or it is of another
+    form."""
+
+
+class SqliteGrantStore:
+    """A grant store in the SQLite file at a path.  ``create`` makes the
+    file, and ``open`` takes one that ``create`` made."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+        self._lock = threading.RLock()
+
+    @classmethod
+    def create(cls, path: str | Path) -> Self:
+        where = Path(path)
+        if where.exists():
+            raise FileExistsError(f"{where} is there already")
+        connection = cls._connect(where)
+        connection.execute("PRAGMA journal_mode = WAL")
+        with connection:
+            connection.execute(_TABLE)
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            connection.execute(f"PRAGMA user_version = {FORM}")
+        return cls(connection)
+
+    @classmethod
+    def open(cls, path: str | Path) -> Self:
+        where = Path(path)
+        if not where.is_file():
+            raise FileNotFoundError(f"{where} is not there")
+        connection = cls._connect(where)
+        try:
+            (application,) = connection.execute("PRAGMA application_id").fetchone()
+            (form,) = connection.execute("PRAGMA user_version").fetchone()
+        except sqlite3.DatabaseError as error:
+            connection.close()
+            raise NotAGrantStore(f"{where} is not a database: {error}") from error
+        if application != APPLICATION_ID or form != FORM:
+            connection.close()
+            raise NotAGrantStore(f"{where} is not a grant store of form {FORM}")
+        return cls(connection)
+
+    @staticmethod
+    def _connect(where: Path) -> sqlite3.Connection:
+        # One connection, for any thread; the lock keeps one call at a time.
+        return sqlite3.connect(where, check_same_thread=False)
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        self.close()
+
+    def grant(self, role: str, scope: str) -> None:
+        with self._lock, self._connection as connection:
+            connection.execute("INSERT OR IGNORE INTO grants VALUES (?, ?)", (role, scope))
+
+    def revoke(self, role: str, scope: str) -> None:
+        with self._lock, self._connection as connection:
+            connection.execute("DELETE FROM grants WHERE role = ? AND scope = ?", (role, scope))
+
+    def scopes(self, role: str) -> list[str]:
+        with self._lock:
+            return [scope for (scope,) in self._connection.execute("SELECT scope FROM grants WHERE role = ? ORDER BY scope", (role,))]
+
+    def grants(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return [(role, scope) for role, scope in self._connection.execute("SELECT role, scope FROM grants ORDER BY role, scope")]

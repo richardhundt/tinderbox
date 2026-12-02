@@ -141,7 +141,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed. A second form, `host.turn/1`, has a turn that is parked or released (2026-12-02, at Richard's word: "Write it to the log").
 4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent. **Decided by Richard, 2026-12-02: its role's record.** He was asked with three options (templates only; the role's record; the record and the role's messages in the order they came) and chose "Its role's record". The host keeps one record for each role, with only what that role sent or received, so the record tells a filler nothing that its role has not seen. Built the same day: a turn ([fillers.md](fillers.md)).
 5. **How a deployment says which facts an accepted message makes.** The platform had `project` blocks in a charter; flint-lang left them out.
-6. **The statements of the gate**, and whether the host uses the same form. **Discussed 2026-12-02, not built:** a role of a protocol is the role of the gate ("Why can't they just mean the same thing?"); a grant is a scope `noun:verb` on a type of the ontology; the gate knows no principal, "Some outer layer does"; it is "not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else", with scopes outside any protocol as a convenience. Access to one's own data is parked by him: it "leads inevitably to row-level access control".
+6. **The statements of the gate**, and whether the host uses the same form. **Discussed 2026-12-02, not built:** a role of a protocol is the role of the gate ("Why can't they just mean the same thing?"); a grant is a scope `noun:verb` on a type of the ontology; the gate knows no principal, "Some outer layer does"; it is "not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else", with scopes outside any protocol as a convenience. Access to one's own data is parked by him: it "leads inevitably to row-level access control". **Built 2026-12-02 (Richard: "Build the gate"), for the knowledge base;** see "The gate, built" below and [gate.md](gate.md). Still open: whether the host uses the same form for who may submit as a role, and access to one's own data.
 7. **Transport between two hosts.** The first version can run every role on one host.
 8. **Whether the platform's rules engine comes over** as a kind of role filler.
 9. **The licence.** flint-lang is Apache-2.0.
@@ -153,7 +153,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 2. The log: the port, and its SQLite implementation, tested alone. Done, 2026-12-02 (Richard: "Yes, build the log"); see "The log, built" below.
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
 4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day; done, 2026-12-02 (Richard: "Yes, build it"), and built again the same day on Pydantic AI at his word; see "The agent harness, built twice" below. The filler for a decision model is done, 2026-12-02 (Richard: "Build the decision-model handler"); see "The decision filler, built" below.
-5. The knowledge base: entities and relationships held to an ontology, lists, a search by trigrams, the REST surface. Tested alone, with no host. Done, 2026-12-02 (Richard: "bring the parser over and build the knowledge base"); see "The knowledge base, built" below. Its scope was narrowed in the talk before: no log, no receipts and no gate inside it. The gate is a piece of its own, not built.
+5. The knowledge base: entities and relationships held to an ontology, lists, a search by trigrams, the REST surface. Tested alone, with no host. Done, 2026-12-02 (Richard: "bring the parser over and build the knowledge base"); see "The knowledge base, built" below. Its scope was narrowed in the talk before: no log, no receipts and no gate inside it. The gate is a piece of its own: done, 2026-12-02 (Richard: "Build the gate"); see "The gate, built" below.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
 
@@ -358,7 +358,23 @@ Also his, the same day: "multi-tenancy is not a requirement for Tinderbox" (reco
 
 **Dependencies.** `fastapi` (MIT) and `pydantic` (MIT), which Pydantic AI already brought; `httpx` (BSD) for the tests.
 
-**Not built:** the gate; the bridge from the host's log; a second store; a history. The agent harness's tools do not read the knowledge base yet: nothing puts the two together.
+**Not built:** the gate (built later the same day, below); the bridge from the host's log; a second store; a history. The agent harness's tools do not read the knowledge base yet: nothing puts the two together.
+
+## The gate, built (2026-12-02)
+
+On Richard's word: "Build the gate". What he settled in the talk before is in [gate.md](gate.md), with his words: a role of a protocol is the role of the gate, a scope is `noun:verb`, the gate knows no principal, and it is not a general system of access rules.
+
+**What is there.** The piece `tinderbox.gate`: `Scopes`, which answer whether a verb may be done to a noun; `Gate`, with the roles of the protocols in force and the scopes granted to each; the `GrantStore` port and `SqliteGrantStore`, one table in a file of its own; and `Gated`, a knowledge base behind some scopes, with the same methods.
+
+**Tripwire 2, answered no.** `Gated` stands in front of another piece and imports nothing of it. It reads the form of the knowledge base's data and nothing else, which is what was said when the shape was shown: "`KnowledgeBase` satisfies it, and so does `Gated` in the gate piece, without either importing the other". The price is in [gate.md](gate.md): its methods are typed `Any` where a value passes through.
+
+**Run.** 190 tests in all, about 11 seconds; pyright finds nothing. 25 of them are the gate's: SCOPE-1 to 3, GATE-1 to 7, GRANT-1 to 5 and VIEW-1 to 9. Of 26 deliberate breaks, 24 each failed a test; one changed nothing that can be seen (the same grant written over itself); one passed, and its rule got an assertion that now fails for it. No model and no network is used.
+
+**Lines.** Source 549 in six files. Tests 568 in six files. `gate.md` 144.
+
+**Dependencies.** None new: flint-lang, for the roles of a protocol.
+
+**Not built:** access to one's own data (parked by Richard); a principal, a sign-in, or keys (the outer layer's); the host's use of the same form; an HTTP surface or a command line for grants; a scope for one property. The fillers' tools still do not read the knowledge base.
 
 ## How decisions are kept
 

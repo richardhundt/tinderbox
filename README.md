@@ -2,7 +2,7 @@
 
 A small system that runs the protocols of [flint-lang](../flint-lang/README.md): a host with a durable log, role fillers, and a knowledge base behind one gate.
 
-**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; and the knowledge base. The gate in front of it and the bridge are not. Start with [docs/founding.md](docs/founding.md).
+**Status, 2026-12-02:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; the knowledge base; and the gate in front of it. The bridge is not, and nothing says yet who a caller is. Start with [docs/founding.md](docs/founding.md).
 
 ```bash
 python3.13 -m venv _venv
@@ -20,7 +20,7 @@ _venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
 | Host | Keeps the record of each agent that it runs, as the log folded through flint-lang's engine. Its dispatcher asks a role's filler when an entry changes the role's record. |
 | Role fillers | A function, a person at a form, a language model in the agent harness, or a decision model, both on Pydantic AI: a turn in, one transaction or nothing out. |
 | Knowledge base | Given an ontology, reads and writes entities and their relationships: three tables whatever the ontology says, lists in PostgREST's syntax, a search by trigrams, and the same over HTTP. A store port, with SQLite first, in a file of its own. |
-| Gate | In front of the knowledge base, with the same methods: a role of a protocol and its scopes. |
+| Gate | In front of the knowledge base, with the same methods: the scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal. |
 | Bridge | Writes the facts of accepted messages to the knowledge base. |
 
 The pieces share data forms and import nothing of each other. Each runs alone.
@@ -48,6 +48,9 @@ The pieces share data forms and import nothing of each other. Each runs alone.
 | `docs/knowledge.md` | the knowledge base: its scope, its model, the ontology, the rules, the choices and the limits |
 | `src/tinderbox/knowledge/` | the ontology, the knowledge base, the store port and the SQLite store, the query parser, and the HTTP surface |
 | `tests/knowledge/` | the rules of the knowledge base and of every store as tests, and the HTTP surface through FastAPI's test client |
+| `docs/gate.md` | the gate: scopes, the roles of protocols and their grants, the view in front of a knowledge base, the rules, the choices and the limits |
+| `src/tinderbox/gate/` | scopes, the gate, the grant store port and the SQLite grant store, and the gated view |
+| `tests/gate/` | the rules of the gate and of every grant store as tests, and the view in front of a real knowledge base, also over HTTP |
 | `examples/triage/` | tickets sorted by a decision model: a charter that such a model can fill, and its ontology |
 | `tests/test_pieces.py` | no piece imports another |
 | `PRINCIPLES.md` | the rules of this project, proposed |
