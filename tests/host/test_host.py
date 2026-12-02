@@ -13,7 +13,7 @@ from flint.engine import Engine
 from flint.engine.errors import InvalidSeed
 from flint.model.protocol import Protocol
 
-from tinderbox.host import FORM, Host, LogDoesNotFit, NotAlone, hop, run
+from tinderbox.host import FORM, Dispatcher, Host, LogDoesNotFit, NotAlone
 from tinderbox.log import SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -27,6 +27,13 @@ def values(log: SqliteLog) -> list[dict[str, Any]]:
     return [kept.value for kept in log.read(0, 10_000)]
 
 
+def first(host: Host, protocol: str, role: str, seed: dict[str, Any] | None = None) -> Any:
+    """The first template of the turn that begins an enactment."""
+    opening = host.opening(protocol, role, seed)
+    assert opening is not None
+    return opening["templates"][0]
+
+
 def records(host: Host, protocol: Protocol) -> dict[str, list[Any]]:
     return {role: host.records(protocol.content_hash, role) for role in ROLES}
 
@@ -34,8 +41,10 @@ def records(host: Host, protocol: Protocol) -> dict[str, list[Any]]:
 def one_return(log: SqliteLog, refund: Protocol, desk: ModuleType) -> Host:
     """A host with every role, after one return that support approves."""
     host = Host(log, all_roles(refund))
+    dispatcher = Dispatcher(host, log, desk.fillers(refund))
     assert desk.begin(host, refund, 1) == ["R-1"]
-    assert all(result["outcome"]["outcome"] == "accepted" for result in run(host, desk.fillers(refund), limit=50))
+    for asked in dispatcher.run():
+        assert asked["submitted"] is None or asked["submitted"]["outcome"]["outcome"] == "accepted"
     return host
 
 
@@ -95,25 +104,33 @@ def test_host_3_a_host_that_starts_again_has_the_same_records_and_writes_nothing
         assert log.end() == 12
         assert again.undelivered == []
         # It goes on: nothing is left to send, and a new return begins.
-        assert hop(again, desk.fillers(refund)) is None
+        assert list(Dispatcher(again, log, desk.fillers(refund)).run()) == []
         assert desk.begin(again, refund, 2) == ["R-2"]
         assert log.end() == 14
 
 
-def test_host_4_enabled_gives_the_templates_of_each_enactment_and_openings_begins_one(
+def test_host_4_a_turn_has_the_templates_and_the_record_of_one_enactment_and_an_opening_begins_one(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = Host(log, all_roles(refund))
     found = refund.content_hash
-    assert host.enabled(found, "support") == []
-    assert [template["message"] for template in host.openings(found, "customer")] == ["RequestReturn"]
-    assert host.openings(found, "carrier") == []
+    assert host.turns(found, "support") == []
+    opening = host.opening(found, "customer")
+    assert opening is not None and set(opening) == {"protocol", "role", "templates", "record"}
+    assert (opening["protocol"], opening["role"]) == (found, "customer")
+    assert [template["message"] for template in opening["templates"]] == ["RequestReturn"]
+    assert opening["record"] == Engine(refund).initial_record({})
+    assert host.opening(found, "carrier") is None
     desk.begin(host, refund, 2)
-    offered = host.enabled(found, "support")
-    assert [[template["message"] for template in templates] for templates in offered] == [["Approve", "Reject"], ["Approve", "Reject"]]
-    assert [templates[0]["keys"] for templates in offered] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
+    turns = host.turns(found, "support")
+    assert [[template["message"] for template in turn["templates"]] for turn in turns] == [["Approve", "Reject"], ["Approve", "Reject"]]
+    assert [turn["templates"][0]["keys"] for turn in turns] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
+    # The record of a turn is the record of the role: what support received, and no more.
+    assert [turn["record"] for turn in turns] == host.records(found, "support")
+    assert [turn["record"]["entry"] for turn in turns] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
     # A role that began an enactment can begin another.
-    assert [template["message"] for template in host.openings(found, "customer")] == ["RequestReturn"]
+    again = host.opening(found, "customer")
+    assert again is not None and [template["message"] for template in again["templates"]] == ["RequestReturn"]
 
 
 # -- what submit gives and refuses ---------------------------------------------------
@@ -124,7 +141,7 @@ def test_host_5_what_the_engine_does_not_accept_is_an_outcome_and_nothing_is_wri
 ) -> None:
     host = Host(log, all_roles(refund))
     found = refund.content_hash
-    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    request = Engine.fill(first(host, found, "customer"), desk.request(1))
 
     malformed = host.submit("customer", {**request, "out": {"returnId": "R-1"}})
     assert malformed["outcome"]["outcome"] == "malformed" and malformed["offset"] is None and malformed["delivery"] is None
@@ -147,13 +164,13 @@ def test_host_5_what_the_engine_does_not_accept_is_an_outcome_and_nothing_is_wri
 def test_host_6_submit_refuses_a_call_that_is_not_the_roles(log: SqliteLog, refund: Protocol, order: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, "customer"), (refund, "support")])
     found = refund.content_hash
-    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    request = Engine.fill(first(host, found, "customer"), desk.request(1))
     with pytest.raises(ValueError, match="'support' does not send 'RequestReturn'.*'customer' does"):
         host.submit("support", request)
     with pytest.raises(ValueError, match="does not take the role 'carrier'"):
         host.submit("carrier", request)
     with pytest.raises(ValueError, match="does not take the role 'nobody'"):
-        host.enabled(found, "nobody")
+        host.turns(found, "nobody")
     with pytest.raises(ValueError, match="was not given the protocol"):
         host.submit("customer", {**request, "protocol": order.content_hash})
     with pytest.raises(ValueError, match="was not given the protocol"):
@@ -170,7 +187,7 @@ def test_host_7_an_envelope_is_kept_as_it_is_given_and_one_that_is_not_json_chan
 ) -> None:
     host = Host(log, [(refund, "customer")])
     found = refund.content_hash
-    request = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
+    request = Engine.fill(first(host, found, "customer"), desk.request(1))
     with pytest.raises(ValueError, match="an envelope is an object"):
         host.submit("customer", request, envelope=["by", "me"])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="an entry is a JSON value"):
@@ -213,14 +230,17 @@ def test_host_8_two_hosts_with_a_log_each_have_the_records_that_one_host_has(tmp
         front_fillers = [filler for filler in fillers if filler[1] in front]
         back_fillers = [filler for filler in fillers if filler[1] in back]
 
+        front_dispatcher = Dispatcher(front_host, front_log, front_fillers)
+        back_dispatcher = Dispatcher(back_host, back_log, back_fillers)
         desk.begin(front_host, refund, 1)
         carried_front = carried_back = 0
         for _ in range(50):
-            moved = hop(front_host, front_fillers) is not None
+            # Each host is asked as its own log says; then what it sent to the other is carried over.
+            asked = len(list(front_dispatcher.run()))
             carried_front = carry(front_log, carried_front, back_host, back)
-            moved = hop(back_host, back_fillers) is not None or moved
+            asked += len(list(back_dispatcher.run()))
             carried_back = carry(back_log, carried_back, front_host, front)
-            if not moved:
+            if asked == 0:
                 break
 
         two = {role: (front_host if role in front else back_host).records(refund.content_hash, role) for role in ROLES}
@@ -282,7 +302,7 @@ def test_host_11_a_host_delivers_at_its_start_what_was_sent_and_not_delivered(tm
     with SqliteLog.open(path) as log:
         both = Host(log, [(refund, "customer"), (refund, "support")])
         assert [(e["kind"], e["role"], e["envelope"]) for e in values(log)] == [("sent", "customer", {"by": "desk.py"}), ("received", "support", {"sent_at": 0})]
-        assert [[t["message"] for t in templates] for templates in both.enabled(refund.content_hash, "support")] == [["Approve", "Reject"]]
+        assert [[t["message"] for t in turn["templates"]] for turn in both.turns(refund.content_hash, "support")] == [["Approve", "Reject"]]
     with SqliteLog.open(path) as log:
         Host(log, [(refund, "customer"), (refund, "support")])
         assert log.end() == 2
@@ -291,15 +311,15 @@ def test_host_11_a_host_delivers_at_its_start_what_was_sent_and_not_delivered(tm
 def test_host_12_a_host_stops_when_another_writer_appends_to_its_log(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, "customer")])
     found = refund.content_hash
-    first = Engine.fill(host.openings(found, "customer")[0], desk.request(1))
-    second = Engine.fill(host.openings(found, "customer")[0], desk.request(2))
-    assert host.submit("customer", first)["offset"] == 0
+    one = Engine.fill(first(host, found, "customer"), desk.request(1))
+    two = Engine.fill(first(host, found, "customer"), desk.request(2))
+    assert host.submit("customer", one)["offset"] == 0
     log.append({"written": "by another"})
     with pytest.raises(NotAlone, match="went to offset 2.*expected offset 1"):
-        host.submit("customer", second)
+        host.submit("customer", two)
     # It takes no further call, and the record does not have the message.
     with pytest.raises(NotAlone):
-        host.submit("customer", second)
+        host.submit("customer", two)
     with pytest.raises(NotAlone):
         host.receive({"protocol": found, "message": "Approve", "keys": {"returnId": "R-1"}, "in": {}, "out": {}})
     assert len(host.records(found, "customer")) == 1
@@ -346,8 +366,8 @@ def test_host_14_a_seed_begins_an_enactment_and_is_kept_with_each_entry(tmp_path
     with SqliteLog.create(path) as log:
         host = Host(log, [(order, "buyer"), (order, "seller")])
         with pytest.raises(InvalidSeed, match="missing at budget; missing at orderId"):
-            host.openings(found, "buyer")
-        (ask,) = host.openings(found, "buyer", seed)
+            host.opening(found, "buyer")
+        ask = first(host, found, "buyer", seed)
         assert ask == {"protocol": found, "message": "Ask", "keys": {"orderId": "O-1"}, "in": {"budget": "50.00"}, "supply": ["item"]}
         with pytest.raises(InvalidSeed):
             host.submit("buyer", Engine.fill(ask, {"item": "lamp"}))
@@ -360,15 +380,15 @@ def test_host_14_a_seed_begins_an_enactment_and_is_kept_with_each_entry(tmp_path
         }
         assert [e["seed"] for e in values(log)] == [{"orderId": "O-1", "budget": "50.00"}] * 2
         # The enactment has begun: nothing opens it again, and the seed is not needed any more.
-        assert host.openings(found, "buyer", seed) == []
-        ((quote,),) = host.enabled(found, "seller")
+        assert host.opening(found, "buyer", seed) is None
+        (quote,) = host.turns(found, "seller")[0]["templates"]
         assert host.submit("seller", Engine.fill(quote, {"price": "45"}))["outcome"]["outcome"] == "accepted"
         # The same seed again is fine; another value for the budget is not.
         assert host.submit("seller", Engine.fill(quote, {"price": "45"}), seed={"orderId": "O-1", "budget": "50.0"})["outcome"] == {"outcome": "duplicate"}
         with pytest.raises(ValueError, match="another seed"):
             host.submit("seller", Engine.fill(quote, {"price": "45"}), seed={"orderId": "O-1", "budget": "60"})
 
-        (second,) = host.openings(found, "buyer", {"orderId": "O-2", "budget": "9.5"})
+        second = first(host, found, "buyer", {"orderId": "O-2", "budget": "9.5"})
         assert host.submit("buyer", Engine.fill(second, {"item": "bulb"}), seed={"orderId": "O-2", "budget": "9.5"})["outcome"]["outcome"] == "accepted"
         before = {role: host.records(found, role) for role in ("buyer", "seller")}
         assert [record["seed"] for record in before["seller"]] == [{"orderId": "O-1", "budget": "50.00"}, {"orderId": "O-2", "budget": "9.50"}]
@@ -383,7 +403,7 @@ def test_host_15_a_message_from_another_host_needs_the_seed_of_its_enactment(tmp
     seed = {"orderId": "O-1", "budget": "50"}
     with SqliteLog.create(tmp_path / "buyer.sqlite") as buyer_log, SqliteLog.create(tmp_path / "seller.sqlite") as seller_log:
         buyer, seller = Host(buyer_log, [(order, "buyer")]), Host(seller_log, [(order, "seller")])
-        (ask,) = buyer.openings(found, "buyer", seed)
+        ask = first(buyer, found, "buyer", seed)
         assert buyer.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed=seed)["delivery"] is None
         (sent,) = values(buyer_log)
         with pytest.raises(InvalidSeed):
@@ -392,29 +412,17 @@ def test_host_15_a_message_from_another_host_needs_the_seed_of_its_enactment(tmp
         wrong = seller.receive(sent["message"], seed={"orderId": "O-1", "budget": "60"})
         assert wrong == {"outcome": {"outcome": "refused", "reasons": [{"parameter": "budget", "reason": "another seed"}]}, "offset": None}
         assert seller.receive(sent["message"], seed=sent["seed"])["offset"] == 0
-        ((quote,),) = seller.enabled(found, "seller")
+        (quote,) = seller.turns(found, "seller")[0]["templates"]
         assert quote["in"] == {"item": "lamp"}
 
 
 # -- fillers, and threads ----------------------------------------------------------------
 
 
-def test_host_16_run_ends_when_no_filler_moves_and_fails_at_its_limit(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
-    host = Host(log, all_roles(refund))
-    fillers = desk.fillers(refund)
-    assert list(run(host, fillers, limit=10)) == []
-    desk.begin(host, refund, 2)
-    with pytest.raises(RuntimeError, match="have not stopped after 3 steps"):
-        list(run(host, fillers, limit=3))
-    rest = [str(result["outcome"].get("message")) for result in run(host, fillers, limit=50)]
-    assert sorted(rest) == ["Received", "Refund", "Refunded"]
-    assert hop(host, fillers) is None
-
-
 def test_host_17_several_threads_can_submit_and_each_message_has_an_offset_of_its_own(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, "customer"), (refund, "support")])
     found = refund.content_hash
-    opening = host.openings(found, "customer")[0]
+    opening = first(host, found, "customer")
     offsets: list[int] = []
 
     def begin(numbers: range) -> None:

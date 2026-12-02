@@ -8,13 +8,18 @@ records.
 
     host = Host(log, [(protocol, "customer"), (protocol, "support")])
 
-    opening = host.openings(hash, "customer")[0]             # what begins an enactment
-    host.submit("customer", Engine.fill(opening, {...}))     # the engine decides
-    host.enabled(hash, "support")                            # templates, one list for each enactment
+    opening = host.opening(hash, "customer")                 # the turn that begins an enactment
+    template = opening["templates"][0]
+    host.submit("customer", Engine.fill(template, {...}))    # the engine decides
+    host.turns(hash, "support")                              # a turn for each enactment: templates, and the role's record
     host.receive(sent)                                       # a message from another host
     host.records(hash, "support")                            # one record for each enactment
 
-``hop`` and ``run`` ask fillers that are functions, in turn.
+A ``Dispatcher`` asks the fillers as the log says: a role is asked when an
+entry changes its record and it has a message enabled.
+
+    dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...])
+    for asked in dispatcher.run(): ...                       # to the end of the log
 
 What each function gives and refuses, the form of an entry, and what a host
 rests on, are in ``docs/host.md``.
@@ -23,12 +28,11 @@ This piece imports flint-lang and the standard library.  It does not import
 the log piece: it takes any log that has ``append`` and ``read``.
 """
 
-from tinderbox.host.drive import Filler, Registration, hop, run
+from tinderbox.host.dispatch import Asked, Dispatcher, Filler, Registration
 from tinderbox.host.entries import FORM, RECEIVED, SENT, Entry, LogDoesNotFit
-from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Undelivered
+from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Turn, Undelivered
 
 __all__ = [
     "FORM", "RECEIVED", "SENT",
-    "Entry", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "NotAlone", "Received", "Registration", "Submitted", "Undelivered",
-    "hop", "run",
+    "Asked", "Dispatcher", "Entry", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "NotAlone", "Received", "Registration", "Submitted", "Turn", "Undelivered",
 ]

@@ -12,7 +12,10 @@ description = "Tinderbox: a host with a durable log, role fillers and a knowledg
 dependencies = []
 
 [project.optional-dependencies]
+# jsonschema is for the tests only: they hold the schema of a model's answer
+# to what the reader of the answer takes.  No piece runs a schema.
 test = [
+  "jsonschema>=4.23",
   "pytest>=8",
 ]
 

@@ -9,19 +9,27 @@ flint-lang's engine is pure: it is handed a record and gives an answer. A host i
 ```python
 host = Host(log, [(protocol, "customer"), (protocol, "support")])    # the roles that this host takes
 
-host.openings(hash, "customer", seed=None)   # the templates that begin an enactment
+host.opening(hash, "customer", seed=None)    # the turn that begins an enactment, or None
 host.submit("customer", transaction)         # the engine decides; an accepted message is in the log
-host.enabled(hash, "support")                # the templates of each enactment, one list for each
+host.turns(hash, "support")                  # a turn for each enactment: its templates, and the role's record
 host.receive(sent)                           # a message from another host
 host.records(hash, "support")                # one record for each enactment
 
-hop(host, fillers)                           # ask fillers that are functions, once
-run(host, fillers, limit=100)                # until none moves
+dispatcher = Dispatcher(host, log, fillers)  # ask the fillers as the log says
+for asked in dispatcher.run(): ...           # to the end of the log
 ```
 
 A host keeps **one record for each role and each enactment**, as flint-lang's peers do. That holds also for two roles that one host takes: a message from one to the other is sent from the one record and received in the other. So a role can send the same on a host that it shares as on a host of its own, and moving a role to another host changes no answer.
 
 A record is not stored. Each message that the engine accepts is an entry in the log, and a record is the entries of its role and its enactment, taken in again when the host starts.
+
+## The turn
+
+```json
+{"protocol": "sha256:8ad5…", "role": "support", "templates": [...], "record": {...}}
+```
+
+A turn is what a filler is handed for one enactment: the message templates that the role can send now, and the record of the role. Richard decided on 2026-12-02 that a filler gets its role's record beside its templates. The record has only what the role sent or received (HOST-2), so it tells the filler nothing that its role has not seen. [fillers.md](fillers.md) has the form.
 
 ## The entry
 
@@ -54,7 +62,7 @@ A record is not stored. Each message that the engine accepts is an entry in the 
 | HOST-1 | Each message that the engine accepts for a sender is one entry of the kind `sent`. When its receiver is a role of this host, the message is given to the record of the receiver, and that is one entry of the kind `received`, next in the log. |
 | HOST-2 | A role has a record of its own for each enactment, with the messages that it sent or received and no other. |
 | HOST-3 | A host that is made from a log has the records of the host that wrote the log. It writes nothing, but for HOST-11. |
-| HOST-4 | `enabled` gives, for each enactment that a role has a record of and can send in, the message templates of that enactment. `openings` gives the templates that begin an enactment that the role has no record of. |
+| HOST-4 | `turns` gives a turn for each enactment that a role has a record of and can send in: the message templates of that enactment, and the record of the role. `opening` gives the turn that begins an enactment that the role has no record of, with the record of an enactment before its first message. |
 | HOST-5 | What the engine does not accept is returned as the engine's outcome (`malformed`, `duplicate`, `refused`, `conflict`), and nothing is written. |
 | HOST-6 | A call that is not the role's is an error, and nothing is written: a role that the host does not take, a protocol that it was not given, a message that another role sends. |
 | HOST-7 | An envelope is kept as it is given. An envelope that is not a JSON object is an error, and nothing changes. |
@@ -66,10 +74,57 @@ A record is not stored. Each message that the engine accepts is an entry in the 
 | HOST-13 | A host refuses, with `LogDoesNotFit`, a log with an entry that is not a host's, or that is of a protocol or a role that it was not given, or that the record of its role does not take. |
 | HOST-14 | A protocol with external parameters has a seed. The seed begins an enactment at a host, and each entry of the enactment has it. After that it is left out, or it is equal. |
 | HOST-15 | A message from another host begins an enactment here with the seed that comes with it. |
-| HOST-16 | `run` asks the fillers until none moves. Still moving at its limit is an error. |
+| HOST-16 | Not used. It was the rule of `run`, which asked the fillers in a loop until none moved. Dispatch by the log took its place (below). |
 | HOST-17 | Several threads can call one host. Each call is whole: a send and its delivery are next to each other in the log. |
 
-`tests/host/test_stop_and_start.py` is the test of the step: `examples/returns-desk/desk.py` runs in a process with two returns, the process is killed after its fourth message, and a new process ends both returns from the log. It begins no return again and sends each message once.
+## Dispatch by the log
+
+**Decided by Richard, 2026-12-02:** "we can have a record change, which triggers a dispatch, which writes to the log, which changes the record, which triggers a dispatch... […] It's still not `poll` until no more emissions. […] So everything still runs by the log."
+
+```text
+an entry in the log -> the record of a role changes -> the role has a message enabled -> its filler is asked
+        ^                                                                                      |
+        +------------------------------ what it sends is an entry <----------------------------+
+```
+
+A `Dispatcher` is made from a host, the log that the host writes, and fillers: a function for a role of a protocol, from a turn to a transaction or to nothing. It reads the log; it keeps nothing that the log does not give again.
+
+Dispatch decides when a role is asked. It never decides whether a role sends. A role that can send again after its own message is asked again, for as long as the protocol lets it: a protocol that lets a role send without end is its author's (Richard, the same day: "I'm leaning toward it being the protocol author's problem").
+
+`tests/host/test_dispatch.py` has a test for each rule, with the same number.
+
+| Rule | |
+|---|---|
+| DISP-1 | A dispatcher begins when it is made. It first asks each role that then had a message enabled, once for each enactment. |
+| DISP-2 | After that, for each entry of the log from where it began, the role of the entry is asked, for the enactment of the entry, when it has a message enabled. The message that it sends names its cause: the envelope has the offset of that entry. |
+| DISP-3 | A filler that gives nothing is not asked again until its record changes. |
+| DISP-4 | A role with no filler is not asked. What somebody else submits for it is an entry like any other, and the roles that it reaches are asked. |
+| DISP-5 | Dispatch does not begin an enactment. |
+| DISP-6 | A role that can send again after its own message is asked again. |
+| DISP-7 | A new dispatcher on the same log goes on from what the log has. |
+| DISP-8 | What the engine does not accept is reported with the ask, and nothing is written. The filler is not asked again until its record changes. |
+| DISP-9 | A filler is given for a role that the host takes, one for a role. |
+| DISP-10 | `run` ends at the end of the log, or waits a given time for an entry, or does not end. An entry wakes it. |
+| DISP-11 | Several enactments go on side by side, and each ask is for the enactment of the entry that caused it. |
+| DISP-12 | A filler is asked once for a record, also when two entries made it before the dispatcher came to the first. |
+
+### Choices that Claude made
+
+| Choice | Why, and what it costs |
+|---|---|
+| The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
+| One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow filler delays every role. Dispatch may delay; it does not choose. |
+| A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the filler or of the operator. The cost: a role whose filler gave a wrong transaction waits for the next change of its record. |
+| An error in a filler ends `run`. | Fail loud. |
+| A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
+
+### Known limits
+
+- **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its filler answers.
+- **No two asks at the same time.**
+- **A transaction that is not accepted waits** (the third choice above).
+
+`tests/host/test_stop_and_start.py` is the test of the step: `examples/returns-desk/desk.py` runs in a process with two returns, the process is killed after its fourth message, and a new process ends both returns from the log. It begins no return again and sends each message once. Since dispatch runs by the log, the new process asks first the roles that had a message enabled when the old one was killed.
 
 ## What it rests on, in flint-lang
 
@@ -93,7 +148,7 @@ Each is for Richard to change.
 |---|---|
 | One record for each role, also on one host. | One behaviour wherever a role runs; the transport of step 7 then changes no answer. The cost: a message between two roles of one host is two entries. |
 | The entry has a sent message of flint-lang, and its seed. | It is the form that travels, so a reader of the log needs one form. The cost: the seed is written with each entry. |
-| A filler does not begin an enactment. `openings` is apart from `enabled`. | A role that can begin one enactment can always begin another, so a filler that is asked would begin them without end. Who begins one calls `submit`. |
+| A filler does not begin an enactment. `opening` is apart from `turns`. | A role that can begin one enactment can always begin another, so a filler that is asked would begin them without end. Who begins one calls `submit`. |
 | The log port stays as it is: no append that depends on the end. | Kafka has none. A host checks the offset that each append returns (HOST-12). The cost is below. |
 | A call that is not the role's is an error, not an outcome. | An outcome is the engine's word. flint-lang's driver does the same. |
 | The host does not say whether an enactment is done. | See below. |
@@ -105,7 +160,6 @@ Each is for Richard to change.
 - **Who calls is not checked.** `submit` checks that the role sends the message. It does not know who the caller is. That is open point 6 of the founding note.
 - **Every record is in memory, and a start reads the whole log.**
 - **A message to a role of another host is sent and goes nowhere.** It is an entry of the kind `sent`; carrying it is step 7. The test of HOST-8 carries by hand.
-- **`hop` writes an empty envelope.** It does not say which filler sent.
 - **A message between two roles of one host that the receiver does not take** is kept in `host.undelivered` and returned by `submit`. For a protocol that is shown safe there is none (flint-lang's `UNI-2`). There is no test of it.
 
 ## "Done" is not one answer

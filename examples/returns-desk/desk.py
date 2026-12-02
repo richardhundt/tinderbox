@@ -3,7 +3,7 @@
     python examples/returns-desk/desk.py desk.sqlite --returns 2
 
 The process makes the log when the file is not there, begins each return
-that the log does not have, and asks the fillers until none moves.  It
+that the log does not have, and asks the fillers as the log says.  It
 prints a line for each message that the engine accepts, and at the end a
 line for each return that says whether it is done.
 
@@ -17,6 +17,7 @@ The pieces do not know each other.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 import time
@@ -29,7 +30,7 @@ from flint.engine import Engine
 from flint.engine.types import Record, Template
 from flint.model.protocol import Protocol
 
-from tinderbox.host import Host, Registration, hop
+from tinderbox.host import Dispatcher, Host, Registration, Turn
 from tinderbox.log import SqliteLog
 
 DOCUMENT = Path(__file__).parent / "refund.protocol.json"
@@ -49,15 +50,17 @@ def _named(templates: list[Template], message: str) -> Template | None:
     return next((template for template in templates if template["message"] == message), None)
 
 
-def customer(templates: list[Template]) -> Any:
+def customer(turn: Turn) -> Any:
+    templates = turn["templates"]
     if (template := _named(templates, "Ship")) is not None:
         return Engine.fill(template, {"shippedAt": "2026-11-04T09:00:00Z"})
     return None
 
 
-def support(templates: list[Template]) -> Any:
+def support(turn: Turn) -> Any:
     """Decides on what each message reads: the item and the reason for the
     decision, the receipt for the refund."""
+    templates = turn["templates"]
     if (template := _named(templates, "Approve")) is not None:
         if "worn" in template["in"]["reason"].lower():
             reject = _named(templates, "Reject")
@@ -69,19 +72,22 @@ def support(templates: list[Template]) -> Any:
     return None
 
 
-def carrier(templates: list[Template]) -> Any:
+def carrier(turn: Turn) -> Any:
+    templates = turn["templates"]
     if (template := _named(templates, "Received")) is not None:
         return Engine.fill(template, {"receivedAt": "2026-11-05T15:30:00Z"})
     return None
 
 
-def payments(templates: list[Template]) -> Any:
+def payments(turn: Turn) -> Any:
+    templates = turn["templates"]
     if (template := _named(templates, "Refunded")) is not None:
         return Engine.fill(template, {"transactionId": "TX-" + template["keys"]["returnId"], "settlement": "refunded"})
     return None
 
 
-def finance(templates: list[Template]) -> Any:
+def finance(turn: Turn) -> Any:
+    templates = turn["templates"]
     if (template := _named(templates, "Authorize")) is not None:
         return Engine.fill(template, {"authorization": "FIN-0001"})
     return None
@@ -116,9 +122,11 @@ def begin(host: Host, of: Protocol, count: int) -> list[str]:
         values = request(number)
         if values["returnId"] in have:
             continue
-        opening = _named(host.openings(found, "customer"), "RequestReturn")
+        opening = host.opening(found, "customer")
         assert opening is not None
-        result = host.submit("customer", Engine.fill(opening, values), envelope={"by": "desk.py"})
+        template = _named(opening["templates"], "RequestReturn")
+        assert template is not None
+        result = host.submit("customer", Engine.fill(template, values), envelope={"by": "desk.py"})
         assert result["outcome"]["outcome"] == "accepted", result
         begun.append(values["returnId"])
     return begun
@@ -147,22 +155,24 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("log", type=Path)
     parser.add_argument("--returns", type=int, default=1, help="how many returns there are to be")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds to wait after each message")
-    parser.add_argument("--limit", type=int, default=1000, help="messages at most")
+    parser.add_argument("--limit", type=int, default=1000, help="times that a filler is asked, at most")
     options = parser.parse_args(arguments)
 
     of = protocol()
     engine = Engine(of)
     with SqliteLog.open(options.log) if options.log.exists() else SqliteLog.create(options.log) as log:
         host = Host(log, [(of, role) for role in ROLES])
+        dispatcher = Dispatcher(host, log, fillers(of))
         print(f"started at offset {log.end()}", flush=True)
         for name in begin(host, of, options.returns):
             print(f"{name} RequestReturn", flush=True)
             time.sleep(options.pause)
-        for _ in range(options.limit):
-            result = hop(host, fillers(of))
-            if result is None:
-                break
-            outcome = result["outcome"]
+        # First each role that has something to send in a return that was left unfinished;
+        # then, entry by entry, the role that each new entry is for.
+        for asked in itertools.islice(dispatcher.run(), options.limit):
+            if asked["submitted"] is None:
+                continue
+            outcome = asked["submitted"]["outcome"]
             if outcome["outcome"] != "accepted":
                 print(f"not accepted: {json.dumps(outcome)}", file=sys.stderr)
                 return 2

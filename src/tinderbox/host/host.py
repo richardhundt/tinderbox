@@ -62,6 +62,18 @@ class Received(TypedDict):
     offset: int | None
 
 
+class Turn(TypedDict):
+    """What a filler is handed for one enactment (``docs/fillers.md``): the
+    hash of the protocol, the role, the message templates that the role can
+    send now, and the record of the role.  The record has only what the
+    role sent or received."""
+
+    protocol: str
+    role: str
+    templates: list[Template]
+    record: Record
+
+
 class Undelivered(TypedDict):
     """A message that a role of this host sent, and that the record of its
     receiver, also a role of this host, does not take."""
@@ -123,27 +135,51 @@ class Host:
         with self._lock:
             return list(self._of(protocol, role).values())
 
-    def enabled(self, protocol: str, role: str) -> list[list[Template]]:
-        """What *role* may send now: for each enactment that it has a record
-        of and can send in, its message templates."""
+    def turns(self, protocol: str, role: str) -> list[Turn]:
+        """What *role* may send now: a turn for each enactment that it has a
+        record of and can send in."""
         with self._lock:
             records = self._of(protocol, role)
             engine = self._engines[protocol]
-            every = [engine.enabled(record, role) for record in records.values()]
-            return [templates for templates in every if len(templates) > 0]
+            turns: list[Turn] = []
+            for record in records.values():
+                templates = engine.enabled(record, role)
+                if len(templates) > 0:
+                    turns.append({"protocol": protocol, "role": role, "templates": templates, "record": record})
+            return turns
 
-    def openings(self, protocol: str, role: str, seed: Mapping[str, Any] | None = None) -> list[Template]:
-        """The message templates by which *role* may begin an enactment that
-        it has no record of.  A protocol with external parameters needs the
-        *seed* of that enactment; when the role already has a record of it,
-        there is nothing to begin."""
+    def turn(self, protocol: str, role: str, keys: Mapping[str, Any]) -> Turn | None:
+        """The turn of *role* in the enactment that *keys* names: the keys
+        of one of its messages, or the value of each entry key.  ``None``
+        when the role has no record of that enactment, or can send nothing
+        in it now."""
+        with self._lock:
+            records = self._of(protocol, role)
+            engine = self._engines[protocol]
+            enactment = self._enactment(engine, keys)
+            record = records.get(enactment) if enactment is not None else None
+            if record is None:
+                return None
+            templates = engine.enabled(record, role)
+            if len(templates) == 0:
+                return None
+            return {"protocol": protocol, "role": role, "templates": templates, "record": record}
+
+    def opening(self, protocol: str, role: str, seed: Mapping[str, Any] | None = None) -> Turn | None:
+        """The turn by which *role* may begin an enactment that it has no
+        record of, or ``None`` when it can begin none.  A protocol with
+        external parameters needs the *seed* of that enactment; when the
+        role already has a record of it, there is nothing to begin."""
         with self._lock:
             records = self._of(protocol, role)
             engine = self._engines[protocol]
             blank = engine.initial_record({} if seed is None else seed)
             if self._enactment(engine, blank["seed"]) in records:
-                return []
-            return engine.enabled(blank, role)
+                return None
+            templates = engine.enabled(blank, role)
+            if len(templates) == 0:
+                return None
+            return {"protocol": protocol, "role": role, "templates": templates, "record": blank}
 
     def submit(
         self, role: str, transaction: object, *, seed: Mapping[str, Any] | None = None, envelope: Mapping[str, Any] | None = None
@@ -357,4 +393,4 @@ class Host:
         return envelope
 
 
-__all__ = ["Host", "Kept", "Log", "NotAlone", "Received", "Submitted", "Undelivered"]
+__all__ = ["Host", "Kept", "Log", "NotAlone", "Received", "Submitted", "Turn", "Undelivered"]

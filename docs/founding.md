@@ -98,6 +98,7 @@ Claude's sketch of 2026-12-01 had a host that puts the transactions of an enactm
 - A filler proposes one transaction or nothing. The engine decides. A filler has no other effect: what happens in the world happens after the entry is in the log, in a consumer of the log.
 - The kinds: a rule written as a function; a language model, through an agent SDK that is not ours, with the JSON Schema of flint-lang's adapter for constrained output; a person, through a form made from the same schema; a service.
 - The host does not know which kind fills a role.
+- **Corrected 2026-12-02 (Richard):** the line above that says "an agent SDK that is not ours" is reversed. Tinderbox owns the agent loop and has provider plugins of its own; the call of a model stays a function at the seam. See "The fillers, in part".
 
 ### The knowledge base
 
@@ -123,7 +124,9 @@ A tenant has a log and a knowledge-base file of its own. No query has a tenant f
 
 ## What is left out
 
-Not built unless Richard asks for it: a second plane in another language; a database that every component shares; a bi-temporal model; a control plane of declared resources; the ontology life cycle; an agent runtime, model providers and tools of our own; the Studio; the Rete rules engine; every upload made into a PDF; A2A and AG-UI.
+Not built unless Richard asks for it: a second plane in another language; a database that every component shares; a bi-temporal model; a control plane of declared resources; the ontology life cycle; the Studio; every upload made into a PDF; A2A and AG-UI.
+
+**Corrected 2026-12-02 (Richard):** this list also had "an agent runtime, model providers and tools of our own" and "the Rete rules engine". He asked for the first on that day: "Tinderbox is essentially still an agent harness". Of the second he said that a logic role can be filled by "a Rete engine if we choose", so it is not ruled out. See "The fillers, in part".
 
 ## What is kept from the platform
 
@@ -134,7 +137,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 1. **The name of the package and its layout.** flint-lang's distribution is `flint`, a namespace with no module at the top. Claude's lean: the distribution `flint-lite`, and one import package for each piece, so that no piece can import another by accident. **Built that way on 2026-12-02, as Claude's choice:** Richard was asked with the first step and answered "Yes, build the log", with no word on the name. The distribution was `flint-lite`; the pieces were packages under `flint_lite`, which had no module at the top; a test holds that no piece imports another (`tests/test_pieces.py`). It is his to change, and a rename now touches one package. **Richard, later the same day: "Yeah, we'll change the name. I can't think of one yet. Any ideas?"** Claude offered Tinderbox (its lean), Hearth, Firesteel, Chert and Ember, none checked for a clash. **Decided by Richard the same day: "Tinderbox it is."** Applied at once: the distribution is `tinderbox`, the pieces are packages under `tinderbox`, and the documents say Tinderbox. The layout is as it was: one package for each piece, no module at the top. Not checked: whether another project has the name. The form of an entry is named `host.entry/1`, without the project's name, so that a rename does not change what is in a log.
 2. **One log or two.** The host's entries and the knowledge base's writes can be two streams, each owned by its component, with the bridge between them. Or one log for a tenant. Claude's lean: two streams, because the knowledge base is to stand alone.
 3. **The form of an entry, of the envelope and of a receipt.** They are this project's data forms, and the pieces couple through them. The entry is built as Claude's choice (2026-12-02, [host.md](host.md)): a kind, a role, the seed and a sent message of flint-lang. The envelope is an object that the host keeps and does not read. The receipt is not designed.
-4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent.
+4. **What a filler is handed beside its templates.** flint-lang's driver found that templates alone are not enough for every mapper: a role cannot see what it has sent. **Decided by Richard, 2026-12-02: its role's record.** He was asked with three options (templates only; the role's record; the record and the role's messages in the order they came) and chose "Its role's record". The host keeps one record for each role, with only what that role sent or received, so the record tells a filler nothing that its role has not seen. Built the same day: a turn ([fillers.md](fillers.md)).
 5. **How a deployment says which facts an accepted message makes.** The platform had `project` blocks in a charter; flint-lang left them out.
 6. **The statements of the gate**, and whether the host uses the same form.
 7. **Transport between two hosts.** The first version can run every role on one host.
@@ -147,7 +150,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 1. This repository, its principles and this note. Done, 2026-12-02; the principles wait for Richard.
 2. The log: the port, and its SQLite implementation, tested alone. Done, 2026-12-02 (Richard: "Yes, build the log"); see "The log, built" below.
 3. The host: records as folds of the log; submit and receive. The test: flint-lang's returns desk runs to done with function fillers, the process is stopped in the middle, and a new process ends the run from the log alone. Done, 2026-12-02 (Richard: "Yes, build the host"); see "The host, built" below.
-4. Role fillers: a function, then a person's form, then a language model.
+4. Role fillers: a function, then a person's form, then a language model. The turn and the person's form are done, 2026-12-02 (Richard: "Yes, the fillers"). The language model is the agent harness, which he asked for the same day and which is not built; see "The fillers, in part" below.
 5. The knowledge base: facts, full-text search, reads with receipts, the gate, the REST surface. Tested alone, with no host.
 6. The bridge from the host's log to the knowledge base.
 7. A second log on Kafka; transport between two hosts.
@@ -184,7 +187,7 @@ On Richard's word: "Yes, build the log". The rules and what they rest on are in 
 
 On Richard's word: "Yes, build the host". The rules, the form of an entry, the choices and the limits are in [host.md](host.md).
 
-**What is there.** `tinderbox.host`: `Host` (`openings`, `submit`, `enabled`, `receive`, `records`), and `hop` and `run` for fillers that are functions. `examples/returns-desk/desk.py` puts the log and the host together: five roles on one host, a log in a file. The charter and the protocol document there are copied from flint-lang at `0955ceb`.
+**What is there.** `tinderbox.host`: `Host` (`opening`, `submit`, `turns`, `receive`, `records`; the first and the third were `openings` and `enabled` until the fillers were built), and `hop` and `run` for fillers that are functions. `examples/returns-desk/desk.py` puts the log and the host together: five roles on one host, a log in a file. The charter and the protocol document there are copied from flint-lang at `0955ceb`.
 
 **The step's test, run.** The returns desk runs in a process with two returns. The process is killed after its fourth message. A new process, with the log and nothing else, ends both returns: it begins none again, and each of the eight messages is in the log once as sent and once as received. A third process finds nothing to do.
 
@@ -199,6 +202,54 @@ On Richard's word: "Yes, build the host". The rules, the form of an entry, the c
 **For flint-lang, not done there.** The host finds the record of a message by the values of its entry keys, in normal form, and makes that from three functions of the reference that the specification does not name. One function there, "the enactment of this message", would be the cleaner seam (tripwire 7 of this project: it would be a change in flint-lang, so it is raised and not made).
 
 **Lines.** Source 518 (`host`), the example 178, tests 568, `host.md` 119. Changed: `tests/test_pieces.py` by one line. Nothing removed.
+
+## The fillers, in part (2026-12-02)
+
+On Richard's word: "Yes, the fillers". The form of a turn, the rules of a person's form and what he asked for after are in [fillers.md](fillers.md).
+
+**Two questions were put to him before anything was built.**
+
+| Question | His answer |
+|---|---|
+| What is a filler handed for one enactment, beside its message templates? | "Its role's record" (of three options). |
+| How does the language-model filler reach a model? | First "I don't understand the question"; put again as three steps (make the request, call the model, read the answer), with the question whether the call is in Tinderbox or a function that is given: "Plug it in". |
+
+**What is there.** The host hands a filler a turn: the templates and the record of the role, for one enactment (`Host.turns`, `Host.opening`). `tinderbox.fillers` has a person's form: a turn as HTML, and the post as a transaction. `examples/returns-desk/counter.py` serves the desk with one role at a web page.
+
+**Run.** 74 tests in all, about 7 seconds; pyright finds nothing. The example is run over HTTP: a person approves and refunds a return while functions fill the other roles; a wrong amount comes back as the engine's answer and nothing is written.
+
+**What changed while it was built: Tinderbox is an agent harness.** Claude had written a language-model filler that makes one request for a turn and reads one answer, with the call of the model as a function. Richard, while it was being tested:
+
+- "I chose the function abstraction because that's what it should be at the seam, but I do want LLM provider plugins too. OpenAI compatibility is standard (vLLM, SGLang, llama.cpp, etc.). The reason I want this is because for logic agents we can have /v1/systemone models (I'm running vllm-sr/d3 and kev on dev-1.local) as well as a Rete engine if we choose. However, the two-step dispatch with constrained decode is mandatory, so Tinderbox will also need to own the agent loop."
+- "Tinderbox is essentially still an agent harness"
+
+This reverses two things that Claude had proposed on 2026-12-01 and that this note recorded as proposed: that the agent runtime is not ours, and that a role filler is only an adapter. They are corrected above, each with a dated line. What stands: the call of a model is a function at the seam; a filler proposes and the engine decides.
+
+The filler with one request is not in the repository. It is not what he asked for: it has no loop, and its one answer is not the final turn of an agent that worked. What the two steps are in the platform, and what is not designed here, is in [fillers.md](fillers.md).
+
+**Lines.** Source: `fillers` 248 added; in the host 51 added and 31 removed, for the turn. The example `counter.py` 162. Tests 428 (`tests/fillers`), and `tests/host` changed for the two renamed functions. `fillers.md` 116.
+
+## Dispatch by the log, built (2026-12-02)
+
+After the fillers, Richard and Claude talked through the seam; [fillers.md](fillers.md) has his words. What was settled:
+
+| Subject | Settled as |
+|---|---|
+| The seam | A function: a turn in, a filled template out. "From the outside though, you're still expecting a filled template." |
+| Work and decide | Inside the handler that a language model drives, and inside no other. It is there "to remove the freedom from the model to return a response in prose which doesn't move the protocol forward". Tools read and do not write, "so that everything goes via the log". |
+| A decision model | It "can only choose", so the values that it supplies are enumerations, which the ontology defines, in the shape of the platform's ontology. |
+| When a role is asked | "Yes, event-driven, not polled." And, to "Build the log-driven dispatch next?": "Yes, build it". |
+| Whether dispatch may hold a role back | No. He leaned to "the protocol author's problem", and then: "If that's the rule, then yes." |
+
+**What is there.** `tinderbox.host.Dispatcher`: it reads the log that its host writes, and asks the filler of a role when an entry changes the record of the role and the role has a message enabled. `Host.turn` gives the turn of one enactment. `hop` and `run`, which asked every filler in a loop until none moved, are removed; the two examples use the dispatcher.
+
+**Run.** 85 tests in all, about 9 seconds; pyright finds nothing. Twelve tests of the rules DISP-1 to DISP-12 ([host.md](host.md)). Among them: a role whose protocol lets it ping without end is asked after each of its own pings, eight times in the test and it would go on; a new dispatcher on a log that a process left in the middle asks first the roles that were waiting; a filler that gives nothing is asked once. The test that kills a process and starts another still passes. Two deliberate breaks each fail one test (asking at every entry with no memory of the last ask; not asking a role after its own message).
+
+**Looked up on the way, at Richard's word.** "System One" decision models and the API `/v1/systemone`, by a web search and from the documentation of llama.cpp's server on his machine, which he gave leave to inspect; one request to a decision model there. What was learned is in [fillers.md](fillers.md).
+
+**Lines.** `dispatch.py` 158 added; `drive.py` 58 removed; `Host.turn` added to the host. Tests: `test_dispatch.py` 266 added, and the test of `run` removed from `test_host.py`.
+
+**Not built:** the handler that a language model drives, with its provider for an endpoint that speaks OpenAI's chat completions; the handler for a decision model; a limit of rate or of cost for dispatch.
 
 ## How decisions are kept
 

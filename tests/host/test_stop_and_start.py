@@ -42,9 +42,10 @@ def test_a_new_process_ends_from_the_log_what_a_killed_process_began(tmp_path: P
         seen = [first.stdout.readline().strip() for _ in range(5)]
     finally:
         # Killed while it waits after its fourth message: it closes nothing and says nothing.
+        # Support has answered both returns, and the customer of R-1 has not been asked to ship.
         first.kill()
         first.wait(LIMIT)
-    assert seen == ["started at offset 0", "R-1 RequestReturn", "R-2 RequestReturn", "R-1 Approve", "R-1 Ship"]
+    assert seen == ["started at offset 0", "R-1 RequestReturn", "R-2 RequestReturn", "R-1 Approve", "R-2 Reject"]
     before = entries(log)
     assert len(before) == 8
     assert {(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in before} != EVERY
@@ -54,7 +55,7 @@ def test_a_new_process_ends_from_the_log_what_a_killed_process_began(tmp_path: P
     lines = second.stdout.splitlines()
     assert lines[0] == "started at offset 8"
     # It begins no return again, and it sends each message that was left, once.
-    assert sorted(lines[1:-2]) == ["R-1 Received", "R-1 Refund", "R-1 Refunded", "R-2 Reject"]
+    assert lines[1:-2] == ["R-1 Ship", "R-1 Received", "R-1 Refund", "R-1 Refunded"]
     assert lines[-2:] == ["done R-1 true", "done R-2 true"]
 
     after = entries(log)
