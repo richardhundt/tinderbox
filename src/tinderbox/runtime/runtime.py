@@ -28,6 +28,7 @@ from tinderbox.fillers import PERMANENT, TRANSIENT
 from tinderbox.host import Asked, Dispatcher, Escalate, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
 from tinderbox.log import Log
 from tinderbox.runtime.acting import Acting, MayNotAct, NotAnOperator, Operating
+from tinderbox.runtime.consuming import Consumer, TwoConsumers, UnknownConsumer
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,9 @@ class Runtime:
     ``PERMANENT`` under the defaults of ``RetryPolicy``.  An error that the
     policy does not name is a fault of the program, and it ends ``run``.
 
+    ``attach`` names a consumer of the log, the bridge for one, so that an
+    operator sees how far it has come.  The runtime asks nothing of it.
+
     A subclass can change a step: ``asked`` is what is done with each ask,
     and ``told`` with each parked turn.
     """
@@ -119,6 +123,7 @@ class Runtime:
         self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
         self._fillers: dict[str, Filler] = {}
         self._tellers: list[Escalate] = []
+        self._consumers: dict[str, Consumer] = {}
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
         self._busy = False
@@ -158,6 +163,15 @@ class Runtime:
             raise NotAnOperator(f"'{role}' is not an operator of this deployment")
         return Operating(self)
 
+    def watching(self, role: str) -> Operating | Acting:
+        """The runtime, as *role* watches its log: an operator sees every
+        entry, and a role of a protocol the entries of its own messages
+        (``shows``).  A role that is both watches as an operator; one
+        that is neither is ``MayNotAct``."""
+        if role in self.operators:
+            return Operating(self)
+        return self.acting(role)
+
     # -- who fills a role, and who is told ---------------------------------------------
 
     @contextmanager
@@ -193,6 +207,32 @@ class Runtime:
             yield
         finally:
             self._tellers.remove(escalate)
+
+    # -- who consumes the log ----------------------------------------------------------
+
+    @contextmanager
+    def attach(self, name: str, consumer: Consumer) -> Iterator[None]:
+        """Name *consumer* as a consumer of the log, until the block is
+        left: an operator then sees how far it has come, and has it retry
+        and rewind.  A second one by a name is ``TwoConsumers``."""
+        if name in self._consumers:
+            raise TwoConsumers(f"a consumer '{name}' is attached already")
+        self._consumers[name] = consumer
+        try:
+            yield
+        finally:
+            self._consumers.pop(name, None)
+
+    def consumers(self) -> dict[str, Consumer]:
+        """Each consumer that is attached, by its name, in the order in
+        which they were attached."""
+        return dict(self._consumers)
+
+    def consumer(self, name: str) -> Consumer:
+        """The consumer that is attached as *name*."""
+        if name not in self._consumers:
+            raise UnknownConsumer(f"there is no consumer '{name}': the consumers are {', '.join(self._consumers) or 'none'}")
+        return self._consumers[name]
 
     # -- the run -----------------------------------------------------------------------
 

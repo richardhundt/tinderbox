@@ -19,6 +19,13 @@ As plugins (``tinderbox.yml``):
     agent          a language model fills a role, with the tools offered to it
     decision       a decision model fills a role
 
+``Runtime.attach`` names a consumer of the log, such as the bridge, and an
+operator then sees how far it has come (``Operating.consumers``).
+
+``Feed`` gives the entries of the log as they come to many readers at once,
+each from its own offset; ``Runtime.watching`` says which entries a reader
+sees.
+
 ``Toolsets`` is where tools are offered to roles.  An agent is made with
 what was offered to its role; ``tinderbox.tools`` offers the knowledge
 tools that way.
@@ -51,11 +58,13 @@ from tinderbox.runtime.plugin import (
     StateInMemory,
 )
 from tinderbox.runtime.acting import Acting, MayNotAct, NotAnOperator, Operating, ParkedTurn
+from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retried, SetAside, TwoConsumers, UnknownConsumer
+from tinderbox.runtime.feed import Feed
 from tinderbox.runtime.runtime import IDLE, Running, Runtime, SameName, TwoFillers, UnknownRole, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
-    "Acting", "AgentConfig", "AgentRole", "DecisionConfig", "DecisionRole", "FunctionConfig", "FunctionRole", "IDLE", "LogFile", "LogFileConfig", "MayNotAct",
-    "ModelConfig", "NotAnOperator", "Operating", "ParkedTurn", "ProtocolRuntime", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "StateFile", "StateFileConfig", "StateInMemory",
-    "Toolsets", "TwoFillers", "UnknownRole", "protocol_of",
+    "Acting", "AgentConfig", "AgentRole", "Aside", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LogFile", "LogFileConfig", "MayNotAct",
+    "ModelConfig", "NotAnOperator", "Operating", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
+    "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "protocol_of",
 ]

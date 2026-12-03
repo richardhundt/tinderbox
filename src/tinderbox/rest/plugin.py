@@ -6,6 +6,8 @@
       name: runtime-routes          # the routes over the runtime
     - id: knowledge-routes
       name: knowledge-routes        # the routes over the knowledge service
+    - id: events
+      name: event-routes            # the runtime's log as a stream of server-sent events
     - id: webserver
       name: webserver
       config:
@@ -26,7 +28,7 @@ own, for a deployment with no knowledge server.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -35,9 +37,9 @@ from fastapi import APIRouter, FastAPI
 
 from tinderbox.identity import Identity
 from tinderbox.kernel import Context, Plugin, PluginConfig
-from tinderbox.rest import turns
+from tinderbox.rest import consumers, events, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
-from tinderbox.runtime import Runtime
+from tinderbox.runtime import Feed, Runtime
 from tinderbox.service import KnowledgeService
 
 
@@ -51,6 +53,7 @@ class RestApp:
         self.summary = summary
         self.routers: list[APIRouter] = []
         self.services: dict[type, object] = {}
+        self._closing: list[Callable[[], object]] = []
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
@@ -75,6 +78,25 @@ class RestApp:
             yield
         finally:
             self.services.pop(kind, None)
+
+    @contextmanager
+    def closing(self, call: Callable[[], object]) -> Iterator[None]:
+        """Have *call* called when the app is about to stop being served,
+        until the block is left.  It is for a route that holds a request
+        open, a stream: it ends the request then, so that the server
+        does not wait for it."""
+        self._closing.append(call)
+        try:
+            yield
+        finally:
+            self._closing.remove(call)
+
+    def close(self) -> None:
+        """Say that the app is about to stop being served: each function
+        of ``closing`` is called.  Whoever serves the app calls this
+        before it stops."""
+        for call in list(self._closing):
+            call()
 
     def build(self) -> FastAPI:
         """The app, with its sign-in and each router that was added."""
@@ -113,7 +135,8 @@ class KnowledgeRoutes(Plugin):
 
 class RuntimeRoutes(Plugin):
     """Adds the routes over the runtime to the app: a role's turns, a
-    message sent as a role, and an operator's parked turns."""
+    message sent as a role, and for an operator the parked turns and the
+    consumers of the log."""
 
     needs = (Runtime, RestApp)
 
@@ -121,6 +144,31 @@ class RuntimeRoutes(Plugin):
         rest = ctx.get(RestApp)
         await ctx.enter(rest.share(Runtime, ctx.get(Runtime)))
         await ctx.enter(rest.include(turns.router))
+        await ctx.enter(rest.include(consumers.router))
+
+
+class EventRoutes(Plugin):
+    """Adds the stream of the runtime's log to the app: ``GET /events``,
+    as server-sent events.  It makes the feed of the log and runs it as
+    its task; the feed is stopped, and each open stream ended, when the
+    app is about to stop being served.
+
+    A subclass can change a step: ``feed`` makes the feed.
+    """
+
+    needs = (Runtime, RestApp)
+
+    async def mount(self, ctx: Context) -> None:
+        rest, feed = ctx.get(RestApp), self.feed(ctx.get(Runtime))
+        await ctx.enter(rest.share(Feed, feed))
+        await ctx.enter(rest.include(events.router))
+        await ctx.enter(rest.closing(feed.stop))
+        # With no stop of its own, the task is cancelled when the deployment stops: its readers end with it.
+        ctx.spawn(feed.run)
+
+    def feed(self, runtime: Runtime) -> Feed:
+        """The feed of this deployment's log."""
+        return Feed(runtime)
 
 
 class IdentityConfig(PluginConfig):
@@ -155,9 +203,11 @@ class WebServer(Plugin[WebServerConfig]):
     def __init__(self, config: WebServerConfig | None = None) -> None:
         super().__init__(config)
         self.server: uvicorn.Server | None = None
+        self.rest: RestApp | None = None
 
     async def mount(self, ctx: Context) -> None:
-        rest, grace = ctx.get(RestApp), ctx.grace
+        self.rest = rest = ctx.get(RestApp)
+        grace = ctx.grace
         ctx.spawn(lambda: self.serve(rest, grace), stop=self.stop)
 
     async def serve(self, rest: RestApp, grace: float) -> None:
@@ -170,6 +220,10 @@ class WebServer(Plugin[WebServerConfig]):
         await self.server.serve()
 
     def stop(self) -> None:
+        """Have the server end.  The app is told first, so that a stream
+        which is open ends now and is not waited for."""
+        if self.rest is not None:
+            self.rest.close()
         if self.server is not None:
             self.server.should_exit = True
 

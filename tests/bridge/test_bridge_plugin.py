@@ -56,6 +56,8 @@ async def test_bridge_9_a_deployment_writes_the_facts_of_its_messages_through_th
         runtime, log, service, bridge = kernel.get(Runtime), kernel.get(Log), kernel.get(KnowledgeService), kernel.get(Bridge)
         # It writes as the role of its entry, ``bridge`` when none is named, through the gate of the knowledge service.
         assert isinstance(bridge, GatedBridge) and bridge.role == "bridge" and bridge.service is service and bridge.name == "host-log"
+        # It is attached to the runtime as a consumer of the log, by the id of its entry.
+        assert runtime.consumers() == {"bridge": bridge}
         protocol, _ = runtime.role("Refund/support")
         DESK.begin(runtime.host, protocol, 2)
         engine = Engine(protocol)
@@ -77,9 +79,10 @@ async def test_bridge_9_a_deployment_writes_the_facts_of_its_messages_through_th
         await service.administration.grant("bridge", "Return:write")
         assert await bridge.retry() == [one.offset for one in aside]
         assert (await service.knowledge.get("Return", "R-3")).properties["settlement"] == "refunded"
-    # Unmounted: the bridge is not provided any more, and its run has ended.
+    # Unmounted: the bridge is not provided any more, it is no consumer of the runtime, and its run has ended.
     with pytest.raises(NotProvided):
         kernel.get(Bridge)
+    assert runtime.consumers() == {}
 
     # A deployment that stops leaves the facts of each message that was sent: the bridge is asked to stop, and first
     # comes to the end of the log.  Here three returns are begun, and the deployment stops before the bridge has read them.

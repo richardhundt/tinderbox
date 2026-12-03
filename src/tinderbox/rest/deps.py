@@ -7,7 +7,7 @@ without one.
 
 Who is asking is identity's to say, whatever the route is over.  What the
 caller may do is the service's: the knowledge service for ``Seen`` and
-``Admin``, the runtime for ``AsRole`` and ``AsOperator``.  A plugin shares
+``Admin``, the runtime for ``AsRole``, ``AsOperator`` and ``Watcher``.  A plugin shares
 its service with the app, and a route of an app that was not given the
 service is a fault of the deployment.
 """
@@ -23,7 +23,7 @@ from fastapi.security import OAuth2PasswordBearer
 
 from tinderbox.identity import Claims, Identity
 from tinderbox.knowledge import Knowledge
-from tinderbox.runtime import Acting, Operating, Runtime
+from tinderbox.runtime import Acting, Feed, Operating, Runtime
 from tinderbox.service import GatedAdministration, KnowledgeService
 
 bearer = OAuth2PasswordBearer(tokenUrl="token", description="A token from `POST /token`, for one role of a principal.")
@@ -104,3 +104,15 @@ def operating(caller: Caller, runtime: TheRuntime) -> Operating:
 
 
 AsOperator = Annotated[Operating, Depends(operating)]
+
+# -- over the feed of the runtime's log ----------------------------------------------
+
+TheFeed = Annotated[Feed, Depends(shared(Feed))]
+
+
+def watching(caller: Caller, feed: TheFeed) -> Operating | Acting:
+    """The runtime, as the caller's role watches its log."""
+    return feed.runtime.watching(caller.role)
+
+
+Watcher = Annotated[Operating | Acting, Depends(watching)]

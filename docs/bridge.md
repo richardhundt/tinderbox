@@ -80,7 +80,7 @@ Richard took Claude's lean here too: it is set aside, and the stream goes on.
 | What cannot be applied | What the knowledge base refuses: a value that the ontology does not take, a link to an entity that is not there, a scope that the bridge's role lacks. |
 | What happens | Its offset, the name of the error and what the error says are kept in the mark. A line is written at the level of an error: `NOT APPLIED the entry at offset 412 (NotFound: there is no Order 'O-9')`. |
 | Later entries | Applied as usual. A later fact of the same entity may then be set aside as well, when the entity was not made. |
-| Tried again | At each start, and by `bridge.retry()`, the earliest first. What goes through leaves the list. |
+| Tried again | At each start, and by `bridge.retry()`, the earliest first. What goes through leaves the list. An operator has it done over HTTP: `POST /consumers/{name}/retry`. |
 | Any other error | A fault: a store that cannot be written. It ends the run, and under the kernel the deployment stops. |
 
 ## The consistency model
@@ -127,6 +127,8 @@ class Bridge:
 
 **Two bridges** on one knowledge base have two marks, each under its name (`mark`).
 
+**To an operator it is a consumer of the log.** The plugin attaches the bridge to the runtime by the id of its entry, until it is unmounted. An operator of the runtime then sees how far it has come and what it set aside, and has it retry and rewind while the deployment runs: `GET /consumers`, `POST /consumers/{name}/retry`, `POST /consumers/{name}/rewind` ([runtime.md](runtime.md), "The consumers of the log").
+
 It is a **surface**, as the tools are: it is where the runtime's log and the knowledge service meet. It decides nothing: which facts a message makes is the deployment's to say, and whether they are written is the knowledge service's.
 
 ## What the knowledge piece got
@@ -150,7 +152,7 @@ It is a **surface**, as the tools are: it is where the runtime's log and the kno
 | BRIDGE-6 | A mark that is not of this log is refused: the log ends before it, or has another entry before it. A rewind puts the bridge at a place of this log. |
 | BRIDGE-7 | A rewind applies the log again from an offset: after the facts were changed, each message makes what is named for it now. It keeps what was set aside before the offset and drops what was set aside from it on. It moves a bridge that runs. |
 | BRIDGE-8 | The steps are the deployment's to change: which changes an entry makes, written in code, and what is done when an entry is set aside. Two bridges have two marks. A bridge that is asked to stop first comes to the end of the log. Facts that do not fit are refused when a run begins. |
-| BRIDGE-9 | A deployment writes the facts of its messages through the gate, as the role of its entry. A grant that is taken is gone from the next write, and the entry is set aside in the service's words; granted again and tried again, the facts are there. Started again, it goes on from its mark. |
+| BRIDGE-9 | A deployment writes the facts of its messages through the gate, as the role of its entry. A grant that is taken is gone from the next write, and the entry is set aside in the service's words; granted again and tried again, the facts are there. Started again, it goes on from its mark. The bridge is a consumer of the runtime's log by the id of its entry, until it is unmounted. |
 | BRIDGE-10 | A role that lacks a scope that the facts or the mark take, facts that do not fit, and a deployment with no knowledge service start nothing. A `*` for the noun does not reach the marks. |
 
 [knowledge.md](knowledge.md) has STORE-10, KB-10 and KB-11 for the mark and the merge, and [server.md](server.md) VIEW-9 for their scopes. TOOL-10 runs the example deployment with its bridge.
@@ -172,7 +174,7 @@ It is a **surface**, as the tools are: it is where the runtime's log and the kno
 ## Known limits
 
 - **An agent can be asked before the facts of the entry that caused its turn are written.** See "The consistency model" and record 0001.
-- **Nothing tells an operator of what is set aside but the line in the log.** `Bridge.position()`, `retry()` and `rewind()` are methods; no route and no command reaches them yet. A restart tries again.
+- **An operator is not told of what is set aside; it asks.** The line in the program's log says it once, and `GET /consumers` whenever it is asked. No command reaches the bridge of a deployment that does not run; a start tries again.
 - **Only messages that a role of this deployment sent make facts.** A message received from another host has no entry of a send here; there is no transport yet.
 - **A fact is one parameter.** Nothing combines two, or changes a value on the way, but a subclass.
 - **The knowledge base is not made from the log alone.** An operator writes to it too, so it cannot be thrown away and made again from the log; what the bridge wrote can, by a rewind.

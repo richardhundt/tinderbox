@@ -6,6 +6,7 @@ operator.
     desk.submit(transaction, by="alice")          # the engine decides; the entry says who sent it
 
     runtime.operating("operator").release("Refund/support", {"returnId": "R-1"})
+    await runtime.operating("operator").consumers()      # how far each consumer of the log has come
 
 A role of a protocol is the right to act as it: whoever is let in as
 ``Refund/support`` reads that role's turns and sends its messages, and
@@ -25,6 +26,8 @@ from flint.engine.types import Record
 from flint.model.protocol import Protocol
 
 from tinderbox.host import Parked, Submitted, Turn
+from tinderbox.log import Entry
+from tinderbox.runtime.consuming import Consuming, Retried, set_aside
 
 if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
@@ -98,12 +101,28 @@ class Acting:
             raise ValueError(f"a message of '{self.name}' is of protocol '{self.protocol.name}': its 'protocol' is {self.protocol.content_hash}")
         return self.runtime.host.submit(self.role, transaction, seed=seed, envelope={"by": by})
 
+    def shows(self, kept: Entry) -> bool:
+        """Whether this role sees the entry *kept* of the log: the entry
+        of a message that it sent or received, in its protocol.  It sees
+        nothing of another role, and no turn that was parked: the entry
+        of a turn has no message."""
+        value = kept.value
+        if not isinstance(value, Mapping) or value.get("role") != self.role:
+            return False
+        message = value.get("message")
+        return isinstance(message, Mapping) and message.get("protocol") == self.protocol.content_hash
+
 
 class Operating:
     """The runtime, as an operator of the deployment uses it."""
 
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
+
+    def shows(self, kept: Entry) -> bool:
+        """Whether an operator sees the entry *kept* of the log: it sees
+        each one."""
+        return True
 
     def parked(self) -> list[ParkedTurn]:
         """The turns that are parked now, in the order in which they were
@@ -128,3 +147,27 @@ class Operating:
         when no such turn is parked.  A role that the runtime does not
         have is ``UnknownRole``."""
         return self.runtime.release(role, keys)
+
+    async def consumers(self) -> list[Consuming]:
+        """Each consumer of the log, in the order in which they were
+        attached: the offset of the entry that it applies next, the end
+        of the log, and what it has set aside."""
+        places = [(name, await consumer.position()) for name, consumer in self.runtime.consumers().items()]
+        # The end is read last, so that no consumer is shown beyond it.
+        end = self.runtime.log.end()
+        return [{"name": name, "offset": place.offset, "end": end, "set_aside": set_aside(place)} for name, place in places]
+
+    async def retry(self, name: str) -> Retried:
+        """Have the consumer *name* try what it set aside again: the
+        offsets that are applied now, and what stays set aside.  A name
+        that no consumer has is ``UnknownConsumer``."""
+        consumer = self.runtime.consumer(name)
+        applied = await consumer.retry()
+        return {"applied": applied, "set_aside": set_aside(await consumer.position())}
+
+    async def rewind(self, name: str, offset: int = 0) -> None:
+        """Have the consumer *name* apply the log again from *offset*.
+        Nothing that it made is taken away: what the entries make is made
+        again.  An offset that the log does not have is the consumer's
+        ``ValueError``."""
+        await self.runtime.consumer(name).rewind(offset)

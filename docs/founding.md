@@ -552,6 +552,40 @@ Richard, after the shape, the record and his question about the mark: "Build it"
 
 **Not built:** a route or a command for what is set aside and for a rewind; the strengthening of record 0001; facts of messages that were received from another host.
 
+## The consumers of the log, for an operator (2026-12-03)
+
+Richard, asked what came next after the bridge: "Bridge routes". The bridge had `position()`, `retry()` and `rewind()`, and no route reached them.
+
+**A finding that needed his word.** The routes are in `tinderbox.rest` and the bridge is `tinderbox.bridge`: two surfaces, and no surface imports another (`tests/test_pieces.py`). Claude put three ways to him: a port in the runtime that the bridge attaches to; routes in the bridge, which then imports the HTTP surface; or the HTTP surface importing the bridge. The second and third change the rule. He took the first. Claude's word for the port was "follower". Richard: "I'd rather call it 'subscriber' or 'consumer' since 'follower' isn't commonly used". It is `Consumer`: the word he had used before, and Kafka's for a reader that is assigned the log and seeks to an offset that it stored itself. Then: "Build it".
+
+**What is there.** In the runtime service: the port `Consumer` (`position`, `retry`, `rewind`), `Runtime.attach(name, consumer)`, and for an operator `Operating.consumers()`, `retry(name)` and `rewind(name, offset)`. In the HTTP surface, with `runtime-routes`: `GET /consumers`, `POST /consumers/{name}/retry` and `POST /consumers/{name}/rewind`. The bridge's plugin attaches its bridge by the id of its entry; the bridge class is as it was, since it had the three methods already. [runtime.md](runtime.md), "The consumers of the log", has the rules CONSUMER-1 to 4.
+
+**What differs from the shape.** A second consumer by a name is `TwoConsumers`, beside `TwoFillers`; the shape said `SameName`, which is of two protocols. The routes are a module of their own, `rest/consumers.py`, with their own tag. The body of a rewind must name its offset. And the route checks no offset: whether the log has it is the consumer's to say.
+
+**Run.** 361 tests in all, about 30 seconds; pyright finds nothing. Four are new, CONSUMER-1 to 4; BRIDGE-9, TURN-5 and TURN-6 each got an assertion. Of 26 deliberate breaks, each failed a test at once. No run against a model: nothing here is on a model's side.
+
+**Lines.** Source: 265 added, 9 removed; the port and its types are 107 of them, the routes 78. Tests: 307 added, 4 removed. Documents: about 70 added, 7 removed.
+
+**Not built:** a command for a consumer of a deployment that does not run; the strengthening of record 0001, for which the port is where a step would go; `tinderbox.sdk` and `tb`.
+
+## The log as a stream of events (2026-12-03)
+
+Richard, of building an application on this stack as he had on the platform (`~/Projects/agents/knap`): "This depends heavily on being able to register a consumer which exposes an SSE stream and treating the plane as an event source. Would this fit our consumer model, so that we can register an SSE event source as a plugin and expose it via the REST API?"
+
+**The answer that the build follows.** Yes as a plugin over the HTTP surface, and with no consumer registered: knap's `knap-ui` consumer existed so that a stream could start "from now", and here each read names its offset. A stream is not a `Consumer` of the port built the same day, which is the operator's view of something durable in the deployment; knap's board model would be one. Three choices were put to him with Claude's lean on each, and he said "Build it": an operator gets each entry and a role its own; the stream is of the log and waits for no consumer; nothing new for a browser's sign-in. He asked whether only `from=latest` was meant, which "would make it at most once": no, a reader names an offset, `earliest` or `latest`, and one that keeps its offset gets each entry at least once. And how one thread serves many streams: each reads from its own offset, and only the wait at the end of the log is shared.
+
+**What is there.** In the runtime service: `Feed` (`start`, `after`, `follow`, `run`, `stop`, `wake`), `Runtime.watching(role)`, and `shows(entry)` on `Operating` and `Acting`. In the HTTP surface: `GET /events` as server-sent events, with FastAPI's own SSE support and no new dependency; the plugin `event-routes`; and `RestApp.closing`, by which the web server tells the app before it stops, so that an open stream is not waited for. [runtime.md](runtime.md), "The log as a stream", has the rules EVENT-1 to 7.
+
+**What differs from the shape.** The feed is made on the runtime, not on the log, so that the app shares one thing. `Feed.wake` is public: a test needs the moment right after a read. The feed's task has no stop of its own and is cancelled when the deployment stops; its readers end with it. A role's `shows` asks for the role and a message of its protocol, and not for the form: the entry of a turn has no message.
+
+**Found while building.** A reader that began before the feed's task did could wait for an entry that was there by then; the task now wakes the readers when it begins. On the wire FastAPI writes `data:` before `id:`.
+
+**Run.** 368 tests in all, about 33 seconds; pyright finds nothing. Seven are new, EVENT-1 to 7; the three over HTTP run against the real web server on a port of the machine, since a stream that does not end cannot be read through a client that waits for the whole answer. Of 46 deliberate breaks, 39 failed a test at once. Seven passed: five got a test, and two showed code that did nothing, which was removed. A second run of the 44 that were left: each failed a test. By hand under the web server, with a function at each role: one return came to an operator's stream as twelve events and to support's as its four.
+
+**Lines.** Source: about 333 added, 8 removed; the feed is 155 of them and the route 73. Tests: about 504 added. Documents: about 95 added.
+
+**Not built:** an event held back until a consumer has passed its entry; a session for a browser; a filter by kind; a paged read of the log; `tinderbox.sdk` and `tb`.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

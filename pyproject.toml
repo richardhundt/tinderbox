@@ -33,6 +33,7 @@ dependencies = [
 agent = "tinderbox.runtime:AgentRole"
 bridge = "tinderbox.bridge:BridgePlugin"
 decision = "tinderbox.runtime:DecisionRole"
+event-routes = "tinderbox.rest:EventRoutes"
 function = "tinderbox.runtime:FunctionRole"
 identity = "tinderbox.rest:IdentityOf"
 knowledge-routes = "tinderbox.rest:KnowledgeRoutes"

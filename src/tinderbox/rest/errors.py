@@ -12,6 +12,7 @@ from flint.model.models import RuleBroken
 from tinderbox.gate import UnknownRole
 from tinderbox.identity import NameTaken, NotSignedIn, RoleNeeded, UnknownPrincipal
 from tinderbox.knowledge import DoesNotFit, NotFound, QueryParseError, QueryValidationError
+from tinderbox.runtime import UnknownConsumer
 from tinderbox.runtime import UnknownRole as NoSuchRole
 
 
@@ -25,6 +26,7 @@ STATUS: list[tuple[type[Exception], int]] = [
     (NotFound, 404),
     (NotThere, 404),
     (NoSuchRole, 404),  # an operator named a role that the runtime does not have
+    (UnknownConsumer, 404),  # an operator named a consumer that is not attached
     (UnknownRole, 404),
     (UnknownPrincipal, 404),
     (NameTaken, 409),

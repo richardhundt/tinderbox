@@ -50,7 +50,8 @@ primitives:
     summary:
       The knowledge service and the runtime over HTTP. OAuth2's password form
       to sign in, a bearer token on every other route, Pydantic models in and
-      out. A deployment has the routes of what it names. It decides nothing.
+      out. A deployment has the routes of what it names, among them the
+      runtime's log as a stream of server-sent events. It decides nothing.
     code:
       - src/tinderbox/rest/
     docs:
@@ -92,7 +93,8 @@ primitives:
       Follows the host's log and writes, for each message that was sent, the
       facts that the deployment names, through the gate. Its place is a mark
       in the knowledge store, kept with the facts. At least once; what cannot
-      be applied is set aside.
+      be applied is set aside. To an operator it is a consumer of the log,
+      which the runtime names.
     code:
       - src/tinderbox/bridge/
     docs:
@@ -161,7 +163,10 @@ primitives:
     summary:
       The log, the host and the fillers together, with no HTTP and no store of
       its own. A filler for each role, the dispatcher that asks them, and the
-      tools that are offered to the roles which an agent fills.
+      tools that are offered to the roles which an agent fills. From outside:
+      a role acts, an operator sees the parked turns and the consumers of the
+      log, and the feed gives the log to many readers, each from its own
+      offset.
     code:
       - src/tinderbox/runtime/
     docs:

@@ -55,7 +55,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
                                       about (a deployment's own) ──adds a route to──▶ RestApp
                                       webserver ──serves──▶ RestApp, once all are mounted
                    (since 2026-12-03: rest needs Identity, which knowledge-server or identity provides;
-                    knowledge-routes and runtime-routes each add their routes to RestApp)
+                    knowledge-routes, runtime-routes and event-routes each add their routes to RestApp)
 
                                       sqlite-log ──provides──▶ Log
                                       sqlite-state ──provides──▶ StateStore
@@ -162,7 +162,6 @@ Pieces couple through data, not imports.
 |---|---|
 | A step in the host before a message is sent or received | Needed by transaction signing; waits for Richard's word, since it could refuse a message on receipt |
 | Extensions: A2A, MCP, AG-UI, transaction signing | Named by Richard as extensions; none is built |
-| A way for an operator to see and retry what the bridge set aside | The bridge has the methods; no route and no command reaches them. |
 | A second log on Kafka; transport between two hosts | Step 7 |
 | An agent writing to the knowledge base | On purpose: a tool reads, and a turn's one effect is the message that it sends. What a message makes true is the bridge's to write. |
 | `tb`, and an SDK under it | Named by Richard, 2026-12-03: an SDK that wraps the HTTP surface, and a command `tb` over it (`tb serve`, `tb auth login`), with the HTTP surface as the control plane. Not built. |

@@ -25,7 +25,7 @@ from rest_data import request
 from tinderbox.identity import Identity
 from tinderbox.kernel import Clash, Entry, Kernel, NotProvided, Unmet, plugins
 from tinderbox.log import Log, SqliteLog
-from tinderbox.rest import RestApp, app_over, turns
+from tinderbox.rest import RestApp, app_over, consumers, turns
 from tinderbox.rest.deps import NotShared
 from tinderbox.runtime import Runtime
 
@@ -232,7 +232,9 @@ async def test_turn_5_the_api_says_what_it_is_and_has_the_routes_of_what_the_dep
         spec = (await client.get("/openapi.json")).json()
         assert spec["info"]["title"] == "The returns desk"
         # Signing in, and the routes over the runtime; no route over the knowledge service, which this deployment does not have.
-        assert sorted(spec["paths"]) == ["/me", "/messages", "/opening", "/parked", "/parked/release", "/record", "/token", "/turns"]
+        assert sorted(spec["paths"]) == ["/consumers", "/consumers/{name}/retry", "/consumers/{name}/rewind", "/me", "/messages", "/opening", "/parked", "/parked/release", "/record", "/token", "/turns"]
+        # This deployment has no consumer of its log, and an operator is told so.
+        assert (await client.get("/consumers", headers=headers["olga"])).json() == []
         open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
         assert open_routes == ["POST /token"]
         for name in ("TurnAnswer", "Message", "SentAnswer", "ParkedAnswer", "Release", "TokenAnswer", "Me"):
@@ -249,7 +251,7 @@ async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str,
     async with kernel:
         rest, identity = kernel.get(RestApp), kernel.get(Identity)
         # The identity of a directory under the root; the app signs in by it, and its routes are over the runtime that was shared with it.
-        assert rest.identity is identity and rest.services == {Runtime: kernel.get(Runtime)} and len(rest.routers) == 1
+        assert rest.identity is identity and rest.services == {Runtime: kernel.get(Runtime)} and rest.routers == [turns.router, consumers.router]
         assert [one.name for one in await identity.principals()] == ["alice", "carl", "eve", "olga"]
         # One service of a kind.
         with pytest.raises(ValueError, match="the app has a Runtime already"):

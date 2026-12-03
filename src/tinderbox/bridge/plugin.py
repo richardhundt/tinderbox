@@ -12,7 +12,9 @@
                 set: {order: orderId, item: item, reason: reason}
 
 It needs the log, the runtime, whose protocols it reads, and the knowledge
-service.  It writes through the gate, as the role that its entry names:
+service.  It is attached to the runtime as a consumer of the log, by the
+id of its entry: an operator sees how far it has come, and has it retry
+and rewind (``Operating.consumers``, ``GET /consumers``).  It writes through the gate, as the role that its entry names:
 the operator grants that role the scopes that its facts take, and
 ``marks:read`` and ``marks:write``.  A role that lacks one is the
 service's refusal when the plugin is mounted, and nothing starts; so are
@@ -80,8 +82,9 @@ class BridgeConfig(PluginConfig):
 
 class BridgePlugin(Plugin[BridgeConfig]):
     """Follows the log of the deployment and writes the facts of its
-    messages to the knowledge base.  It provides the ``Bridge``, for
-    whoever asks how far it has come.
+    messages to the knowledge base.  It provides the ``Bridge``, and
+    attaches it to the runtime as a consumer of the log, for an operator
+    who asks how far it has come.
 
     A subclass can change a step: ``bridge`` makes the bridge, which may
     be a subclass of ``Bridge`` with another ``changes``.
@@ -91,9 +94,12 @@ class BridgePlugin(Plugin[BridgeConfig]):
     provides = (Bridge,)
 
     async def mount(self, ctx: Context) -> None:
-        bridge = self.bridge(ctx.get(Log), ctx.get(KnowledgeService), list(ctx.get(Runtime).protocols.values()))
+        runtime = ctx.get(Runtime)
+        bridge = self.bridge(ctx.get(Log), ctx.get(KnowledgeService), list(runtime.protocols.values()))
         await bridge.check()
         ctx.provide(Bridge, bridge)
+        # An operator of the runtime sees how far the bridge has come, by the id of this entry.
+        await ctx.enter(runtime.attach(ctx.id, bridge))
         ctx.spawn(bridge.run, stop=bridge.stop)
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
