@@ -160,7 +160,7 @@ Learned there, and carried over as principles: the log comes first and every oth
 5. The knowledge base: entities and relationships held to an ontology, lists, a search by trigrams, the REST surface. Tested alone, with no host. Done, 2026-12-02 (Richard: "bring the parser over and build the knowledge base"); see "The knowledge base, built" below. Its scope was narrowed in the talk before: no log, no receipts and no gate inside it. The gate is a piece of its own: done, 2026-12-02 (Richard: "Build the gate"); see "The gate, built" below.
    The knowledge server, not in this order when it was written: done, 2026-12-02 (Richard: "Okay, build it"); see "The knowledge server, built" below.
    The kernel, the knowledge tools and the runtime, likewise not in this order: done, 2026-12-02 and 2026-12-03; see the sections of those names below.
-6. The bridge from the host's log to the knowledge base.
+6. The bridge from the host's log to the knowledge base. Done, 2026-12-03 (Richard: "Build it"); see "The bridge, built" below.
 7. A second log on Kafka; transport between two hosts.
 
 Each step ends with something that runs alone. A step starts on Richard's word.
@@ -522,6 +522,35 @@ Richard: "For the CLI commands, let's use `Typer`." Done the same day for the si
 **Where it leads, in his words, not built:** "I'd like to have a `tb` CLI eventually too for operations that we can extend easily. This would talk to the REST endpoint though, so the REST surface starts shaping into a control plane. So `tb serve` and `tb auth login` which stores a token. The usual kubernetes style patterns." And: "The way I'd done it so far was to first build an SDK which wraps the HTTP surface and then implement the CLI in terms of the SDK". The commands of today work on the files of a deployment and ask for no token; `tb` would talk to a running one.
 
 **Decided by Richard the same day, of the SDK:** "Anything speak against `tinderbox.sdk`? I guess you may want to install it without any dependency on the rest of the package." Claude: the name is fine, and installing it alone needs a distribution of its own, which the namespace `tinderbox` already allows; by the import rule it is a piece. Richard: "Agreed." Not built.
+
+## The bridge, shaped (2026-12-03)
+
+Richard: "Bridge next, though I presume? SDK can wait." And then: "Show the shape". Not built when this was written.
+
+**As shaped.** The bridge follows the host's log and writes, for each message, the facts that the deployment says it makes. Only values that a message binds are written, never a constant: a value is bound once, so writing it twice or late gives the same facts. It writes through the gate, as a role of its own. Its position is a mark in the knowledge store, written in the same transaction as the facts: the bridge reads it back at each start, and the store keeps it without reading what is in it.
+
+**Two questions were his, and he took Claude's lean for both** ("On the two proposals, I agree with both your leans"):
+
+| Question | Decided |
+|---|---|
+| How a deployment says which facts a message makes | In the deployment file, by protocol and message; not in the protocol, so flint-lang is not touched. The step from an entry to changes is one method, which a deployment can write in code. |
+| An entry that cannot be applied | It is set aside, with its offset and the error, beside the position; the stream goes on; it is tried again at each start and when the operator asks. |
+
+**The consistency model has a record,** at his word ("I want a record of this. It's important to make the consistency model explicit and I might want to strengthen it later and not forget your suggestion."): [0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md), the first decision record. An agent can be asked before the facts of the entry that caused its turn are written; the dispatcher does not wait; the record says what is complete, what is eventual, and the strengthening that was left out.
+
+## The bridge, built (2026-12-03)
+
+Richard, after the shape, the record and his question about the mark: "Build it". It is step 6 of the order of work, and the last piece of the first picture.
+
+**What is there.** `tinderbox.bridge`, a third surface: `Facts`, which says for a protocol and a message the entities and links that the message makes, each value a parameter of the message; `Bridge`, which follows the log and writes those facts, with its place as a mark in the knowledge base, kept in the same step; an entry that the knowledge base refuses is set aside and tried again at each start and at `retry`; `rewind` applies the log again from an offset. As a plugin, `bridge` writes through the gate as a role of its own. In the knowledge piece: a mark, a JSON document under a name that is kept with a batch and that the store does not read; and `Merge`, a change that sets some properties of an entity and makes it when it is not there. In the service: `marks`, a noun of its own, which a `*` does not reach. The returns desk's deployment file has a bridge, and its knowledge base a `Return` for each return, linked to its order. [bridge.md](bridge.md) has the rules.
+
+**What differs from the shape.** Three things, each found while building. A bridge that is asked to stop first comes to the end of the log: else a deployment that ends right after its last message leaves that message's facts for the next start. The knowledge base got a change of its own, `Merge`, for "made if it is not there, and set": the bridge would else read each entity before it wrote. And reading the log and applying what was read are one step under one lock, so that a rewind cannot come between them; a guard that the first version had for that case is gone.
+
+**Run.** 357 tests in all, about 28 seconds; pyright finds nothing. 16 are new: FACT-1 and 2, BRIDGE-1 to 10, STORE-10, KB-10 and 11, VIEW-9. Of 51 deliberate breaks, 40 each failed a test at once. Three failed only at the time limit of the script; the waits are bounded now. Eight passed: seven got an assertion or a test that now fails for them, and one was the guard above, which the restructuring removed. Two of the seven were of the kind met before: a subclass for the tests stood in front of the plugin's own step, so the step itself was not run. By hand, the example deployment with a function at support: four returns to their end, 40 entries, the mark at 40, nothing set aside, a `Return` for each with what its messages bound.
+
+**Lines.** Source: 564 new in `tinderbox.bridge`, and about 110 added in the knowledge piece and the service. Tests: 722 new, and about 110 added. Documents: `bridge.md` 179 new, the record 31, and about 60 added in the others.
+
+**Not built:** a route or a command for what is set aside and for a rewind; the strengthening of record 0001; facts of messages that were received from another host.
 
 ## How decisions are kept
 

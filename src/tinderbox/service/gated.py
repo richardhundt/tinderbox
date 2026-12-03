@@ -18,7 +18,12 @@ from collections.abc import Mapping, Sequence
 from pydantic import JsonValue
 
 from tinderbox.gate import READ, WRITE, Scopes
-from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, ParsedQuery, Part, Patch, Put, Ref
+from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref
+
+MARKS = "marks"
+"""The noun of a mark: ``marks:read`` to read one, ``marks:write`` to keep
+one with a batch.  It is the service's own noun, and no entity type: a
+``*`` for the noun does not reach it."""
 
 
 class Refused(PermissionError):
@@ -101,18 +106,33 @@ class GatedKnowledge:
 
     # -- writes ------------------------------------------------------------------------
 
-    async def apply(self, changes: Sequence[Change]) -> None:
+    async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
         """Each change, or none: one that is refused refuses the batch,
-        before any is made."""
+        before any is made.  A mark is kept by who may write marks."""
         for change in changes:
             self.check(change)
-        await self.knowledge.apply(changes)
+        if mark is not None:
+            self.need_named(WRITE, MARKS)
+        await self.knowledge.apply(changes, mark=mark)
+
+    async def mark(self, name: str) -> JsonValue | None:
+        """A mark, for who may read marks."""
+        self.need_named(READ, MARKS)
+        return await self.knowledge.mark(name)
+
+    def need_named(self, verb: str, noun: str) -> None:
+        """``Refused``, unless a scope names *noun* itself and allows
+        *verb*.  A ``*`` for the noun is every entity type: whoever may
+        write every type may not for that move the place of a writer of
+        facts."""
+        if not any(one.noun == noun and one.allows(verb, noun) for one in self.scopes):
+            raise Refused(verb, noun)
 
     def check(self, change: Change) -> None:
         """What *change* takes.  An entity is written by who may write its
         type.  A link is its source's: it is written by who may write the
         type of its source and read the type of its target."""
-        if isinstance(change, (Put, Patch, Delete)):
+        if isinstance(change, (Put, Patch, Merge, Delete)):
             self.need(WRITE, change.type)
         elif isinstance(change, (Join, Part)):  # pyright: ignore[reportUnnecessaryIsInstance]
             self.need(WRITE, change.source.type)

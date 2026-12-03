@@ -129,3 +129,29 @@ def store_9_the_ontology_is_kept_as_a_document_and_is_set_with_writes_or_not_at_
         pass
     # The document and the writes are made together or not at all.
     assert (store.ontology() == {"version": 3}) == (store.entity(Ref(type="Order", id="O-2")) is not None)
+
+
+def store_10_a_mark_is_a_document_under_a_name_and_is_kept_with_a_batch_or_not_at_all(make: Make) -> None:
+    store = make()
+    assert store.mark("host-log") is None
+    # A store does not read the document: it gives back what it was given.
+    document = {"offset": 3, "digest": "abc", "set_aside": [{"offset": 1, "error": "Unfit", "why": "Größe"}], "any": [1, None, True]}
+    store.apply([entity("Order", "O-1", price=number(1.0))], ("host-log", document))
+    assert store.mark("host-log") == document and store.entity(Ref(type="Order", id="O-1")) == {"price": 1.0}
+    # A mark alone, with no write; and each name has its own.
+    store.apply([], ("host-log", {"offset": 4}))
+    store.apply([], ("another", "a text is a document too"))
+    assert store.mark("host-log") == {"offset": 4} and store.mark("another") == "a text is a document too" and store.mark("nobody's") is None
+    # A batch with no mark leaves the marks as they were.
+    store.apply([entity("Order", "O-2", price=number(2.0))])
+    assert store.mark("host-log") == {"offset": 4}
+
+    class Broken:
+        """Not a write: the store cannot make it."""
+
+    try:
+        store.apply([entity("Order", "O-3", price=number(3.0)), Broken()], ("host-log", {"offset": 9}))  # type: ignore[list-item]
+    except Exception:
+        pass
+    # The writes and the mark are made together or not at all.
+    assert store.mark("host-log") == {"offset": 4} and store.entity(Ref(type="Order", id="O-3")) is None

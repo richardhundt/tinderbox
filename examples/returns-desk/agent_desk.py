@@ -15,7 +15,7 @@ With ``--knowledge DIR`` the model reads the shop's knowledge base and not
 the two functions: its tools are ``tinderbox.tools.KnowledgeTools`` over
 the knowledge service of that directory, which is made and filled when it
 is not there.  The role ``Refund/support`` is granted the scopes to read
-orders and policies, and nothing else; the model is told what it may read
+orders, policies and returns, and nothing else; the model is told what it may read
 by the first of its tools.
 
 A turn that fails is asked again, ``--attempts`` times in all, when the
@@ -91,7 +91,23 @@ SHOP = {
             "description": "A policy of the shop, as text.",
             "properties": [{"name": "policy_id", "identity": True}, {"name": "text", "required": True}],
         },
-    ]
+        {
+            # Nobody writes a return by hand: the bridge writes one from the messages of the desk (tinderbox.yml).
+            "label": "Return",
+            "description": "A return of an item of an order, as the returns desk has dealt with it so far.",
+            "properties": [
+                {"name": "return_id", "identity": True, "description": "The number of the return, such as R-1"},
+                {"name": "item", "required": True},
+                {"name": "reason", "description": "What the customer wrote"},
+                {"name": "decision", "description": "approved or rejected"},
+                {"name": "label", "description": "The label for sending the item back"},
+                {"name": "received", "type": "datetime", "description": "When the carrier had the item"},
+                {"name": "amount", "type": "decimal", "description": "What was refunded, or handed to finance"},
+                {"name": "settlement"},
+            ],
+        },
+    ],
+    "relationships": [{"type": "of_order", "source": "Return", "target": "Order", "description": "The order that the returned item was of"}],
 }
 
 INSTRUCTIONS = {
@@ -132,8 +148,12 @@ async def shop(directory: Path, returns: int) -> KnowledgeService:
         await service.knowledge.put("Order", {"order_id": read["orderId"], "item": read["item"], "price": read["price"], "delivered": read["delivered"]})
     await service.knowledge.put("Policy", {"policy_id": "returns", "text": POLICY})
     await service.administration.load(json.loads(desk.DOCUMENT.read_text(encoding="utf-8")))
-    for scope in ("Order:read", "Policy:read"):
+    for scope in ("Order:read", "Policy:read", "Return:read"):
         await service.administration.grant("Refund/support", scope)
+    # The bridge of tinderbox.yml writes the returns, as a role of its own: to write a return, to read the order
+    # that it links it to, and to keep its mark.
+    for scope in ("Return:write", "Order:read", "marks:read", "marks:write"):
+        await service.administration.grant("bridge", scope)
     return service
 
 

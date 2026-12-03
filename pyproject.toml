@@ -31,6 +31,7 @@ dependencies = [
 # another package is named the same way, in that package's own entry points.
 [project.entry-points."tinderbox.plugins"]
 agent = "tinderbox.runtime:AgentRole"
+bridge = "tinderbox.bridge:BridgePlugin"
 decision = "tinderbox.runtime:DecisionRole"
 function = "tinderbox.runtime:FunctionRole"
 identity = "tinderbox.rest:IdentityOf"

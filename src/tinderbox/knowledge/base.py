@@ -22,7 +22,7 @@ from typing import Any, Protocol, Self
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import Change, Delete, Entity, Found, Join, Link, NotFound, Part, Patch, Put, Ref
+from tinderbox.knowledge.model import Change, Delete, Entity, Found, Join, Link, Merge, NotFound, Part, Patch, Put, Ref
 from tinderbox.knowledge.ontology import Ontology, Unfit
 from tinderbox.knowledge.query import ParsedQuery
 from tinderbox.knowledge.selection import compiled
@@ -66,7 +66,9 @@ class Knowledge(Protocol):
 
     async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]: ...
 
-    async def apply(self, changes: Sequence[Change]) -> None: ...
+    async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None: ...
+
+    async def mark(self, name: str) -> JsonValue | None: ...
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity: ...
 
@@ -215,12 +217,21 @@ class KnowledgeBase:
 
     # -- writes ------------------------------------------------------------------------
 
-    async def apply(self, changes: Sequence[Change]) -> None:
+    async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
         """Make each of *changes*, in order, or none of them.  A change
         that does not fit the ontology is ``Unfit``, and one that names an
         entity that is not there is ``NotFound``; then nothing is
-        written."""
-        await asyncio.to_thread(lambda: self.store.apply(self.writes(changes)))
+        written.
+
+        *mark* is a name and a JSON document that is kept under it, in the
+        same step as the changes: both, or neither.  The knowledge base
+        does not read the document.  Whoever writes facts from somewhere
+        else says there how far it has come."""
+        await asyncio.to_thread(lambda: self.store.apply(self.writes(changes), mark))
+
+    async def mark(self, name: str) -> JsonValue | None:
+        """The document that was last kept under *name*, or ``None``."""
+        return await asyncio.to_thread(self.store.mark, name)
 
     def writes(self, changes: Sequence[Change]) -> list[Write]:
         """What the store is asked for *changes*.  Each change is held to
@@ -234,13 +245,20 @@ class KnowledgeBase:
 
         writes: list[Write] = []
         for change in changes:
-            if isinstance(change, (Put, Patch)):
+            if isinstance(change, (Put, Patch, Merge)):
                 properties = dict(change.properties)
                 if isinstance(change, Patch):
                     held = now(Ref(type=change.type, id=change.id))
                     if held is None:
                         raise NotFound(f"there is no {change.type} '{change.id}'")
                     properties = {name: value for name, value in {**held, **change.properties}.items() if value is not None}
+                elif isinstance(change, Merge):
+                    # What the entity has, when it is there, with what the change sets; the identity names which one.
+                    identity = self.ontology.entity_type(change.type).identity.name
+                    if identity not in properties:
+                        raise Unfit(f"a merge of a {change.type} names its '{identity}'")
+                    held = now(Ref(type=change.type, id=str(properties[identity])))
+                    properties = {name: value for name, value in {**(held or {}), **change.properties}.items() if value is not None}
                 write = self._set(self.ontology, change.type, properties)
                 if isinstance(change, Patch) and write.ref.id != change.id:
                     raise Unfit(f"the identity of {change.type} '{change.id}' does not change")

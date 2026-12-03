@@ -15,6 +15,7 @@ from tinderbox.knowledge import (
     Delete,
     DoesNotFit,
     Join,
+    Merge,
     KnowledgeBase,
     NoOntology,
     NotFound,
@@ -437,3 +438,41 @@ async def test_search_6_the_search_follows_each_write(shop: KnowledgeBase) -> No
     german = German(shop.store)
     await german.put("Customer", {"customer_id": "C-1", "name": "Hans Müller"})
     assert (await found(german, "mueller"))[0][1] == 1.0 and {one for one, _ in await found(german, "Müller")} == {"C-1", "C-2"}
+
+
+async def test_kb_10_a_merge_makes_an_entity_or_sets_some_of_its_properties(empty: KnowledgeBase) -> None:
+    # An entity that is not there is made, with what the change has: so a new one has what its type requires.
+    await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "price": "5.00"})])
+    assert (await empty.get("Order", "O-1")).properties == {"order_id": "O-1", "price": "5.00"}
+    with pytest.raises(Unfit, match="a Order has 'price'"):
+        await empty.apply([Merge(type="Order", properties={"order_id": "O-2", "note": "no price"})])
+    # One that is there keeps what it has, and gets what the change sets; ``null`` unsets.
+    await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "note": "Laces"})])
+    assert (await empty.get("Order", "O-1")).properties == {"order_id": "O-1", "price": "5.00", "note": "Laces"}
+    await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "note": None, "items": 2})])
+    assert (await empty.get("Order", "O-1")).properties == {"order_id": "O-1", "price": "5.00", "items": 2}
+    # The same merge again changes nothing: it can be made twice.
+    before = await empty.get("Order", "O-1")
+    await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "items": 2})])
+    assert await empty.get("Order", "O-1") == before
+    # It is held to the ontology like any write, names its identity, and sees the changes before it in its batch.
+    unfit: list[tuple[dict[str, Any], str]] = [({"price": "1.00"}, "a merge of a Order names its 'order_id'"), ({"order_id": "O-1", "colour": "red"}, "'colour' is not a property"), ({"order_id": "O-1", "price": "cheap"}, "price")]
+    for properties, said in unfit:
+        with pytest.raises(Unfit, match=said):
+            await empty.apply([Merge(type="Order", properties=properties)])
+    await empty.apply([Merge(type="Customer", properties={"customer_id": "C-1", "name": "Hans"}), Merge(type="Customer", properties={"customer_id": "C-1", "tier": "gold"})])
+    assert (await empty.get("Customer", "C-1")).properties == {"customer_id": "C-1", "name": "Hans", "tier": "gold"}
+
+
+async def test_kb_11_a_mark_is_kept_with_a_batch_and_the_knowledge_base_does_not_read_it(empty: KnowledgeBase) -> None:
+    assert await empty.mark("host-log") is None
+    await empty.apply([Put(type="Order", properties={"order_id": "O-1", "price": "5.00"})], mark=("host-log", {"offset": 7, "anything": ["at", "all"]}))
+    assert await empty.mark("host-log") == {"offset": 7, "anything": ["at", "all"]}
+    # A batch that is not made keeps no mark: the facts and the place are never apart.
+    with pytest.raises(Unfit):
+        await empty.apply([Put(type="Order", properties={"order_id": "O-2"})], mark=("host-log", {"offset": 8}))
+    with pytest.raises(NotFound):
+        await empty.apply([Patch(type="Order", id="O-9", properties={"note": "x"})], mark=("host-log", {"offset": 8}))
+    assert await empty.mark("host-log") == {"offset": 7, "anything": ["at", "all"]}
+    await empty.apply([], mark=("host-log", {"offset": 8}))
+    assert await empty.mark("host-log") == {"offset": 8} and [one.id for one in await empty.find("Order")] == ["O-1"]

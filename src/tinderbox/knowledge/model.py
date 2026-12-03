@@ -76,6 +76,18 @@ class Patch(BaseModel):
     properties: dict[str, JsonValue]
 
 
+class Merge(BaseModel):
+    """Set some properties of an entity, which is made when it is not
+    there.  The properties name its identity.  A new entity has each
+    property that its type requires, or the change does not fit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["merge"] = "merge"
+    type: str
+    properties: dict[str, JsonValue]
+
+
 class Delete(BaseModel):
     """Remove an entity, and each link from it and to it."""
 
@@ -108,5 +120,5 @@ class Part(BaseModel):
     target: Ref
 
 
-Change = Annotated[Put | Patch | Delete | Join | Part, Field(discriminator="op")]
+Change = Annotated[Put | Patch | Merge | Delete | Join | Part, Field(discriminator="op")]
 """One change of a batch."""

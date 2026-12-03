@@ -2,7 +2,7 @@
 
 Given an ontology, it reads and writes entities and their relationships. That is all it knows.
 
-**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). Changed the same day when the knowledge server was built ("Okay, build it"): the ontology is kept in the store, and the HTTP module moved out to the server's surface ([server.md](server.md)). Richard has not reviewed the rules.
+**Status, 2026-12-02:** built on Richard's word ("bring the parser over and build the knowledge base"). Changed the same day when the knowledge server was built ("Okay, build it"): the ontology is kept in the store, and the HTTP module moved out to the server's surface ([server.md](server.md)). Richard has not reviewed the rules. On 2026-12-03, with the bridge ([bridge.md](bridge.md)): a mark, a document under a name that is kept with a batch, and a change that merges. The file form of the SQLite store is 3.
 
 ## Its scope, in Richard's words
 
@@ -88,6 +88,8 @@ The identity of an entity is the value of the one property that its type marks `
 | KB-7 | A batch (`apply`) is made whole or not at all, and each change sees the ones before it. |
 | KB-8 | The identity of an entity is the value of its identity property as text. |
 | KB-9 | What a knowledge base has is there when its store is opened again. |
+| KB-10 | A merge makes an entity or sets some of its properties: one that is not there is made, with what its type requires; one that is there keeps what it has. It names its identity, is held to the ontology, sees the changes before it, and can be made twice. |
+| KB-11 | A mark is a JSON document under a name, kept in the same step as a batch: a batch that is not made keeps no mark. The knowledge base does not read it. |
 
 ## Lists, in PostgREST's syntax
 
@@ -152,6 +154,7 @@ A whole match has the score 1, so a part of a text is found exactly; a text with
 | STORE-7 | The SQLite store has its three tables, the index and the ontology's table, and no table for an entity type. |
 | STORE-8 | What is no write is refused, and the writes before it are not made. |
 | STORE-9 | The ontology is kept as a document, as it was given. It is set together with writes, or not at all. Each entity is listed. |
+| STORE-10 | A mark is a document under a name, given back as it was given. It is kept with a batch or not at all; a batch with no mark leaves the marks as they were; each name has its own. |
 
 ## Over HTTP
 
@@ -164,6 +167,8 @@ Not here. The piece had an app of its own, with a `view` for the deployment to f
 | An entity type has exactly one identity property, and an entity's id is its value. | So an entity is named by what the ontology already says, with no second key. The cost: a type with no natural key needs a property made for it. |
 | A member of the platform's ontology that is not used here is refused: `pole_type`, `unique`, `cardinality`, `kinds`, `imports`, `extensions`. | The platform refuses what it does not know, because a member that is dropped in silence was once a fault there. The cost: a document of the platform is not loaded as it is. |
 | `put` replaces and `patch` merges; a batch is the one write of the store. | A group of entities and links is made whole or not at all. |
+| A mark is a document that the store keeps and does not read (2026-12-03). | Whoever writes facts from somewhere else keeps there how far it has come, in the same step as the facts, so the two are never apart. The knowledge base still knows nothing of a log (Richard, 2026-12-02: "I don't think the knowledge base should know or care"). The cost: one table, and a thing in the store that is no knowledge. |
+| `merge` is a change of its own, beside `put` and `patch` (2026-12-03). | A writer that does not know whether the entity is there would else read first, and the two would not be one step. The cost: three changes that write an entity. |
 | A decimal is compared through a floating-point number. | One numeric column for every number. The cost: two decimals that differ after the fifteenth digit compare equal. The value itself keeps each digit. |
 | The folding of a search is ours, done before a text reaches the store. | One rule for every store. The store's own tokenizer only cuts trigrams. |
 | A search looks at a thousand texts at most. | The score is counted outside the index. The cost: for a query whose trigrams are very common, an entity past the thousandth is not found. |

@@ -85,6 +85,21 @@ primitives:
       - docs/tools.md
     adrs: []
 
+  - id: bridge
+    group: surfaces
+    name: Bridge from the log to the knowledge base
+    summary:
+      Follows the host's log and writes, for each message that was sent, the
+      facts that the deployment names, through the gate. Its place is a mark
+      in the knowledge store, kept with the facts. At least once; what cannot
+      be applied is set aside.
+    code:
+      - src/tinderbox/bridge/
+    docs:
+      - docs/bridge.md
+    adrs:
+      - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
+
   # --- Identity & access --------------------------------------------------
   - id: identity
     group: access
@@ -190,7 +205,8 @@ primitives:
       - src/tinderbox/host/retries.py
     docs:
       - docs/host.md
-    adrs: []
+    adrs:
+      - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
 
   - id: fillers
     group: runtime
@@ -202,7 +218,8 @@ primitives:
       - src/tinderbox/fillers/
     docs:
       - docs/fillers.md
-    adrs: []
+    adrs:
+      - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
 
   - id: agent-harness
     group: runtime

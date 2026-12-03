@@ -17,22 +17,27 @@ Richard, 2026-12-02: "My goal is to build this up in loosely coupled pieces that
 Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a service and a surface open no database.
 
 ```text
- surfaces    rest (HTTP, over both services)        tools (an agent in process) ───offers its tools to roles───┐
-                 │              └───────────────────────┴───────┐                          ▼
-                 └───────────────────────────────────────────── │ ───────────────────▶
-                                                        ▼
- services    service  (KnowledgeService, GatedKnowledge, Administration)      runtime  (Runtime, Toolsets)
-                │              │              │                               │         │          │
-                ▼              ▼              ▼                               ▼         ▼          ▼
- pieces      knowledge       gate         identity                           log       host      fillers
-                │              │              │                               │
- stores      knowledge.     grants.      principals.                      log.sqlite  desk.state
-             sqlite         sqlite       sqlite                                       (the host's read model of the log)
+ surfaces      rest                     tools                          bridge
+               HTTP, for both           an agent in process:           follows the log, and writes
+                                        offers its tools to roles      the facts of its messages
+                 │        │                 │          │                    │            │
+                 ▼        └──────────┐      ▼          └────────┐  ┌────────┘            │
+ services    service                 │   (service)             runtime                   │
+             KnowledgeService        └──────────────────────▶  Runtime, Toolsets         │
+             GatedKnowledge  ◀───────────────────────────────────────────────────────────┘
+             Administration
+                │         │        │                         │        │         │
+                ▼         ▼        ▼                         ▼        ▼         ▼
+ pieces      knowledge   gate   identity                    log      host     fillers
+                │         │        │                         │        │
+ stores      knowledge. grants. principals.              log.sqlite  desk.state
+             sqlite     sqlite  sqlite                               (the host's read model of the log)
+             (and the bridge's mark)
 
  the kernel, a piece, is imported by each service and surface for its plugin, and by no piece
 ```
 
-There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, and one identity signs every caller in.
+There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, and one identity signs every caller in. `tinderbox.bridge` follows the runtime's log and writes the facts of its messages to the knowledge service, through the gate ([bridge.md](../bridge.md)).
 
 ## Plugins
 
@@ -74,6 +79,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
 | `tinderbox.runtime` | Service | The log, the host and the fillers together: the protocols of a deployment, running; its plugins | None | flint-lang, Pydantic AI |
 | `tinderbox.tools` | Surface | The knowledge service as tools of the agent harness, each of which reads; its plugin offers them to roles of the runtime | None | Pydantic AI |
+| `tinderbox.bridge` | Surface | The facts of the messages of the log, written to the knowledge service through the gate; its plugin | None: its mark is in the knowledge store | flint-lang, Pydantic |
 
 The engine, the language and the verifier are flint-lang's. It is used as a library and is not copied.
 
@@ -89,13 +95,13 @@ Every durable thing is in a piece's store, and each store is one file that no ot
 |---|---|---|
 | The log | Entries, each with an offset. An entry never changes. | An application id in the file |
 | The host's state | A row for each role in each enactment: its record, whether it can send, a parked turn. And the mark that the rows are as of: an offset of the log, a digest of the entry before it. | The same |
-| The knowledge store | Entities, the cells of their properties, links, the search index, and the ontology as a document | The same |
+| The knowledge store | Entities, the cells of their properties, links, the search index, the ontology as a document, and marks: a document under a name, kept with a batch | The same |
 | The grant store | Grants, and the roles of the protocols that were loaded | The same |
 | The principal store | Principals, the hash of each key, the roles of each | The same |
 
 A deployment of the knowledge server is a directory with the last three and `token.secret`, which tokens are signed with. There are no tenants: whoever wants two deployments runs two.
 
-**The log is the source of truth, and the host's state is a read model of it.** The state is written after the entry that changed it, keeps its own offset, and is made again from the log when it is lost; the log knows nothing of it (Richard, 2026-12-03: "I actually like your idea that each store keeps its own offset and the log knows nothing about it"). A reader of the log that has an effect elsewhere keeps its place the same way. The knowledge stores are not made from the log: nothing writes to them from it yet.
+**The log is the source of truth, and the host's state is a read model of it. So is what the bridge writes.** The state is written after the entry that changed it, keeps its own offset, and is made again from the log when it is lost; the log knows nothing of it (Richard, 2026-12-03: "I actually like your idea that each store keeps its own offset and the log knows nothing about it"). A reader of the log that has an effect elsewhere keeps its place the same way. The bridge keeps its place as a mark in the knowledge store, written with the facts. The knowledge base as a whole is not made from the log: an operator writes to it too. The dispatcher does not wait for the bridge; [record 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md) says what an agent can and cannot rely on.
 
 **Swapping a database** is another class with the methods of a port. The rules of each port are functions that take "make me an empty store", so the same rules run against any store.
 
@@ -156,7 +162,7 @@ Pieces couple through data, not imports.
 |---|---|
 | A step in the host before a message is sent or received | Needed by transaction signing; waits for Richard's word, since it could refuse a message on receipt |
 | Extensions: A2A, MCP, AG-UI, transaction signing | Named by Richard as extensions; none is built |
-| The bridge from the host's log to the knowledge base | Step 6 of the order of work in the founding note |
+| A way for an operator to see and retry what the bridge set aside | The bridge has the methods; no route and no command reaches them. |
 | A second log on Kafka; transport between two hosts | Step 7 |
 | An agent writing to the knowledge base | On purpose: a tool reads, and a turn's one effect is the message that it sends. What a message makes true is the bridge's to write. |
 | `tb`, and an SDK under it | Named by Richard, 2026-12-03: an SDK that wraps the HTTP surface, and a command `tb` over it (`tb serve`, `tb auth login`), with the HTTP surface as the control plane. Not built. |

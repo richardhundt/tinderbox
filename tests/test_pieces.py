@@ -51,6 +51,7 @@ the standard library that it may import."""
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
     "rest": ({"service", "runtime", "knowledge", "gate", "identity", "kernel", "host"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
     "tools": ({"service", "runtime", "knowledge", "gate", "fillers", "kernel"}, {"pydantic_ai"}),
+    "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log", "kernel"}, {"flint", "pydantic"}),
 }
 """For each surface, the services and the pieces that it may import, and
 the packages outside the standard library."""

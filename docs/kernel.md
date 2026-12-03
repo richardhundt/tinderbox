@@ -99,7 +99,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | Member of an entry | |
 |---|---|
 | `id` | The name of the entry. A patch finds an entry by it, and a plugin has it as `ctx.id`. |
-| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `rest`, `knowledge-routes`, `runtime-routes`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
+| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `rest`, `knowledge-routes`, `runtime-routes`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
 | `config` | The plugin's settings. |
 | `disabled` | `true`: the entry is not mounted. |
 

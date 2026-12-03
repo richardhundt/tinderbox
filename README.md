@@ -2,7 +2,7 @@
 
 A minimal but extensible runtime stack for hosting the protocols of [flint-lang](../flint-lang/README.md), written in Agent Interaction Language, and useful in real applications: two-phase propose-dispose, an agent loop, a person in the loop, tools, access control, decision models, and knowledge management for the agents. What it does not have is to be added as a plugin. [docs/contributing/project-intent.md](docs/contributing/project-intent.md) has the intent in Richard's words, and what of it is built.
 
-**Status, 2026-12-03:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface; tools with which an agent reads the knowledge base as its role may; the runtime, which puts the log, the host and the fillers together, and which a person or another program takes part in over HTTP, as the role of its token; and the kernel, which mounts all of it as plugins from a YAML file. The bridge from the host's log is not built. Start with [docs/founding.md](docs/founding.md).
+**Status, 2026-12-03:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface; tools with which an agent reads the knowledge base as its role may; the runtime, which puts the log, the host and the fillers together, and which a person or another program takes part in over HTTP, as the role of its token; and the kernel, which mounts all of it as plugins from a YAML file. The bridge writes the facts of each message from the host's log to the knowledge base. Start with [docs/founding.md](docs/founding.md).
 
 ```bash
 python3.13 -m venv _venv
@@ -41,7 +41,7 @@ python -m tinderbox.kernel run tinderbox.yml --patch person.yml  # then http://1
 | Gate | The scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal and no entity. |
 | Identity | Who is asking, in which role: principals with a key, kept as its Argon2 hash, and tokens as JWTs. A store of its own. |
 | Kernel | Plugins, the services that they need and provide, and a deployment as a YAML list of entries with patches over it. What a plugin registered is undone when it is unmounted, and its task has ended by then. |
-| Bridge | Writes the facts of accepted messages to the knowledge base. |
+| Bridge | Follows the host's log and writes the facts of each message to the knowledge base, through the gate: which facts, the deployment says. Its place is a mark in the knowledge store, written with the facts. |
 
 The pieces share data forms and import nothing of each other. Each runs alone.
 
@@ -53,6 +53,7 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | Surface | `tinderbox.rest` | Both services over HTTP, on FastAPI: OAuth2's password form to sign in, a bearer token on every other route, Pydantic models in and out. The knowledge base as a role may read and write it; the runtime as a role acts in it, and as an operator releases a parked turn. It decides nothing. |
 | Service | `tinderbox.runtime` | The log, the host and the fillers together: the protocols of a deployment, running. A filler for each role, the dispatcher that asks them, and the tools that are offered to roles. It keeps no store and knows no HTTP. |
 | Surface | `tinderbox.tools` | The knowledge service as tools of the agent harness: five tools that read, each answered through the scopes of the role whose turn it is. As a plugin they are offered to roles of the runtime. |
+| Surface | `tinderbox.bridge` | The log's messages as facts in the knowledge base: for each message that was sent, the entities and links that the deployment names. At least once, with its place beside the facts; an entry that cannot be applied is set aside and tried again. |
 
 ## What it is not
 
@@ -88,6 +89,10 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/identity.md` | identity: principals, keys, roles and tokens, the rules, the choices and the limits |
 | `src/tinderbox/identity/` | identity on PyJWT and pwdlib, the principal store port and the SQLite principal store, and an identity in a directory of its own with its commands |
 | `tests/identity/` | the rules of identity and of every principal store as tests |
+| `docs/bridge.md` | the bridge: which facts a message makes, what it does with the log, the mark, what is set aside, the consistency model, the rules, the choices and the limits |
+| `src/tinderbox/bridge/` | the facts of a message, the bridge, and its plugin |
+| `tests/bridge/` | the rules of the bridge as tests, alone and under the kernel |
+| `docs/contributing/decisions/` | the decision records: one so far, on what an agent can rely on of the knowledge base |
 | `docs/tools.md` | the knowledge tools of an agent: what each gives, whose scopes answer, what the model is told, the rules, the choices and the limits |
 | `src/tinderbox/tools/` | the knowledge service as a toolset of Pydantic AI, and the plugin that offers it to roles |
 | `tests/tools/` | the rules of the tools as tests, alone and in the agent harness, and the example deployment of the returns desk |

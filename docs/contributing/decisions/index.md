@@ -2,7 +2,7 @@
 
 One short record for each decision that is worth defending later. The template is [template.md](template.md), which is Richard's, word for word.
 
-**Status, 2026-12-02:** the discipline is set up at Richard's word, with the list of primitives that a record names. There is no record yet.
+**Status, 2026-12-03:** the discipline was set up on 2026-12-02 at Richard's word, with the list of primitives that a record names. The first record is of 2026-12-03.
 
 ## What a record is
 
@@ -48,10 +48,9 @@ The decisions of the first days are in [the founding note](../../founding.md), w
 
 ## The records
 
-None yet.
-
 | Number | Decision | Status | Date |
 |---|---|---|---|
+| [0001](0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md) | The dispatcher does not wait for the knowledge base. It states the consistency model, and the strengthening that was left out. | accepted | 2026-12-03 |
 
 ## The primitives
 

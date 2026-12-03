@@ -44,7 +44,7 @@ def test_store_6_a_store_that_is_opened_again_has_what_was_written_and_a_file_th
     with pytest.raises(NotAStore, match="is not a database"):
         SqliteStore.open(tmp_path / "text.sqlite")
     sqlite3.connect(tmp_path / "other.sqlite").execute("create table t (x)").connection.close()
-    with pytest.raises(NotAStore, match="is not a knowledge store of form 2"):
+    with pytest.raises(NotAStore, match="is not a knowledge store of form 3"):
         SqliteStore.open(tmp_path / "other.sqlite")
 
 
@@ -54,8 +54,8 @@ def test_store_7_the_store_has_three_tables_and_the_index_whatever_the_ontology_
     connection = sqlite3.connect(tmp_path / "knowledge.sqlite")
     tables = [name for (name,) in connection.execute("select name from sqlite_master where type = 'table' and name not like 'search_%' order by name")]
     connection.close()
-    # No table for an entity type.
-    assert tables == ["attributes", "entities", "links", "ontology", "search"]
+    # No table for an entity type.  The ontology and the marks are documents that the store keeps and does not read.
+    assert tables == ["attributes", "entities", "links", "marks", "ontology", "search"]
 
 
 def test_store_8_what_is_no_write_is_refused_and_the_writes_before_it_are_not_made(tmp_path: Path) -> None:

@@ -34,7 +34,7 @@ The features that he names, and where each stands on 2026-12-02.
 | Plugins | A kernel that mounts plugins from a YAML file, by the services that they need and provide. | Built: [kernel](../kernel.md). It mounts the knowledge server and, since 2026-12-03, the protocol side: the log, the runtime and a filler for each role ([runtime](../runtime.md)). |
 | Access control | The scopes of a role of a protocol, principals with keys and tokens, and a knowledge base behind both. | Built for the knowledge base: [gate](../gate.md), [identity](../identity.md), [server](../server.md). For the runtime, a token for a role is the right to act as it; no scope is asked. |
 | Decision models | A decision model fills a role: it chooses the message and each value among enumerations. | Built |
-| Knowledge management for the agents | A knowledge base that agents read: entities and relationships held to an ontology, lists and a search, behind the scopes of a role, as tools and over REST. | Reading is built: [knowledge](../knowledge.md), [server](../server.md), [tools](../tools.md). Nothing writes to it from the host's log yet. |
+| Knowledge management for the agents | A knowledge base that agents read: entities and relationships held to an ontology, lists and a search, behind the scopes of a role, as tools and over REST. The facts of each message are written to it from the host's log, as the deployment says. | Built: [knowledge](../knowledge.md), [server](../server.md), [tools](../tools.md), [bridge](../bridge.md). An agent does not write to it but by the message that its turn sends. |
 | Other useful features | A retry policy for a turn that fails, and turns parked for an operator. | Built |
 
 ## What is added from outside
@@ -96,7 +96,7 @@ When a proposal comes up, ask in this order.
 ## What is still open
 
 - **Plugins for the host side:** a service over the log, the host and the fillers, and a step in the host before a message is sent or received.
-- **The bridge:** what an accepted message makes true, written to the knowledge base from the host's log. An agent reads the knowledge base now; nothing an agent does adds to it yet.
+- **What an agent can rely on of the knowledge base.** The bridge is built; the dispatcher does not wait for it ([record 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). The strengthening is named there and not built.
 - **Access control for the host:** who may submit as a role.
 - **Access to one's own data:** "That leads inevitably to row-level access control with all the complications as to what that means for relationship traversal." Parked.
 - **Transport between two hosts,** and a second log on Kafka.

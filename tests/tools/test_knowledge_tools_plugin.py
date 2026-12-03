@@ -98,7 +98,7 @@ async def test_tool_10_the_example_deployment_runs_the_returns_desk_with_an_agen
         ],
     )
     kernel = Kernel(plugins(entries), root=EXAMPLE)
-    assert kernel.order() == ["log", "state", "runtime", "knowledge", "knowledge-tools", "support", "customer", "carrier", "payments", "finance", "returns"]
+    assert kernel.order() == ["log", "state", "runtime", "knowledge", "knowledge-tools", "bridge", "support", "customer", "carrier", "payments", "finance", "returns"]
     # The run ends by itself when each return is done: the task of the example's own plugin ends.
     async with asyncio.timeout(20):
         await kernel.run()
@@ -109,8 +109,13 @@ async def test_tool_10_the_example_deployment_runs_the_returns_desk_with_an_agen
     # The agent read the knowledge base with the tools that were offered to its role, through that role's scopes.
     model = tools_data.READS
     types = next(content for name, content in model.returned if name == "knowledge_types")
-    assert sorted(one["label"] for one in types["types"]) == ["Order", "Policy"]
+    assert sorted(one["label"] for one in types["types"]) == ["Order", "Policy", "Return"]
     policy = next(content for name, content in model.returned if name == "knowledge_get" and content.get("type") == "Policy")
     assert "30 days" in policy["properties"]["text"]
     # What its role may not read, it was told so; the turn went on.
     assert "Ticket" in str(model.returned) + str(model.failed)
+    # The bridge of the example wrote the facts of each message to the knowledge base, as the role that the shop granted.
+    with KnowledgeService.open(tmp_path / "kb") as service:
+        first = (await service.knowledge.get("Return", "R-1")).properties
+        assert (first["decision"], first["label"], first["amount"], first["settlement"]) == ("approved", "DHL-RET-R-1", "89.90", "refunded") and "received" in first
+        assert sorted((link.source.id, link.target.id) for link in await service.knowledge.links(type="of_order")) == [("R-1", "O-1"), ("R-2", "O-2")]

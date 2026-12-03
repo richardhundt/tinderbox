@@ -96,6 +96,7 @@ KnowledgeService(KnowledgeBase(PostgresStore(...)), Gate(PostgresGrantStore(...)
 | VIEW-6 | A link is written by who may write its source and read its target. |
 | VIEW-7 | A batch with one change that is refused is refused whole, and nothing is written. |
 | VIEW-8 | A view has the scopes that it was made with. |
+| VIEW-9 | A merge takes the scope to write its type. A mark is kept by who has `marks:write` and read by who has `marks:read`, each by its name: a `*` for the noun is every entity type and does not reach the marks. A batch that is refused keeps no mark. |
 
 ### The administration
 
@@ -108,6 +109,7 @@ Three nouns are the service's own. An entity type cannot have one of these names
 | `grants:write` | Load and forget a protocol; grant and revoke |
 | `principals:read` | See the principals and their roles |
 | `principals:write` | Add, rekey and remove a principal; bind and unbind |
+| `marks:read`, `marks:write` | Read and keep a mark: the place of whoever writes facts from somewhere else, the [bridge](bridge.md) for one |
 
 **A scope names one of these nouns itself.** `*:write` is every entity type and none of these. Otherwise whoever may write every type could grant itself the rest.
 
@@ -164,7 +166,7 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 | `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity | As the table above |
 | `GET`, `PUT`, `DELETE /links` | Links by `type`, `source_type` and `source_id`, `target_type` and `target_id` | As the table above |
 | `GET /search?q=` | The search, with `type`, `limit` and `least` | A token; answers of what may be read |
-| `POST /batch` | A list of changes, whole or not at all | What each change takes |
+| `POST /batch` | A list of changes, whole or not at all: `put`, `patch`, `merge`, `delete`, `link`, `unlink` | What each change takes |
 | `PUT /ontology` | Replace the ontology | `ontology:write` |
 | `GET /roles`, `POST /protocols`, `DELETE /protocols/{name}` | The roles; load and forget a protocol | `grants:read`, `grants:write` |
 | `GET /grants`, `GET /grants/stale`, `PUT`, `DELETE /grants` | The grants | `grants:read`, `grants:write` |

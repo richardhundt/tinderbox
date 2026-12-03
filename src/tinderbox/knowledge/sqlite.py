@@ -29,7 +29,7 @@ from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, 
 APPLICATION_ID = 0x544B4E57
 """Marks a file as a knowledge store of Tinderbox ("TKNW")."""
 
-FORM = 2
+FORM = 3
 """The form of the tables; a file of another form is refused."""
 
 _TABLES = (
@@ -46,6 +46,7 @@ _TABLES = (
            PRIMARY KEY (source_type, source_id, type, target_type, target_id)) WITHOUT ROWID""",
     "CREATE INDEX links_target ON links (target_type, target_id, type)",
     "CREATE TABLE ontology (one INTEGER PRIMARY KEY CHECK (one = 1), document TEXT NOT NULL)",
+    "CREATE TABLE marks (name TEXT PRIMARY KEY, document TEXT NOT NULL) WITHOUT ROWID",
     "CREATE VIRTUAL TABLE search USING fts5 (type UNINDEXED, id UNINDEXED, name UNINDEXED, body, tokenize = 'trigram case_sensitive 1')",
 )
 
@@ -124,10 +125,17 @@ class SqliteStore:
             connection.execute("INSERT OR REPLACE INTO ontology VALUES (1, ?)", (json.dumps(document, ensure_ascii=False),))
             self._make(connection, writes)
 
-    def apply(self, writes: Sequence[Write]) -> None:
+    def apply(self, writes: Sequence[Write], mark: tuple[str, JsonValue] | None = None) -> None:
         with self._lock, self._connection as connection:
-            # One transaction: each write, or none.
+            # One transaction: each write and the mark, or none.
             self._make(connection, writes)
+            if mark is not None:
+                connection.execute("INSERT OR REPLACE INTO marks VALUES (?, ?)", (mark[0], json.dumps(mark[1], ensure_ascii=False)))
+
+    def mark(self, name: str) -> JsonValue | None:
+        with self._lock:
+            row = self._connection.execute("SELECT document FROM marks WHERE name = ?", (name,)).fetchone()
+            return None if row is None else json.loads(row[0])
 
     def _make(self, connection: sqlite3.Connection, writes: Sequence[Write]) -> None:
         for write in writes:

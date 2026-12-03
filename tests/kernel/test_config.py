@@ -110,7 +110,7 @@ def test_config_4_a_name_is_a_plugin_by_its_module_or_by_an_entry_point() -> Non
         ("no_such_module:Thing", "there is no plugin 'no_such_module:Thing'"),
         ("kernel_plugins:NotAPlugin", "'kernel_plugins:NotAPlugin' is not a plugin"),
         ("kernel_plugins:Store", "is not a plugin"),
-        ("nothing-of-that-name", "the entry points of 'tinderbox.plugins' are agent, decision, function, identity, knowledge-routes, knowledge-server, knowledge-tools, memory-state, rest, runtime, runtime-routes, sqlite-log, sqlite-state, webserver"),
+        ("nothing-of-that-name", "the entry points of 'tinderbox.plugins' are agent, bridge, decision, function, identity, knowledge-routes, knowledge-server, knowledge-tools, memory-state, rest, runtime, runtime-routes, sqlite-log, sqlite-state, webserver"),
     ):
         with pytest.raises(BadEntry, match=said):
             resolve(name)

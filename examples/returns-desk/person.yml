@@ -20,6 +20,8 @@
   disabled: true
 - id: knowledge-tools
   disabled: true
+- id: bridge
+  disabled: true            # no knowledge base here, so nothing to write facts to
 
 - id: identity
   name: identity

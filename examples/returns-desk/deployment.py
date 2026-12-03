@@ -16,8 +16,9 @@ then ends as an error, which names how many turns are parked.
     python deployment.py kb --returns 4
 
 makes the knowledge base that the deployment file names: an order for
-each return, the shop's policy, and the role ``Refund/support`` with the
-scopes to read both.
+each return, the shop's policy, the role ``Refund/support`` with the
+scopes to read orders, policies and returns, and the role ``bridge`` with
+the scopes to write returns.
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"{options.directory} is there already", file=sys.stderr)
         return 1
     asyncio.run(agent_desk.shop(options.directory, options.returns)).close()
-    print(f"made {options.directory}: {options.returns} orders, the policy, and Refund/support with Order:read and Policy:read")
+    print(f"made {options.directory}: {options.returns} orders, the policy, Refund/support with the scopes to read, and bridge with the scopes to write returns")
     return 0
 
 

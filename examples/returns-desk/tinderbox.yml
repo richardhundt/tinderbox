@@ -50,6 +50,36 @@
   config:
     roles: [Refund/support]
 
+# The facts of the desk's messages, written to the knowledge base as they are sent: a Return for each
+# return, with what each message bound, linked to its Order.  So support's agent can see, with its
+# tools, what became of an earlier return of the same order.  The bridge writes as the role "bridge",
+# which deployment.py granted its scopes.  A fact is a parameter of a message, never a constant.
+- id: bridge
+  name: bridge
+  config:
+    as: bridge
+    facts:
+      Refund:
+        RequestReturn:
+          - entity: Return
+            id: returnId
+            set: {item: item, reason: reason}
+          - link: of_order
+            from: {Return: returnId}
+            to: {Order: orderId}
+        Approve:
+          - {entity: Return, id: returnId, set: {decision: decision, label: label}}
+        Reject:
+          - {entity: Return, id: returnId, set: {decision: decision, settlement: settlement}}
+        Received:
+          - {entity: Return, id: returnId, set: {received: receivedAt}}
+        Refund:
+          - {entity: Return, id: returnId, set: {amount: amount}}
+        Escalate:
+          - {entity: Return, id: returnId, set: {amount: amount}}
+        Refunded:
+          - {entity: Return, id: returnId, set: {settlement: settlement}}
+
 - id: support
   name: agent
   config:

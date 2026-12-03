@@ -10,6 +10,11 @@ It also keeps the ontology that its entities were written under, as a
 document that it does not read.  So a store cannot be opened under
 another ontology than its own.
 
+And it keeps marks: a JSON document under a name, written in the same
+step as a batch of writes.  A store does not read a mark.  Whoever writes
+facts from somewhere else keeps there how far it has come, so that the
+facts and the place are never apart.
+
 A store is not a coroutine; a knowledge base gives it a thread.  One store
 has one database of its own, which no other piece opens.
 """
@@ -81,8 +86,13 @@ class Store(Protocol):
         or neither."""
         ...
 
-    def apply(self, writes: Sequence[Write]) -> None:
-        """Make each of *writes*, in order, or none of them."""
+    def apply(self, writes: Sequence[Write], mark: tuple[str, JsonValue] | None = None) -> None:
+        """Make each of *writes*, in order, and keep the document of
+        *mark* under its name: all of it, or none."""
+        ...
+
+    def mark(self, name: str) -> JsonValue | None:
+        """The document that was last kept under *name*, or ``None``."""
         ...
 
     def refs(self) -> list[Ref]:

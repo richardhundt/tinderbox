@@ -22,12 +22,12 @@ import flint.document
 from tinderbox.gate import READ, WRITE, Gate, Scopes
 from tinderbox.identity import Identity, Principal
 from tinderbox.knowledge import KnowledgeBase, Ontology, Unfit
-from tinderbox.service.gated import Refused
+from tinderbox.service.gated import MARKS, Refused
 
 ONTOLOGY = "ontology"
 GRANTS = "grants"
 PRINCIPALS = "principals"
-RESERVED = frozenset({ONTOLOGY, GRANTS, PRINCIPALS})
+RESERVED = frozenset({ONTOLOGY, GRANTS, PRINCIPALS, MARKS})
 """The nouns of the service's own administration.  An entity type cannot
 have one of these names."""
 
