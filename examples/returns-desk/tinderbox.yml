@@ -1,0 +1,90 @@
+# The returns desk as a deployment: a list of plugins.  A language model is at
+# support and reads the shop's knowledge base; the other roles are functions
+# of desk.py.  Run it from this directory, where Python finds desk.py and
+# deployment.py:
+#
+#   python deployment.py kb --returns 4                 # the shop's knowledge base, once
+#   python -m tinderbox.kernel plan tinderbox.yml
+#   python -m tinderbox.kernel run tinderbox.yml --patch local.yml
+#
+# local.yml is this machine's own, and is not in the repository: the endpoint
+# of the model, under the id of its entry.
+#
+#   - id: support
+#     config:
+#       model: {url: http://host:8000/v1, name: the-model, key_env: MODEL_KEY}
+#
+# The run ends when each return is done.  Stop it at any moment and start it
+# again: it goes on from desk.sqlite.  A turn that is parked is listed and
+# released while the deployment does not run:
+#
+#   python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
+#   python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
+
+- id: log
+  name: sqlite-log
+  config:
+    file: desk.sqlite                      # made when it is not there
+
+# Where the host keeps the record of each role in each return.  A start reads from the log only what it has
+# got since.  Delete the file while the deployment does not run, and the next start makes it again from the log.
+- id: state
+  name: sqlite-state
+  config:
+    file: desk.state
+
+- id: runtime
+  name: runtime
+  config:
+    protocols: [refund.protocol.json]      # refused unless a verdict in it shows the protocol safe
+    retry: {attempts: 3, delay: 2.0}
+
+- id: knowledge
+  name: knowledge-server
+  config:
+    directory: kb
+
+# The tools are offered to a role.  The agent of that role is made with them.
+- id: knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Refund/support]
+
+- id: support
+  name: agent
+  config:
+    role: Refund/support
+    model: {url: http://127.0.0.1:9000/v1, name: the-model}
+    brief: >-
+      You work at the returns desk of a shop that sells running shoes. Decide by the shop's policy
+      and by the order. Both are in the knowledge base, which your tools read: the Order by its id,
+      and the Policy with the id 'returns'.
+    instructions:
+      Approve: Take the item back. 'decision' is 'approved'.
+      Reject: Do not take the item back. 'decision' is 'rejected'; 'rejection' says why.
+      Refund: Pay the price of the order back. 'amount' is the price.
+      Escalate: Hand the refund to finance. 'escalation' says why; 'amount' is the price.
+    limits: {request_limit: 6}
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+
+- id: customer
+  name: function
+  config: {role: Refund/customer, function: "desk:customer"}
+
+- id: carrier
+  name: function
+  config: {role: Refund/carrier, function: "desk:carrier"}
+
+- id: payments
+  name: function
+  config: {role: Refund/payments, function: "desk:payments"}
+
+- id: finance
+  name: function
+  config: {role: Refund/finance, function: "desk:finance"}
+
+# This deployment's own plugin: it begins the returns, and ends the run when each is done.
+- id: returns
+  name: deployment:Returns
+  config:
+    returns: 4

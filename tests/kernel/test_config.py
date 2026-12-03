@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from kernel_plugins import EVENTS, DeskPlugin, Store, StoreConfig, StorePlugin
+from kernel_plugins import EVENTS, DeskPlugin, Kind, Store, StoreConfig, StorePlugin, Wide, WideConfig
 
-from tinderbox.kernel import GRACE, BadEntry, Entry, Kernel, Unmet, laid_over, load, patched, plugins, read, resolve
+from tinderbox.kernel import GRACE, BadEntry, Entry, Kernel, Unmet, laid_over, load, member, patched, plugins, read, resolve
 from tinderbox.kernel.__main__ import kernel_of, main
 
 ROOT = """
@@ -91,14 +91,26 @@ def test_config_3_the_patch_beside_the_root_is_laid_over_it_and_then_each_patch_
 
 def test_config_4_a_name_is_a_plugin_by_its_module_or_by_an_entry_point() -> None:
     assert resolve("kernel_plugins:StorePlugin") is StorePlugin and StorePlugin.Config is StoreConfig
+    # The settings of a plugin are the ones that its class is written with, also through a base of several plugins.
+    assert Kind.Config is StoreConfig and Wide.Config is WideConfig and Wide().config.width == 1
+
+    class Plain(Kind):
+        """A plugin of that base which names no settings has the base's."""
+
+    assert Plain.Config is StoreConfig and Plain().config.path == "store.db"
     # The plugins of Tinderbox itself are named by entry points of the group ``tinderbox.plugins``.
     assert resolve("webserver").__name__ == "WebServer" and resolve("knowledge-server").__name__ == "KnowledgeServer" and resolve("rest").__name__ == "Rest"
+    # ``module:name`` names any member of a module: a plugin's settings name a function so.
+    assert member("kernel_plugins:a_function")() == "called"
+    for name, said in (("kernel_plugins", "is not of the form module:name"), ("kernel_plugins:", "is not of the form"), ("kernel_plugins:nothing", "there is no 'kernel_plugins:nothing'")):
+        with pytest.raises(BadEntry, match=said):
+            member(name)
     for name, said in (
         ("kernel_plugins:Nothing", "there is no plugin 'kernel_plugins:Nothing'"),
         ("no_such_module:Thing", "there is no plugin 'no_such_module:Thing'"),
         ("kernel_plugins:NotAPlugin", "'kernel_plugins:NotAPlugin' is not a plugin"),
         ("kernel_plugins:Store", "is not a plugin"),
-        ("nothing-of-that-name", "the entry points of 'tinderbox.plugins' are knowledge-server, rest, webserver"),
+        ("nothing-of-that-name", "the entry points of 'tinderbox.plugins' are agent, decision, function, identity, knowledge-routes, knowledge-server, knowledge-tools, memory-state, rest, runtime, runtime-routes, sqlite-log, sqlite-state, webserver"),
     ):
         with pytest.raises(BadEntry, match=said):
             resolve(name)

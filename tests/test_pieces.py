@@ -32,18 +32,25 @@ PIECES: dict[str, set[str]] = {
     "identity": {"jwt", "pwdlib"},
     "kernel": {"pydantic", "yaml"},
 }
+
+COMMANDS = {"typer"}
+"""What the module of a package that runs it from a shell, ``__main__``,
+may import beside what the package may: the commands are Typer's.  No
+other module of a package imports it, so a package that is used as a
+library needs no Typer."""
 """For each piece, the packages outside the standard library that it may
 import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
     "service": ({"knowledge", "gate", "identity", "kernel"}, {"flint", "pydantic"}),
+    "runtime": ({"log", "host", "fillers", "kernel"}, {"flint", "pydantic_ai"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
-    "rest": ({"service", "knowledge", "gate", "identity", "kernel"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
-    "tools": ({"service", "knowledge", "gate", "fillers"}, {"pydantic_ai"}),
+    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "kernel", "host"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
+    "tools": ({"service", "runtime", "knowledge", "gate", "fillers", "kernel"}, {"pydantic_ai"}),
 }
 """For each surface, the services and the pieces that it may import, and
 the packages outside the standard library."""
@@ -73,8 +80,24 @@ def wrong(package: str, ours: set[str], others: set[str]) -> list[str]:
             if len(parts) < 2 or (parts[1] != package and parts[1] not in ours):
                 found.append(f"{where} imports {name}")
         elif parts[0] not in sys.stdlib_module_names and parts[0] not in others:
-            found.append(f"{where} imports {name}")
+            # The commands of a package are Typer's, in the one module that runs it from a shell.
+            if not (parts[0] in COMMANDS and where.endswith("/__main__.py")):
+                found.append(f"{where} imports {name}")
     return found
+
+
+def test_only_the_commands_of_a_package_import_typer() -> None:
+    """Typer is for the module that runs a package from a shell, and that
+    module is imported by no other: a package used as a library, a piece
+    above all, needs none of it."""
+    for package in (*PIECES, *SERVICES, *SURFACES):
+        found = imports(package)
+        assert [where for where, name in found if name.split(".")[0] in COMMANDS and not where.endswith("/__main__.py")] == [], package
+        assert [where for where, name in found if name.endswith(".__main__") and not where.endswith("/__main__.py")] == [], package
+    with_commands = sorted(package for package in (*PIECES, *SERVICES, *SURFACES) if (PACKAGES / package / "__main__.py").is_file())
+    assert with_commands == ["identity", "kernel", "log", "rest", "runtime", "service"]
+    for package in with_commands:
+        assert any(name == "typer" for where, name in imports(package) if where.endswith("/__main__.py")), f"the commands of {package} are Typer's"
 
 
 def test_each_package_is_of_one_kind_and_there_is_no_module_at_the_top() -> None:

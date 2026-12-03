@@ -16,16 +16,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+from types import TracebackType
+from typing import Self
 
 import jwt
 from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
 
+from tinderbox.identity.sqlite import SqlitePrincipalStore
 from tinderbox.identity.store import PrincipalStore
+
+PRINCIPALS = "principals.sqlite"
+SECRET = "token.secret"
+"""The files of an identity in a directory: the principal store, and the
+secret that signs tokens."""
 
 LIFETIME = 1800.0
 """How long a token is good for, in seconds: half an hour."""
@@ -140,14 +150,53 @@ class Identity:
         hasher: PasswordHash | None = None,
         lifetime: float = LIFETIME,
         clock: Callable[[], float] = time.time,
+        closing: Callable[[], None] | None = None,
     ) -> None:
         self.store = store
+        self._closing = closing
         self.tokens = tokens
         self.hasher = hasher if hasher is not None else PasswordHash.recommended()
         self.lifetime = lifetime
         self.clock = clock
         # What a wrong name is compared with, so that it takes as long as a wrong key.
         self._dummy = self.hasher.hash(self.new_key())
+
+    # -- an identity in a directory ----------------------------------------------------
+
+    @classmethod
+    def create(cls, directory: str | Path) -> Self:
+        """A new identity in *directory*, which is made, or is empty: a
+        principal store, and a new secret that only its owner can read."""
+        where = Path(directory)
+        where.mkdir(parents=True, exist_ok=True)
+        if any(where.iterdir()):
+            raise FileExistsError(f"{where} is not empty")
+        secret = os.open(where / SECRET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(secret, "w") as file:
+            file.write(Tokens.new_secret())
+        SqlitePrincipalStore.create(where / PRINCIPALS).close()
+        return cls.open(where)
+
+    @classmethod
+    def open(cls, directory: str | Path) -> Self:
+        """The identity in *directory*, which ``create`` made.  The
+        directory of a knowledge service has one too."""
+        where = Path(directory)
+        if not (where / SECRET).is_file():
+            raise FileNotFoundError(f"{where} has no identity: it has no {SECRET}")
+        store = SqlitePrincipalStore.open(where / PRINCIPALS)
+        return cls(store, Tokens((where / SECRET).read_text().strip()), closing=store.close)
+
+    def close(self) -> None:
+        """Close the store, when this identity opened it."""
+        if self._closing is not None:
+            self._closing()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        self.close()
 
     def new_key(self) -> str:
         """A key for a principal that names none: 32 random bytes, as

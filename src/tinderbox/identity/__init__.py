@@ -19,12 +19,21 @@ small on purpose: no sign-up, no token that renews another.
 the first, in a file of its own.  ``docs/identity.md`` has the rules, the
 choices and the limits.
 
+An identity can live in a directory of its own, for a deployment that has
+no knowledge service to keep it:
+
+    python -m tinderbox.identity create who
+    python -m tinderbox.identity add who alice              # prints the key, this once
+    python -m tinderbox.identity bind who alice Refund/support
+
 This piece imports PyJWT and pwdlib.  It imports no other piece.
 """
 
 from tinderbox.identity.identity import (
     ALGORITHM,
     LIFETIME,
+    PRINCIPALS,
+    SECRET,
     BadCredentials,
     BadToken,
     Claims,
@@ -43,5 +52,5 @@ from tinderbox.identity.store import PrincipalStore
 
 __all__ = [
     "ALGORITHM", "BadCredentials", "BadToken", "Claims", "Identity", "LIFETIME", "NameTaken", "NotAPrincipalStore", "NotBound", "NotSignedIn",
-    "Principal", "PrincipalStore", "RoleNeeded", "SqlitePrincipalStore", "Token", "Tokens", "UnknownPrincipal",
+    "PRINCIPALS", "Principal", "PrincipalStore", "RoleNeeded", "SECRET", "SqlitePrincipalStore", "Token", "Tokens", "UnknownPrincipal",
 ]

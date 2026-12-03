@@ -2,18 +2,19 @@
 
 flint-lang's engine is pure: it is handed a record and gives an answer. A host is what keeps the records. It is the second piece of Tinderbox. It imports flint-lang and the standard library, and it takes any log that has `append` and `read`.
 
-**Status, 2026-12-02:** built. Richard has not reviewed the rules, nor the choices below.
+**Status, 2026-12-03:** built on 2026-12-02. On 2026-12-03 the records moved from the memory of the process to a state store, on Richard's word ("Read model is moving from in-memory to a store on the host"; "Build it"); see "The state" below. Richard has not reviewed the rules, nor the choices below.
 
 ## What it does
 
 ```python
-host = Host(log, [(protocol, "customer"), (protocol, "support")])    # the roles that this host takes
+host = Host(log, [(protocol, "customer"), (protocol, "support")], state)   # the roles that this host takes, and where it keeps their records
 
 host.opening(hash, "customer", seed=None)    # the turn that begins an enactment, or None
 host.submit("customer", transaction)         # the engine decides; an accepted message is in the log
 host.turns(hash, "support")                  # a turn for each enactment: its templates, and the role's record
 host.receive(sent)                           # a message from another host
-host.records(hash, "support")                # one record for each enactment
+host.record(hash, "support", keys)          # the record of one enactment
+host.records(hash, "support")               # one record for each enactment; it reads them all
 
 dispatcher = Dispatcher(host, log, fillers)  # ask the fillers as the log says
 for asked in dispatcher.run(): ...           # to the end of the log
@@ -21,7 +22,7 @@ for asked in dispatcher.run(): ...           # to the end of the log
 
 A host keeps **one record for each role and each enactment**, as flint-lang's peers do. That holds also for two roles that one host takes: a message from one to the other is sent from the one record and received in the other. So a role can send the same on a host that it shares as on a host of its own, and moving a role to another host changes no answer.
 
-A record is not stored. Each message that the engine accepts is an entry in the log, and a record is the entries of its role and its enactment, taken in again when the host starts.
+The log is what is true: each message that the engine accepts is an entry in it. The record of each role in each enactment is kept beside it, in a **state store**, where the host reads it by its key. The store is made from the log and can be made again from it.
 
 ## The turn
 
@@ -79,6 +80,83 @@ The host writes both, as it writes each entry: `Host.park`, `Host.release`. `Hos
 
 An entry of a turn changes no record.
 
+## The state
+
+Richard, 2026-12-03, of a restart that read the whole log: "I just don't want full scans on startup. I'd like to have many millions of records. This is an append only system where the log is the source of truth. Full retention, no compaction." And, when the records in memory were named as what stood in the way: "we can't have them accumulate in memory, and putting them on disk doesn't change the semantics. It's something we should have done anyway."
+
+A log is ordered by time, and a host is asked by enactment: a filled template names its enactment by its keys, and the host needs the record of that one. So the host has a read model beside the log.
+
+```text
+ submit / receive / park / release              turn, record, opening      one row, by its key
+        │                                       turns                      the rows in which a role can send
+        ▼                                       parked                     the rows with a parked turn
+   the engine decides on the row's record
+        │
+        ▼
+   log.append(entry)             the source of truth
+        │
+        ▼
+   state.write(rows, mark)       the read model: once for each call, after its entries; safe to lose
+```
+
+**Words.** An *entry* is what the log holds. A *record* is flint-lang's: the state of one role in one enactment. A *row* is a record in the state store, with what the host keeps beside it.
+
+| Member of a row | |
+|---|---|
+| `protocol`, `role`, `enactment` | Its key. `enactment` is the canonical JSON of the value of each entry key. |
+| `record` | flint-lang's record of the role, whole. It is put in the place of the one before at each write. |
+| `open` | Whether the role can send in it now. The engine says so when the row is written. |
+| `parked`, `parked_at` | The parked turn, and the offset of its entry. |
+
+| Member of the mark | |
+|---|---|
+| `offset` | The offset of the next entry of the log, which the rows do not have yet. |
+| `digest` | A digest of the entry before it. By it a state is known to be of this log. |
+| `roles` | The roles that the host takes, by the hash of their protocol. |
+| `delivered` | The offset below which each send was offered to its receiver. It is `offset` but for a host that stopped between a send and its delivery, or in the middle of a start. |
+
+The port is `StateStore`: `mark`, `get`, `rows`, `open_rows`, `parked`, `write`, `close`. Two stores have it.
+
+| Store | Where the rows are | A host on it starts by |
+|---|---|---|
+| `MemoryState` | In the process. It is what a host has when it is given no state. | Reading its log from the start |
+| `SqliteState` | One table in a SQLite file of its own | Reading from its log what the log has got since |
+
+**At a start.** The host reads the entry before the mark, to know the log; then each entry from the mark on, into the record of its role; then it offers each send from `delivered` on to its receiver, which says `duplicate` when it has it. The state is written once for each 500 entries on the way, so a state that is made again from a long log never has more than that in memory.
+
+**One write for each call, after its entries.** So a host that is killed at any point comes back to what an unbroken run has:
+
+| The process dies | The log has | At the next start |
+|---|---|---|
+| Before the entry | Nothing | Nothing happened |
+| After the send, before its delivery | The send | The send is read into its sender's record and offered to its receiver |
+| After both entries, before the write of the state | Both | Both are read; the receiver says `duplicate` |
+| After the write of the state | Both | Nothing to do |
+
+`tests/host/test_host_state.py` kills a run before each of its entries and before each write of its state, and compares the rows.
+
+**A state that does not fit is refused, and not made again** (`StateDoesNotFit`): it is of a host with other roles, the log ends before its mark, or the entry before its mark is another one. The second means that the log lost entries, and the log is what is true; a host that quietly made the state again would hide that. Whoever knows that the state is the wrong one deletes the file, and the next start makes it from the log.
+
+**Measured by hand, 2026-12-03,** on this machine, with a thousand returns that ran to their end: 9,336 entries.
+
+| | Records in memory | Records in a state file |
+|---|---|---|
+| A start | 834 ms: 9,336 entries read | 0.17 ms: one entry read |
+| The run, for each entry | 140 µs | 157 µs |
+| A dispatcher made on it | walks the open rows | 0.08 ms |
+| A new state made from the log | | 0.90 s, about 96 µs an entry |
+
+The files were 3.4 MB for the log and 2.5 MB for the state. A start in memory was 0.45 s before this build: a row now also says whether its role can send, which the engine is asked at each write.
+
+| Rule | |
+|---|---|
+| STATE-1 | A row is what was last written for its key, whole. The key is the protocol, the role and the enactment. |
+| STATE-2 | The rows of a role are in the order in which its enactments began here; a row that is written again keeps its place. The rows in which a role can send, and the rows with a parked turn in the order in which they were parked, are each read alone. |
+| STATE-3 | A write puts its rows and its mark together. Each member of the mark is kept. |
+| STATE-4 | A new store has no mark. A store is found again as it was written. |
+| STATE-5 | For the SQLite store: a write that fails leaves the rows and the mark as they were. For the store in memory: a row that is kept is the store's own. |
+| STATE-6 | For the SQLite store: the file is made once, and only a file that is a state is opened. |
+
 ## The rules
 
 `tests/host/test_host.py` has a test for each, with the same number.
@@ -104,6 +182,11 @@ An entry of a turn changes no record.
 | HOST-17 | Several threads can call one host. Each call is whole: a send and its delivery are next to each other in the log. |
 | HOST-18 | A parked turn and its release are entries, and a host that starts again has the same parked turns. A message in the record of the role, sent or received, ends a parked turn. A turn of an enactment that the role has no record of is not parked. |
 | HOST-19 | A host refuses an entry of a turn that does not fit: another kind, other members, a protocol or an enactment that it does not have, or a release of a turn that is not parked. |
+| HOST-20 | A host on a state reads its log from where the state is: one entry, the one before the mark, when the state is level with the log. It has the records of the host that wrote the state, and writes nothing. A state that is behind is caught up, and a new state is made from the whole log; a state that was made so is taken at the next start. |
+| HOST-21 | A host that is killed before any of its entries, before any write of its state, or at any step of a start, comes back to the rows of an unbroken run, with each message sent once and the state level with the log. |
+| HOST-22 | A send that was not delivered is owed: the mark says from where. The next start offers each send from there on, also while it catches its state up in steps and when it is killed in the middle of the offering. |
+| HOST-23 | A state that is not of this log and these roles is refused with `StateDoesNotFit`, and nothing changes: other roles, a log that ends before the mark, another entry before the mark. |
+| HOST-24 | `turn`, `record` and `opening` read one row, and `turns` reads the rows in which the role can send and no other. A row says that its role can send exactly when the engine does. `records` reads every row of a role. |
 
 ## Dispatch by the log
 
@@ -147,6 +230,7 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-20 | A change of the record is a new turn: what failed before is not counted. |
 | DISP-21 | A turn that waits to be asked again is dropped when its record changes: the role is asked for the new record. |
 | DISP-22 | A parked turn is a new turn when its record changes: it is not parked any more, and the role is asked. |
+| DISP-23 | A dispatcher that begins reads the rows in which a role can send and the parked ones, and no other row. |
 
 ### A turn that failed
 
@@ -199,7 +283,7 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 
 ### Known limits
 
-- **A release is made in the process of the host.** Whoever reads the log can list the parked turns: `python -m tinderbox.log read` shows the entries. There is no command that releases one from outside, because the log has one writer.
+- **A release is made in the process of the host.** From outside it, an operator's `POST /parked/release` reaches the runtime while it runs, and `python -m tinderbox.runtime release` is for a deployment that does not run ([runtime.md](runtime.md)).
 - **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its filler answers.
 - **No two asks at the same time.**
 - **A transaction that is not accepted waits** (the third choice above). It is not a failed turn, and the policy does not ask for it again.
@@ -233,12 +317,24 @@ Each is for Richard to change.
 | A call that is not the role's is an error, not an outcome. | An outcome is the engine's word. flint-lang's driver does the same. |
 | The host does not say whether an enactment is done. | See below. |
 | The dependency on flint-lang is not in `pyproject.toml`. | The name `flint` on a package index is not ours. flint-lang is installed from its checkout. |
+| The records are rows of a state store, written after the entry (2026-12-03). | See "The state". The log stays the one write whose loss matters. The cost: each call is one write more, and a row also says whether its role can send, which the engine is asked at each write. |
+| The record of a row is put in the place of the one before, whole. | It is what the engine hands back, and a read is one row. The cost: an enactment of n messages writes its record n times, so the bytes grow with the square of n. |
+| One write of the state for each call of the host, after the entries of the call. | Then each point at which a process can die comes out as an unbroken run, with one number for what is owed. The cost: within a call the host holds the rows that the call changed. |
+| The state file is not synced at each write. | It is safe to lose: a state that is behind is caught up. It cannot be ahead of a log that is synced. |
+| A state that does not fit is refused, not made again. | See above. The cost: after a log is restored from a backup, the operator deletes the state by hand. |
+| A state is of a log and of a set of roles. | The rows of a host with five roles are not the rows of one with two. The cost: a deployment that takes one role more starts from a new state. |
+| A host with no state keeps its rows in memory. | Each test and each example of before runs as it did. The cost: the default reads the whole log at a start. |
+| No rows are kept in memory between two calls. | Measure first: a read by key was 80 µs at the first call. |
 
 ## Known limits
 
 - **A second writer is found, not prevented.** The entry that shows it is already in the log, at the other writer's back. HOST-13 then refuses the log at the next start if a record does not take that entry.
-- **Who calls is not checked.** `submit` checks that the role sends the message. It does not know who the caller is. That is open point 6 of the founding note.
-- **Every record is in memory, and a start reads the whole log.**
+- **Who calls is not checked here.** `submit` checks that the role sends the message. It does not know who the caller is. The runtime does, for a caller from outside: a token for a role acts as that role, and the entry says who sent it ([runtime.md](runtime.md), "Somebody from outside").
+- **With no state store, every record is in memory, and a start reads the whole log.** That is `MemoryState`, the default.
+- **`host.undelivered` is since the host was made.** A host on a state does not offer again a send from before its mark, so what a receiver did not take in an earlier process is not listed again.
+- **A state knows its log by one entry,** the one before its mark. Two logs that are equal up to there are the same log to it, and they have the same rows up to there.
+- **Making a state again reads the whole log.** About 96 µs an entry as measured: some minutes for ten million entries. It is the one full read.
+- **A finished enactment keeps its row.** Full retention: the row is not read again, and it is not dropped.
 - **A message to a role of another host is sent and goes nowhere.** It is an entry of the kind `sent`; carrying it is step 7. The test of HOST-8 carries by hand.
 - **A message between two roles of one host that the receiver does not take** is kept in `host.undelivered` and returned by `submit`. For a protocol that is shown safe there is none (flint-lang's `UNI-2`). There is no test of it.
 

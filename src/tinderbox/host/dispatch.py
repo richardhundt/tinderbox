@@ -157,7 +157,6 @@ class Dispatcher:
                 raise ValueError(f"the filler of '{role}' of protocol '{protocol.name}' is not a function")
             if (protocol.content_hash, role) in self._fillers:
                 raise ValueError(f"'{role}' of protocol '{protocol.name}' has two fillers")
-            host.records(protocol.content_hash, role)  # the host takes the role, or this is an error
             self._fillers[(protocol.content_hash, role)] = filler
             self._entry_keys[protocol.content_hash] = sorted(protocol.entry_keys())
         # For each enactment of a role, the end of the log when its filler was last asked.

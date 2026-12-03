@@ -1,0 +1,48 @@
+"""The tools that are offered to the roles which an agent fills.
+
+    with toolsets.offer(["Refund/support"], KnowledgeTools(service)):
+        toolsets.of("Refund/support")          # [the knowledge tools]
+
+Whatever has tools offers them to roles, and the agent of a role is made
+with what was offered to it.  So an agent names no tools, and what brings
+tools knows no agent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+
+from pydantic_ai.toolsets import AbstractToolset
+
+from tinderbox.fillers import TurnContext
+from tinderbox.runtime.runtime import Runtime
+
+
+class Toolsets:
+    """Toolsets of Pydantic AI, each offered to some roles of a runtime."""
+
+    def __init__(self, runtime: Runtime) -> None:
+        self.runtime = runtime
+        self._offered: dict[str, list[AbstractToolset[TurnContext]]] = {}
+
+    @contextmanager
+    def offer(self, roles: Iterable[str], toolset: AbstractToolset[TurnContext]) -> Iterator[None]:
+        """Offer *toolset* to each of *roles*, until the block is left.  A
+        role that the runtime does not have is ``UnknownRole``, and then
+        nothing is offered."""
+        names = list(dict.fromkeys(roles))
+        for name in names:
+            self.runtime.role(name)
+        for name in names:
+            self._offered.setdefault(name, []).append(toolset)
+        try:
+            yield
+        finally:
+            for name in names:
+                self._offered[name].remove(toolset)
+
+    def of(self, role: str) -> list[AbstractToolset[TurnContext]]:
+        """What is offered to *role* now, in the order of the offers."""
+        self.runtime.role(role)
+        return list(self._offered.get(role, []))

@@ -17,6 +17,9 @@ from flint.model.protocol import Protocol
 from tinderbox.host import FORM, Asked, Dispatcher, Host, LogDoesNotFit, NotAlone
 from tinderbox.log import SqliteLog
 
+# Each test runs with its hosts on the rows in memory, and again with them on a state in a SQLite file.
+pytestmark = pytest.mark.usefixtures("on_each_state")
+
 ROLES = ("customer", "support", "carrier", "payments", "finance")
 
 

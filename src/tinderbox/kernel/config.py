@@ -126,15 +126,26 @@ def load(path: str | Path, *patches: str | Path) -> list[Entry]:
     return entries
 
 
+def member(name: str) -> Any:
+    """What ``module:name`` names: a member of a module.  A plugin's
+    settings name a function of the deployment's own this way."""
+    module, colon, of = name.partition(":")
+    if colon == "" or module == "" or of == "":
+        raise BadEntry(f"'{name}' is not of the form module:name")
+    try:
+        return getattr(importlib.import_module(module), of)
+    except (ImportError, AttributeError) as error:
+        raise BadEntry(f"there is no '{name}': {error}") from error
+
+
 def resolve(name: str) -> type[Plugin[Any]]:
     """The plugin of a name: ``module:Class``, or an entry point of the
     group ``tinderbox.plugins``."""
     if ":" in name:
-        module, _, member = name.partition(":")
         try:
-            found = getattr(importlib.import_module(module), member)
-        except (ImportError, AttributeError) as error:
-            raise BadEntry(f"there is no plugin '{name}': {error}") from error
+            found = member(name)
+        except BadEntry as error:
+            raise BadEntry(f"there is no plugin '{name}': {error.__cause__ or error}") from error
     else:
         known = {point.name: point for point in entry_points(group=GROUP)}
         if name not in known:

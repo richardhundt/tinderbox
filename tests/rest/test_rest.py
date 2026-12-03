@@ -130,7 +130,9 @@ def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_
     assert said["token_type"] == "bearer" and said["role"] == "owner" and 1790 <= said["expires_in"] <= 1800
     header = {"Authorization": f"Bearer {said['access_token']}"}
     me = app.get("/me", headers=header).json()
-    assert (me["principal"], me["role"], me["scopes"]) == ("owner", "owner", ["*:*", "grants:*", "ontology:*", "principals:*"])
+    assert (me["principal"], me["role"]) == ("owner", "owner") and sorted(me) == ["expires", "principal", "role"]
+    # What the role may do to the knowledge base is asked of the knowledge routes.
+    assert app.get("/scopes", headers=header).json() == ["*:*", "grants:*", "ontology:*", "principals:*"]
     # A wrong key and a name that there is not: 401 in the same words, with the header that OAuth2 asks for.
     for name, wrong in (("owner", "not the key"), ("nobody", owner_key)):
         refused = app.post("/token", data={"username": name, "password": wrong})
@@ -214,7 +216,7 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     }
     open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
     assert open_routes == ["POST /token"]
-    assert len(spec["paths"]) == 17
+    assert len(spec["paths"]) == 18 and spec["info"]["title"] == "Tinderbox knowledge server"
     # Each body and answer is a model with a name.
     for name in ("Entity", "Link", "Found", "Ontology", "Put", "Patch", "Grant", "Keyed", "TokenAnswer", "Me", "PrincipalAnswer"):
         assert name in spec["components"]["schemas"], name

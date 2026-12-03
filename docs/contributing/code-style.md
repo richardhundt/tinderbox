@@ -119,6 +119,27 @@ async def get(type: str, id: str, seen: Seen) -> Entity:
 - It hands over and returns. An `if` that refuses belongs in the service.
 - An error becomes a status in one table, `rest/errors.py`.
 
+## Commands
+
+Richard, 2026-12-03: "For the CLI commands, let's use `Typer`. We're going modern Python, are all in on Pydantic, so we might as well be kool kids compliant there too. It reads nicer too."
+
+A package that is run from a shell has its commands in `__main__.py`, as a Typer app: one function for each command, its arguments and options as `Annotated` parameters, its docstring as the help.
+
+```python
+app = typer.Typer(help="A durable list of JSON values.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
+
+Where = Annotated[Path, typer.Argument(help="The SQLite file of the log.")]
+
+@app.command()
+def read(path: Where, start: Annotated[int, typer.Option("--from", help="The offset of the first entry to print.")] = 0) -> None:
+    """Print the entries from an offset."""
+```
+
+- **`main(arguments)` gives the code that the shell gets.** 0; 1, with what was wrong in one line on the standard error, `FileNotFoundError: no log at x`; 2, in Typer's own words, for a command that is written wrong. A command raises the error of the package; `main` names the classes that are said in one line. A test calls `main([...])`.
+- **`pretty_exceptions_show_locals=False`, always.** Typer's trace of an error that nobody caught can show the local variables, and a command has keys among them.
+- **Only `__main__.py` imports Typer,** and no other module imports `__main__`. A package that is used as a library needs no Typer, a piece above all. `tests/test_pieces.py` holds it.
+- **These commands work on the files of a deployment and ask for no token.** They are the operator's, on the machine. A command that talks to a running deployment over HTTP is another thing; see "Not settled".
+
 ## Tests
 
 ```python
@@ -139,3 +160,4 @@ async def test_gate_3_a_role_that_no_loaded_protocol_has_is_refused(gate: Gate) 
 
 - **A formatter and a line length.** None is configured. Lines run long where a statement reads as one.
 - **`from conftest import` in `tests/fillers`.** It is the pattern that the other test folders dropped.
+- **`tb`, a command for operations.** Named by Richard on 2026-12-03 and not built: "I'd like to have a `tb` CLI eventually too for operations that we can extend easily. This would talk to the REST endpoint though, so the REST surface starts shaping into a control plane. So `tb serve` and `tb auth login` which stores a token. The usual kubernetes style patterns." And how he has built such a thing before: "first build an SDK which wraps the HTTP surface and then implement the CLI in terms of the SDK". So the order is an SDK over the HTTP surface, then `tb` as Typer commands over the SDK. **Where the SDK lives is decided** (Richard, the same day: "Anything speak against `tinderbox.sdk`? I guess you may want to install it without any dependency on the rest of the package."; to Claude's recommendation: "Agreed."): the import package `tinderbox.sdk`, in a distribution of its own in this repository, so that it installs with `httpx` and Pydantic and nothing else; a piece by the import rule, since it imports no other package of Tinderbox. Still open: whether its models are its own, held to the server's OpenAPI document by a test, or the server's; and `tb serve`, which needs the kernel and would be added to `tb` by the server's distribution through an entry point.

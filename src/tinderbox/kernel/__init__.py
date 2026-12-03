@@ -20,8 +20,9 @@ add plugins (see Cordis from DeepSeek)"):
 - a **context** is what a plugin is handed: what it does through it is
   undone when the plugin is unmounted.
 
-The kernel mounts when it starts and unmounts when it stops.  It replaces
-no plugin while it runs, and it does not keep a plugin from anything: a
+The kernel mounts when it starts and unmounts when it stops; the tasks of
+its plugins end before any plugin is unmounted.  It replaces no plugin
+while it runs, and it does not keep a plugin from anything: a
 plugin is code of the deployment's own choosing, in the same process.
 
 This is a piece: it imports no other package of Tinderbox, and no piece
@@ -32,11 +33,11 @@ the limits.
 It imports Pydantic, for a plugin's settings, and PyYAML.
 """
 
-from tinderbox.kernel.config import GROUP, BadEntry, Entry, beside, laid_over, load, patched, plugins, read, resolve
+from tinderbox.kernel.config import GROUP, BadEntry, Entry, beside, laid_over, load, member, patched, plugins, read, resolve
 from tinderbox.kernel.kernel import GRACE, Clash, Cycle, Kernel, NothingToRun, NotProvided, Unmet
 from tinderbox.kernel.plugin import Context, NotDeclared, Plugin, PluginConfig
 
 __all__ = [
     "BadEntry", "Clash", "Context", "Cycle", "Entry", "GRACE", "GROUP", "Kernel", "NotDeclared", "NotProvided", "NothingToRun", "Plugin", "PluginConfig", "Unmet",
-    "beside", "laid_over", "load", "patched", "plugins", "read", "resolve",
+    "beside", "laid_over", "load", "member", "patched", "plugins", "read", "resolve",
 ]

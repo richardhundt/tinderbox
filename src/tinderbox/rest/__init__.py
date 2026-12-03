@@ -1,7 +1,11 @@
-"""The knowledge service over HTTP, on FastAPI.
+"""Tinderbox over HTTP, on FastAPI: the knowledge service, and the runtime.
 
-    app = create_app(lambda: KnowledgeService.open("deployment"))
+    app = create_app(lambda: KnowledgeService.open("deployment"))     # a knowledge server from a directory
     python -m tinderbox.rest deployment --port 8765
+
+As plugins, the app has sign-in and the routes of whichever of the two a
+deployment names: ``knowledge-routes`` over the knowledge service,
+``runtime-routes`` over the runtime.
 
 This is a surface.  It takes what a request sent, hands it to the service,
 and answers with what the service gave: Pydantic models in and out, so the
@@ -16,12 +20,13 @@ rules.
 
 A plugin adds routes of its own through ``RestApp`` (``plugin.py``): ``Rest``
 provides it, and ``WebServer`` serves the app with every plugin's routes.
+Signing in is identity's, whatever the routes are over.
 
-It imports the service, the kernel, and of the other pieces their data and
+It imports the two services, the kernel, and of the pieces their data and
 their errors.  Nothing imports it.
 """
 
 from tinderbox.rest.app import app_over, create_app
-from tinderbox.rest.plugin import Rest, RestApp, WebServer, WebServerConfig
+from tinderbox.rest.plugin import IdentityConfig, IdentityOf, KnowledgeRoutes, Rest, RestApp, RestConfig, RuntimeRoutes, WebServer, WebServerConfig
 
-__all__ = ["Rest", "RestApp", "WebServer", "WebServerConfig", "app_over", "create_app"]
+__all__ = ["IdentityConfig", "IdentityOf", "KnowledgeRoutes", "Rest", "RestApp", "RestConfig", "RuntimeRoutes", "WebServer", "WebServerConfig", "app_over", "create_app"]

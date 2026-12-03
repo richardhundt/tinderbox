@@ -124,3 +124,20 @@ class Fails(Recorded):
 
 class NotAPlugin:
     """A class that is no plugin."""
+
+
+class Kind[C: StoreConfig = StoreConfig](Plugin[C]):
+    """A base of several plugins, written with a parameter for the
+    settings of each."""
+
+
+class WideConfig(StoreConfig):
+    width: int = 1
+
+
+class Wide(Kind[WideConfig]):
+    """A plugin of that base, with settings of its own."""
+
+
+def a_function() -> str:
+    return "called"

@@ -12,10 +12,14 @@ from flint.engine import Engine
 from flint.model.protocol import Protocol
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset
 
 from tinderbox.fillers import TurnContext
+from tinderbox.host import StateStore
+from tinderbox.log import Log
+from tinderbox.runtime import AgentRole, ProtocolRuntime, Runtime
 
 SHOP: dict[str, Any] = {
     "entity_types": [
@@ -106,3 +110,56 @@ async def called(tools: AbstractToolset[TurnContext], context: TurnContext, tool
             if isinstance(part, (ToolReturnPart, RetryPromptPart)):
                 return script, part
     raise AssertionError("the tool was not called")
+
+
+# -- a deployment of a test ---------------------------------------------------------
+
+
+class QuickRuntime(ProtocolRuntime):
+    """The runtime plugin, with a short ``idle``: a run that is stopped
+    while it waits leaves a thread that waits that long."""
+
+    def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
+        return Runtime(log, protocols, state=state, policy=self.policy(), operators=self.config.operators, idle=0.05)
+
+
+class Reads:
+    """A model at support that reads the knowledge base before it
+    decides: which types it may read, then the policy of the shop.  Asked
+    to decide, it approves a return and refunds it.  It keeps what each
+    tool gave it."""
+
+    def __init__(self) -> None:
+        self.returned: list[tuple[str, Any]] = []
+        self.failed: list[tuple[str, Any]] = []
+        self.model = FunctionModel(self._answer)
+
+    def _answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        held = info.model_request_parameters.output_object
+        if held is None:
+            returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+            if len(returns) == 0:
+                return calls("knowledge_types")
+            if len(returns) == 1:
+                return ModelResponse(parts=[ToolCallPart("knowledge_get", {"type": "Policy", "id": "returns"}, tool_call_id="policy"), ToolCallPart("knowledge_get", {"type": "Ticket", "id": "T-1"}, tool_call_id="ticket")])
+            self.returned.extend((part.tool_name, part.content) for part in returns)
+            self.failed.extend((str(part.tool_name), part.content) for message in messages for part in message.parts if isinstance(part, RetryPromptPart))
+            return says("I have read the policy.")
+        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        message = "Approve" if "Approve" in offered else "Refund"
+        keys = {name: schema["const"] for name, schema in offered[message]["properties"]["keys"]["properties"].items()}
+        out = {"decision": "approved", "label": f"DHL-RET-{keys['returnId']}"} if message == "Approve" else {"amount": "89.90"}
+        return sends(message, out)(info)
+
+
+READS = Reads()
+"""The model of ``ReadingSupport``.  A test that reads it makes it anew
+first."""
+
+
+class ReadingSupport(AgentRole):
+    """The agent plugin, with the model of the tests in place of an
+    endpoint."""
+
+    def model(self) -> Model | str:
+        return READS.model

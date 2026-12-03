@@ -1,4 +1,4 @@
-"""The kernel (``docs/kernel.md``, KERNEL-1 to KERNEL-8)."""
+"""The kernel (``docs/kernel.md``, KERNEL-1 to KERNEL-9)."""
 
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ async def test_kernel_5_a_mount_that_fails_is_undone_with_the_ones_before_it_and
     assert "never mounted" not in events
 
 
-async def test_kernel_6_a_task_starts_when_every_plugin_is_mounted_and_ends_with_its_plugin(caplog: pytest.LogCaptureFixture) -> None:
+async def test_kernel_6_a_task_starts_when_every_plugin_is_mounted_and_ends_before_any_plugin_is_unmounted(caplog: pytest.LogCaptureFixture) -> None:
     events: list[str] = []
     began = time.monotonic()
     asked = asyncio.Event()
@@ -135,12 +135,15 @@ async def test_kernel_6_a_task_starts_when_every_plugin_is_mounted_and_ends_with
             ctx.spawn(watch)
             self.events.append(f"{ctx.id} mounted")
 
-    async with Kernel({"web": Serves(events), "store": Provides(events), "watch": Watches(events)}):
-        assert "serving after store mounted, watch mounted, web mounted" not in events
+    async with Kernel({"web": Serves(events), "store": Provides(events), "watch": Watches(events), "desk": Needs(events), "front": NeedsDesk(events)}):
+        assert "serving after front mounted, store mounted, watch mounted, web mounted" not in events
         await asyncio.sleep(0)
-        assert "serving after store mounted, watch mounted, web mounted" in events
+        assert "serving after front mounted, store mounted, watch mounted, web mounted" in events
     # With a stop, the task is asked to end and is waited for; with none, it is cancelled at once.
     assert "served" in events and "watch cancelled" in events and events[-1] == "store closed"
+    # Each task has ended before any plugin is unmounted, also a plugin that was mounted after the task's own:
+    # a task never runs on what another plugin has taken away.  The task that started last ends first.
+    assert events.index("watch cancelled") < events.index("served") < events.index("front unmounted") < events.index("desk unmounted")
     # Neither had to be given up on, and nothing waited for the grace.
     assert caplog.records == [] and time.monotonic() - began < 2
 
@@ -247,3 +250,87 @@ async def test_kernel_8_a_task_that_does_not_end_when_it_is_asked_is_cancelled_a
         ("WARNING", "the task of 'hangs' did not end within 0.05 seconds of being asked to: it is cancelled"),
         ("WARNING", "the task of 'slow' did not end within 0.05 seconds of being asked to: it is cancelled"),
     ]
+
+
+async def test_kernel_9_a_plugin_is_told_when_every_plugin_is_mounted_before_any_task_starts() -> None:
+    events: list[str] = []
+
+    class Counter:
+        """A service to which other plugins add."""
+
+        def __init__(self) -> None:
+            self.added: list[str] = []
+
+    class Counts(Recorded):
+        """Reads at ``ready`` what every plugin added, also the ones that are listed after it."""
+
+        provides = (Counter,)
+
+        async def mount(self, ctx: Context) -> None:
+            counter = Counter()
+            ctx.provide(Counter, counter)
+
+            def ready() -> None:
+                events.append(f"{ctx.id} ready with {', '.join(counter.added)}")
+                ctx.defer(lambda: events.append(f"{ctx.id} undid what it did when ready"))
+
+            async def run() -> None:
+                events.append("task started")
+                await asyncio.Event().wait()
+
+            ctx.ready(ready)
+            ctx.spawn(run)
+            events.append(f"{ctx.id} mounted")
+
+    class Adds(Recorded):
+        needs = (Counter,)
+
+        async def mount(self, ctx: Context) -> None:
+            ctx.get(Counter).added.append(ctx.id)
+
+            async def ready() -> None:
+                await asyncio.sleep(0)
+                events.append(f"{ctx.id} ready")
+
+            ctx.ready(ready)
+            events.append(f"{ctx.id} mounted")
+
+    async with Kernel({"counts": Counts(events), "one": Adds(events), "two": Adds(events)}):
+        # Each is told in the order of mounting, after the last mount and before the first task; a call may be a coroutine.
+        assert events == ["counts mounted", "one mounted", "two mounted", "counts ready with one, two", "one ready", "two ready"]
+        await asyncio.sleep(0)
+        assert events[-1] == "task started"
+    # What a plugin did through its context when it was told is undone at unmount, like the rest.
+    assert events[-1] == "counts undid what it did when ready"
+
+    # A call that fails is as a mount that fails: no task starts, everything is unmounted, and the error is raised.
+    failing = [True]
+
+    class NotReady(Recorded):
+        needs = (Counter,)
+
+        async def mount(self, ctx: Context) -> None:
+            def ready() -> None:
+                events.append(f"{ctx.id} asked whether it is ready")
+                if failing[0]:
+                    raise ValueError("two fillers for one role")
+
+            ctx.ready(ready)
+            ctx.defer(lambda: events.append(f"{ctx.id} unmounted"))
+
+    events.clear()
+    kernel = Kernel({"counts": Counts(events), "broken": NotReady(events), "after": Adds(events)})
+    with pytest.raises(ValueError, match="two fillers for one role"):
+        await kernel.run()
+    assert "task started" not in events and "after ready" not in events and "broken unmounted" in events
+    with pytest.raises(NotProvided):
+        kernel.get(Counter)
+    # A call is made once for each start: one that was kept for a start that failed is not made at the next,
+    # and neither is one of a start that went well.
+    failing[0] = False
+    for _ in range(2):
+        events.clear()
+        async with kernel:
+            await asyncio.sleep(0)
+        assert events.count("broken asked whether it is ready") == 1 and events.count("counts ready with after") == 1 and events.count("after ready") == 1
+        assert events.count("task started") == 1

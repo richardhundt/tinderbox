@@ -1,16 +1,26 @@
 """The HTTP surface as plugins.
 
     - id: rest
-      name: rest
+      name: rest                    # the app, and signing in
+    - id: turns
+      name: runtime-routes          # the routes over the runtime
+    - id: knowledge-routes
+      name: knowledge-routes        # the routes over the knowledge service
     - id: webserver
       name: webserver
       config:
         host: 127.0.0.1
         port: 8765
 
-``Rest`` provides ``RestApp``, to which another plugin adds its routes.
-``WebServer`` serves it with uvicorn, once every plugin is mounted, so
-that the app it serves has the routes of each.
+``Rest`` provides ``RestApp``: the app with its sign-in, to which another
+plugin adds its routes and shares the service that they are over.  Which
+routes a deployment has is which plugins it names.  ``WebServer`` serves
+the app with uvicorn, once every plugin is mounted, so that it has the
+routes of each.
+
+Signing in needs an ``Identity``.  The knowledge server provides the one
+of its directory; ``IdentityOf`` provides one from a directory of its
+own, for a deployment with no knowledge server.
 """
 
 from __future__ import annotations
@@ -18,48 +28,117 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import APIRouter, FastAPI
 
+from tinderbox.identity import Identity
 from tinderbox.kernel import Context, Plugin, PluginConfig
-from tinderbox.rest.app import app_over
+from tinderbox.rest import turns
+from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
+from tinderbox.runtime import Runtime
 from tinderbox.service import KnowledgeService
 
 
 class RestApp:
-    """The app of the knowledge service, to which routes are added.  The
-    app is built when it is asked for, with the routes that are there
-    then."""
+    """The app of a deployment, to which routes are added.  The app is
+    built when it is asked for, with the routes that are there then."""
 
-    def __init__(self, service: KnowledgeService) -> None:
-        self.service = service
+    def __init__(self, identity: Identity, *, title: str = TITLE, summary: str = SUMMARY) -> None:
+        self.identity = identity
+        self.title = title
+        self.summary = summary
         self.routers: list[APIRouter] = []
+        self.services: dict[type, object] = {}
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
         """Add *router* to the app, until the block is left.  A route is
-        behind a token when it takes one of ``Seen``, ``Admin`` or
-        ``Caller`` of ``tinderbox.rest.deps``."""
+        behind a token when it takes a dependency of ``tinderbox.rest.deps``:
+        ``Caller`` for who is asking, ``Seen`` and ``Admin`` over the
+        knowledge service, ``AsRole`` and ``AsOperator`` over the runtime."""
         self.routers.append(router)
         try:
             yield
         finally:
             self.routers.remove(router)
 
+    @contextmanager
+    def share[T](self, kind: type[T], service: T) -> Iterator[None]:
+        """Have the routes of the app be over *service* where they ask for
+        a *kind*, until the block is left.  One service of a kind."""
+        if kind in self.services:
+            raise ValueError(f"the app has a {kind.__name__} already")
+        self.services[kind] = service
+        try:
+            yield
+        finally:
+            self.services.pop(kind, None)
+
     def build(self) -> FastAPI:
-        """The app, with its own routes and each router that was added."""
-        return app_over(self.service, routers=self.routers)
+        """The app, with its sign-in and each router that was added."""
+        return app_over(self.identity, self.services, self.routers, title=self.title, summary=self.summary)
 
 
-class Rest(Plugin):
-    """Provides the app of the knowledge service."""
+class RestConfig(PluginConfig):
+    title: str = TITLE
+    summary: str = SUMMARY
+    """What the app calls itself in its OpenAPI document."""
 
-    needs = (KnowledgeService,)
+
+class Rest(Plugin[RestConfig]):
+    """Provides the app of the deployment: sign-in, and no other route."""
+
+    needs = (Identity,)
     provides = (RestApp,)
 
     async def mount(self, ctx: Context) -> None:
-        ctx.provide(RestApp, RestApp(ctx.get(KnowledgeService)))
+        ctx.provide(RestApp, RestApp(ctx.get(Identity), title=self.config.title, summary=self.config.summary))
+
+
+class KnowledgeRoutes(Plugin):
+    """Adds the routes over the knowledge service to the app: the
+    knowledge base as a role may read and write it, and the
+    administration."""
+
+    needs = (KnowledgeService, RestApp)
+
+    async def mount(self, ctx: Context) -> None:
+        rest = ctx.get(RestApp)
+        await ctx.enter(rest.share(KnowledgeService, ctx.get(KnowledgeService)))
+        for router in KNOWLEDGE_ROUTERS:
+            await ctx.enter(rest.include(router))
+
+
+class RuntimeRoutes(Plugin):
+    """Adds the routes over the runtime to the app: a role's turns, a
+    message sent as a role, and an operator's parked turns."""
+
+    needs = (Runtime, RestApp)
+
+    async def mount(self, ctx: Context) -> None:
+        rest = ctx.get(RestApp)
+        await ctx.enter(rest.share(Runtime, ctx.get(Runtime)))
+        await ctx.enter(rest.include(turns.router))
+
+
+class IdentityConfig(PluginConfig):
+    directory: Path
+    """The directory of the identity, which `python -m tinderbox.identity
+    create` made.  A path that does not start at the root is taken from
+    the directory of the deployment file."""
+
+
+class IdentityOf(Plugin[IdentityConfig]):
+    """Provides the identity of a directory: the principals, and the
+    secret that signs their tokens.  For a deployment with no knowledge
+    server, which provides its own."""
+
+    provides = (Identity,)
+
+    async def mount(self, ctx: Context) -> None:
+        ctx.provide(Identity, await ctx.enter(Identity.open(ctx.root / self.config.directory)))
 
 
 class WebServerConfig(PluginConfig):

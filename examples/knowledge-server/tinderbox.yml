@@ -12,7 +12,9 @@
   config:
     directory: kb
 - id: rest
-  name: rest
+  name: rest                 # the app, and signing in, by the identity of the knowledge server
+- id: knowledge-routes
+  name: knowledge-routes     # the routes over the knowledge service
 - id: about
   name: about:About
   config:

@@ -15,9 +15,15 @@ from fastapi import APIRouter, Body, Query, Request
 from pydantic import JsonValue
 
 from tinderbox.knowledge import Change, Entity, Found, Link, Ontology, Ref, Unfit, parse_query_params
-from tinderbox.rest.deps import Seen
+from tinderbox.rest.deps import Caller, Seen, Service
 
 router = APIRouter(tags=["knowledge"])
+
+
+@router.get("/scopes")
+async def scopes(caller: Caller, service: Service) -> list[str]:
+    """The scopes of the caller's role, as they are now."""
+    return [str(one) for one in await service.scopes(caller.role)]
 
 
 @router.get("/ontology")

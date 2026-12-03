@@ -48,13 +48,14 @@ primitives:
     group: surfaces
     name: HTTP surface (FastAPI)
     summary:
-      The knowledge service over HTTP. OAuth2's password form to sign in, a
-      bearer token on every other route, Pydantic models in and out. It
-      decides nothing.
+      The knowledge service and the runtime over HTTP. OAuth2's password form
+      to sign in, a bearer token on every other route, Pydantic models in and
+      out. A deployment has the routes of what it names. It decides nothing.
     code:
       - src/tinderbox/rest/
     docs:
       - docs/server.md
+      - docs/runtime.md
     adrs: []
 
   - id: operator-cli
@@ -65,8 +66,11 @@ primitives:
       Makes a deployment, loads protocols, grants scopes, makes principals.
     code:
       - src/tinderbox/service/__main__.py
+      - src/tinderbox/runtime/__main__.py
+      - src/tinderbox/identity/__main__.py
     docs:
       - docs/server.md
+      - docs/runtime.md
     adrs: []
 
   - id: knowledge-tools
@@ -136,6 +140,20 @@ primitives:
     adrs: []
 
   # --- Protocol runtime ---------------------------------------------------
+  - id: runtime
+    group: runtime
+    name: Runtime of the protocols
+    summary:
+      The log, the host and the fillers together, with no HTTP and no store of
+      its own. A filler for each role, the dispatcher that asks them, and the
+      tools that are offered to the roles which an agent fills.
+    code:
+      - src/tinderbox/runtime/
+    docs:
+      - docs/runtime.md
+      - docs/contributing/architecture.md
+    adrs: []
+
   - id: protocol-engine
     group: runtime
     name: Protocol and engine (flint-lang)
@@ -241,6 +259,8 @@ primitives:
       - src/tinderbox/gate/sqlite.py
       - src/tinderbox/identity/store.py
       - src/tinderbox/identity/sqlite.py
+      - src/tinderbox/host/state.py
+      - src/tinderbox/host/sqlite.py
     docs:
       - docs/contributing/architecture.md
     adrs: []

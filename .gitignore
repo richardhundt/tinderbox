@@ -8,9 +8,19 @@ _venv/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.state
+*.state-wal
+*.state-shm
 
 # A knowledge base that someone made while trying the example.
 examples/knowledge-server/kb/
 
 # The secret of a deployment that someone made inside the checkout.
 token.secret
+
+# The returns desk as a deployment: its knowledge base, and this machine's own settings.
+examples/returns-desk/kb/
+examples/returns-desk/local.yml
+
+# An identity that someone made while trying the returns desk with a person at support.
+examples/returns-desk/who/

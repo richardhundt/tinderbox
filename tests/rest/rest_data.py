@@ -6,6 +6,13 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi.testclient import TestClient
+from flint.engine import Engine
+from flint.model.protocol import Protocol
+
+from tinderbox.fillers import NoMessage
+from tinderbox.host import StateStore
+from tinderbox.log import Log
+from tinderbox.runtime import ProtocolRuntime, Runtime
 
 SHOP: dict[str, Any] = {
     "entity_types": [
@@ -60,3 +67,36 @@ def signed_in(client: TestClient, name: str, key: str, role: str | None = None) 
     answer = client.post("/token", data=form)
     assert answer.status_code == 200, answer.json().get("error")
     return {"Authorization": f"Bearer {answer.json()['access_token']}"}
+
+
+# -- the returns desk, for the routes over the runtime -------------------------------
+
+MENDED: list[bool] = []
+"""Not empty when the carrier of the tests answers."""
+
+
+def waiting_carrier(turn: Any) -> Any:
+    """A carrier whose endpoint is down until a test says that it is
+    mended: a failed turn, of a kind that passes."""
+    if not MENDED:
+        raise NoMessage("carrier", "the endpoint is down")
+    return Engine.fill(next(one for one in turn["templates"] if one["message"] == "Received"), {"receivedAt": "2026-11-05T15:30:00Z"})
+
+
+def shipping_customer(turn: Any) -> Any:
+    """A customer that ships when its return is approved."""
+    found = next((one for one in turn["templates"] if one["message"] == "Ship"), None)
+    return None if found is None else Engine.fill(found, {"shippedAt": "2026-11-04T09:00:00Z"})
+
+
+def request(number: int) -> dict[str, str]:
+    """What a customer writes to begin return *number*."""
+    return {"returnId": f"R-{number}", "orderId": f"O-{number}", "item": "Trail Runner shoes, size 44", "reason": "A full size too small"}
+
+
+class QuickRuntime(ProtocolRuntime):
+    """The runtime plugin, with a short ``idle``: a run that is stopped
+    while it waits leaves a thread that waits that long."""
+
+    def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
+        return Runtime(log, protocols, state=state, policy=self.policy(), operators=self.config.operators, idle=0.05)

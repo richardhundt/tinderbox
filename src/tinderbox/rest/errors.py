@@ -12,11 +12,19 @@ from flint.model.models import RuleBroken
 from tinderbox.gate import UnknownRole
 from tinderbox.identity import NameTaken, NotSignedIn, RoleNeeded, UnknownPrincipal
 from tinderbox.knowledge import DoesNotFit, NotFound, QueryParseError, QueryValidationError
+from tinderbox.runtime import UnknownRole as NoSuchRole
+
+
+class NotThere(LookupError):
+    """What a route was asked for is not there: a turn, a record, a parked
+    turn.  The service said so with ``None``."""
 
 STATUS: list[tuple[type[Exception], int]] = [
     (NotSignedIn, 401),  # no good key, no good token
-    (PermissionError, 403),  # the scopes do not allow it; the principal may not act in the role; the role is gone
+    (PermissionError, 403),  # the scopes do not allow it; the principal may not act in the role; the role is gone, or is no role or no operator here
     (NotFound, 404),
+    (NotThere, 404),
+    (NoSuchRole, 404),  # an operator named a role that the runtime does not have
     (UnknownRole, 404),
     (UnknownPrincipal, 404),
     (NameTaken, 409),

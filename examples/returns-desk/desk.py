@@ -31,7 +31,7 @@ from flint.engine.types import Record, Template
 from flint.model.protocol import Protocol
 
 from tinderbox.host import FORM, Dispatcher, Host, Registration, Turn
-from tinderbox.log import SqliteLog
+from tinderbox.log import Log, SqliteLog
 
 DOCUMENT = Path(__file__).parent / "refund.protocol.json"
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -132,7 +132,7 @@ def begin(host: Host, of: Protocol, count: int) -> list[str]:
     return begun
 
 
-def whole(of: Protocol, log: SqliteLog) -> dict[str, Record]:
+def whole(of: Protocol, log: Log) -> dict[str, Record]:
     """For each return, the record that has each message of it in the log,
     whichever role sent or received it.  The log has a message twice when
     this host has both its sender and its receiver; the second is a

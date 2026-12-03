@@ -1,25 +1,44 @@
-"""Serve a deployment over HTTP.
+"""Serve the knowledge service of a directory over HTTP.
 
     python -m tinderbox.rest DIR --port 8765
+
+This is the short way to a knowledge server, with no deployment file.  A
+deployment file serves whatever it names: ``python -m tinderbox.kernel
+run``.  The command is Typer's.
 """
 
-import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Annotated
 
+import typer
 import uvicorn
 
 from tinderbox.rest.app import create_app
 from tinderbox.service import KnowledgeService
 
+PROGRAM = "python -m tinderbox.rest"
+
+app = typer.Typer(help="Serve the knowledge service of a directory over HTTP.", add_completion=False, pretty_exceptions_show_locals=False)
+
+
+@app.command()
+def serve(
+    directory: Annotated[Path, typer.Argument(help="A deployment that `python -m tinderbox.service create` made.")],
+    host: Annotated[str, typer.Option(help="The address to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="The port to listen on.")] = 8765,
+) -> None:
+    """Serve the knowledge service of a directory over HTTP, until it is stopped."""
+    uvicorn.run(create_app(lambda: KnowledgeService.open(directory)), host=host, port=port)
+
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m tinderbox.rest", description="Serve the knowledge service of a directory over HTTP.")
-    parser.add_argument("directory", help="a deployment that `python -m tinderbox.service create` made")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
-    options = parser.parse_args(arguments)
-    uvicorn.run(create_app(lambda: KnowledgeService.open(options.directory)), host=options.host, port=options.port)
+    """Serve, and give the code that the shell gets."""
+    try:
+        app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
+    except SystemExit as ended:
+        return ended.code if isinstance(ended.code, int) else int(ended.code is not None)
     return 0
 
 

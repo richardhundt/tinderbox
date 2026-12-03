@@ -44,10 +44,11 @@ async def test_plugin_1_a_deployment_file_mounts_the_knowledge_service_the_app_a
     # The patch beside the root was laid over it: the port is this machine's.
     assert next(entry for entry in load(example) if entry.id == "webserver").config == {"host": "127.0.0.1", "port": 8765}
     kernel = Kernel(plugins(entries), root=example.parent)
-    assert kernel.order() == ["knowledge", "rest", "about"]
+    assert kernel.order() == ["knowledge", "rest", "knowledge-routes", "about"]
     async with kernel:
         service, rest = kernel.get(KnowledgeService), kernel.get(RestApp)
-        assert len(rest.routers) == 1
+        # The two routers of the knowledge routes and the one of the deployment's own plugin, over the service that was shared with the app.
+        assert len(rest.routers) == 3 and rest.services == {KnowledgeService: service} and rest.identity is service.identity
         with TestClient(rest.build()) as client:
             header = signed_in(client, "owner", owner_key)
             # The plugin's route, with the plugin's settings, behind a token like every other.
@@ -58,7 +59,7 @@ async def test_plugin_1_a_deployment_file_mounts_the_knowledge_service_the_app_a
             assert client.put("/entities/Order/O-1", json={"price": "1.00"}, headers=header).status_code == 200
         assert (await service.knowledge.get("Order", "O-1")).properties["price"] == "1.00"
     # Unmounted: the plugin's route is taken away, the service is gone, and its stores are closed.
-    assert rest.routers == []
+    assert rest.routers == [] and rest.services == {}
     with pytest.raises(NotProvided):
         kernel.get(KnowledgeService)
     with pytest.raises(Exception, match="closed"):
@@ -98,8 +99,9 @@ async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_u
 def test_plugin_3_the_plan_of_the_example(example: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["plan", str(example)]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService",
-        "rest: Rest, needs KnowledgeService, provides RestApp",
+        "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService, Identity",
+        "rest: Rest, needs Identity, provides RestApp",
+        "knowledge-routes: KnowledgeRoutes, needs KnowledgeService, RestApp, provides nothing",
         "about: About, needs RestApp, provides nothing",
         "webserver: WebServer, needs RestApp, provides nothing",
     ]

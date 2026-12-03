@@ -11,11 +11,15 @@ read is the gate's and the service's to say, and a tool only asks.
 Each tool reads.  An agent changes the world by the one message that its
 turn sends, and by nothing else; so there is no tool here that writes.
 
+As a plugin, ``knowledge-tools`` offers them to the roles that its entry
+names; the agent of such a role is made with them (``tinderbox.runtime``).
+
 It imports the service, the fillers' turn, and Pydantic AI, whose toolset
-it is.  Nothing imports it.  ``docs/tools.md`` has the rules, the choices
+it is; its plugin imports the runtime and the kernel.  Nothing imports it.  ``docs/tools.md`` has the rules, the choices
 and the limits.
 """
 
 from tinderbox.tools.knowledge import DESCRIPTIONS, KnowledgeTools
+from tinderbox.tools.plugin import KnowledgeToolsConfig, KnowledgeToolsFor
 
-__all__ = ["DESCRIPTIONS", "KnowledgeTools"]
+__all__ = ["DESCRIPTIONS", "KnowledgeTools", "KnowledgeToolsConfig", "KnowledgeToolsFor"]

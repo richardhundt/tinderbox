@@ -1,0 +1,391 @@
+"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-9): a
+deployment of the returns desk under the kernel, over a log in a temporary
+directory.  No test reaches a model: ``runtime_data`` has the agent and
+the decision plugin with a model of the tests in place of an endpoint.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+import sqlite3
+from pathlib import Path
+import pytest
+import runtime_data
+from flint.engine import Engine
+from flint.model.models import RuleBroken
+from flint.model.protocol import Protocol
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.system_one import SystemOneModel
+from pydantic_ai.usage import UsageLimits
+from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
+
+from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
+from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
+from tinderbox.kernel import BadEntry, Context, Entry, Kernel, NotProvided, Unmet, plugins, resolve
+from tinderbox.log import Log, NotALog, SqliteLog
+from tinderbox.runtime import AgentConfig, AgentRole, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
+
+ROLES = ("customer", "support", "carrier", "payments", "finance")
+
+
+def function(role: str, name: str | None = None) -> Entry:
+    """The entry of a function of ``runtime_data`` that fills *role*."""
+    return Entry(id=role, name="function", config={"role": f"Refund/{role}", "function": f"runtime_data:{name or role}"})
+
+
+def desk(*more: Entry, roles: tuple[str, ...] = ROLES) -> list[Entry]:
+    """A deployment of the returns desk: the log, the state, the runtime,
+    a function for each of *roles*, and *more*."""
+    return [
+        Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": "desk.state"}),
+        Entry(id="runtime", name="runtime_data:QuickRuntime", config={"protocols": [str(DOCUMENT)]}),
+        *(function(role) for role in roles),
+        *more,
+    ]
+
+
+def begin(returns: int) -> Entry:
+    return Entry(id="begin", name="runtime_data:Begin", config={"returns": returns})
+
+
+async def test_role_1_the_log_plugin_provides_the_log_of_a_file_which_is_made_when_it_is_not_there(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    entries = [Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"})]
+    with caplog.at_level(logging.INFO, logger="tinderbox.runtime.plugin"):
+        async with Kernel(plugins(entries), root=tmp_path) as kernel:
+            log = kernel.get(Log)
+            assert log.append({"a": 1}) == 0
+    # The file is taken from the root of the kernel, it was made, and that is said.
+    assert (tmp_path / "desk.sqlite").is_file() and [record.getMessage() for record in caplog.records] == [f"made the log {tmp_path / 'desk.sqlite'}"]
+    # The log is closed when the plugin is unmounted.
+    with pytest.raises(sqlite3.ProgrammingError):
+        log.end()
+    # A file that is there is opened, with what it has, and nothing is said of making it.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="tinderbox.runtime.plugin"):
+        async with Kernel(plugins(entries), root=tmp_path) as kernel:
+            assert kernel.get(Log).read(0, 10)[0].value == {"a": 1}
+    assert caplog.records == []
+    # A file that is no log is not taken for one.
+    (tmp_path / "notes.sqlite").write_text("not a log")
+    with pytest.raises(NotALog):
+        await Kernel(plugins([Entry(id="log", name="sqlite-log", config={"file": "notes.sqlite"})]), root=tmp_path).start()
+
+
+async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_runs_it(tmp_path: Path) -> None:
+    shutil.copy(DOCUMENT, tmp_path / "refund.protocol.json")
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+        Entry(id="state", name="memory-state"),
+        # A document is taken from the root of the kernel.
+        Entry(id="runtime", name="runtime", config={"protocols": ["refund.protocol.json"], "retry": {"attempts": 2, "delay": 0.5}, "operators": ["operator"]}),
+    ]
+    log_and_state, runtime_entry = entries[:2], entries[2]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        runtime = kernel.get(Runtime)
+        assert runtime.roles()[0] == "Refund/carrier" and runtime.log is kernel.get(Log) and kernel.get(Toolsets).runtime is runtime
+        # The roles that operate are the ones of the entry: none, when it names none.
+        assert runtime.operators == frozenset({"operator"}) and Runtime(kernel.get(Log), []).operators == frozenset()
+        # Its host keeps its records in the state of the deployment: the state has the host's mark from its start.
+        assert kernel.get(StateStore).mark() is not None
+        # The errors of the fillers that a model drives, under the numbers of the entry; what the entry leaves out is ``RetryPolicy``'s.
+        assert runtime.policy == RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, attempts=2, delay=0.5)
+        # Its task is the run of the dispatcher, which begins when every plugin is mounted.
+        assert runtime.dispatcher is None
+        await until(lambda: runtime.dispatcher is not None)
+    assert runtime.dispatcher is None
+
+    # A document that no verdict shows safe is refused when the plugin is mounted, by flint-lang's loader.
+    unsafe = json.loads(DOCUMENT.read_text(encoding="utf-8"))
+    unsafe["head"]["verdicts"] = []
+    (tmp_path / "unsafe.json").write_text(json.dumps(unsafe))
+    kernel = Kernel(plugins([*log_and_state, Entry(id="runtime", name="runtime", config={"protocols": ["unsafe.json"]})]), root=tmp_path)
+    with pytest.raises(RuleBroken, match="is not shown safe"):
+        await kernel.start()
+    with pytest.raises(NotProvided):
+        kernel.get(Log)
+    # It needs a log and a state, and a setting that it does not have is refused.
+    with pytest.raises(Unmet, match="'runtime' needs Log"):
+        await Kernel(plugins([runtime_entry]), root=tmp_path).start()
+    with pytest.raises(Unmet, match="'runtime' needs StateStore"):
+        await Kernel(plugins([entries[0], runtime_entry]), root=tmp_path).start()
+    for config in ({"protocols": ["refund.protocol.json"], "retries": 3}, {"protocols": ["refund.protocol.json"], "retry": {"tries": 3}}, {}):
+        with pytest.raises(BadEntry, match="the settings of 'runtime'"):
+            plugins([Entry(id="runtime", name="runtime", config=config)])
+
+
+async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wrong_starts_nothing(tmp_path: Path) -> None:
+    # A role that the runtime does not have: refused when the plugin is mounted.
+    kernel = Kernel(plugins(desk(Entry(id="nobody", name="function", config={"role": "Refund/nobody", "function": "runtime_data:carrier"}))), root=tmp_path)
+    with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
+        await kernel.start()
+    with pytest.raises(NotProvided):
+        kernel.get(Runtime)
+
+    # Two fillers for one role: refused when every plugin is mounted.  No task starts, and so nobody is asked.
+    twice = desk(begin(1), Entry(id="support-too", name="function", config={"role": "Refund/support", "function": "runtime_data:support"}))
+    kernel = Kernel(plugins(twice), root=tmp_path)
+    with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
+        async with asyncio.timeout(5):
+            await kernel.run()
+    with pytest.raises(NotProvided):
+        kernel.get(Runtime)
+    async with Kernel(plugins(desk(roles=())), root=tmp_path) as kernel:
+        # Only what began the return is in the log.
+        assert sent(kernel.get(Log)) == [("customer", "RequestReturn", "R-1")]
+        # No role has a filler: nobody is asked.
+        assert kernel.get(Runtime).filled() == []
+
+    # A kind of filler is a subclass with one step, and settings of its own.
+    class EchoConfig(RoleConfig):
+        note: str = "none"
+
+    made: list[tuple[str, str, str]] = []
+
+    class Echo(RoleFiller[EchoConfig]):
+        def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+            made.append((protocol.name, role, self.config.note))
+            return runtime_data.carrier
+
+    class Unwritten(RoleFiller):
+        pass
+
+    assert Echo.Config is EchoConfig and Unwritten.Config is RoleConfig
+    async with Kernel({**plugins(desk(roles=())), "echo": Echo(EchoConfig(role="Refund/carrier", note="mine"))}, root=tmp_path) as kernel:
+        runtime = kernel.get(Runtime)
+        assert made == [("Refund", "carrier", "mine")] and runtime.filled() == ["Refund/carrier"]
+    # The filler is the role's until its plugin is unmounted.
+    assert runtime.filled() == []
+    with pytest.raises(NotImplementedError, match="Unwritten makes no filler"):
+        await Kernel({**plugins(desk(roles=())), "unwritten": Unwritten(RoleConfig(role="Refund/carrier"))}, root=tmp_path).start()
+
+
+async def test_role_4_a_function_of_the_deployments_own_fills_a_role_by_its_name(tmp_path: Path) -> None:
+    for name, said in (
+        ("runtime_data:NOT_A_FUNCTION", "'runtime_data:NOT_A_FUNCTION', the filler of 'Refund/carrier', is not a function"),
+        ("runtime_data:nothing", "there is no 'runtime_data:nothing'"),
+        ("no_such_module:carrier", "there is no 'no_such_module:carrier'"),
+        ("carrier", "'carrier' is not of the form module:name"),
+    ):
+        kernel = Kernel(plugins(desk(Entry(id="carrier", name="function", config={"role": "Refund/carrier", "function": name}), roles=())), root=tmp_path)
+        with pytest.raises(BadEntry, match=said):
+            await kernel.start()
+        with pytest.raises(NotProvided):
+            kernel.get(Runtime)
+
+
+async def test_role_5_a_deployment_runs_the_desk_to_its_end_and_goes_on_from_the_log_when_it_is_started_again(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    runtime_data.STUCK.clear()
+    runtime_data.CLOSED.clear()
+    watch = Entry(id="closes", name="runtime_data:Closes")
+    roles = ("customer", "support", "payments", "finance")
+    # The carrier never answers.  The kernel stops while it is asked: the ask has the grace, and is then cut off.
+    stuck = desk(begin(3), function("carrier", "stuck_carrier"), watch, roles=roles)
+    with caplog.at_level(logging.WARNING, logger="tinderbox.kernel.kernel"):
+        async with Kernel(plugins(stuck), root=tmp_path, grace=0.2) as kernel:
+            log = kernel.get(Log)
+            await until(lambda: len(runtime_data.STUCK) == 1)
+            # The second return is of a worn item, which support rejects.
+            assert done(kernel.get(Runtime).role("Refund/carrier")[0], log) == ["R-2"]
+            before = sent(log)
+    assert [record.getMessage() for record in caplog.records] == ["the task of 'runtime' did not end within 0.2 seconds of being asked to: it is cancelled"]
+    # The run had ended when the first plugin was unmounted: no filler is asked on what a plugin has taken away.
+    assert runtime_data.CLOSED == ["ended"]
+
+    # Started again on the same file, with a carrier that answers (a coroutine function): it goes on to the end.
+    again = desk(begin(3), function("carrier", "slow_carrier"), roles=roles)
+    async with Kernel(plugins(again), root=tmp_path) as kernel:
+        log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/carrier")[0]
+        # The ask that was cut off wrote nothing.
+        assert sent(log) == before
+        await until(lambda: done(protocol, log) == ["R-1", "R-2", "R-3"])
+        whole = sent(log)
+        assert len(whole) == len(set(whole))
+    # And a third time: there is nothing to ask, and nothing is sent.
+    async with Kernel(plugins(again), root=tmp_path) as kernel:
+        await until(lambda: kernel.get(Runtime).dispatcher is not None)
+        await asyncio.sleep(0.1)
+        assert sent(kernel.get(Log)) == whole
+
+
+async def test_role_6_an_agent_is_made_with_the_tools_that_were_offered_to_its_role_whatever_the_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime_data.SUPPORT = Support()
+    runtime_data.MADE.clear()
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "work.jinja").write_text("WORK, as this deployment says it.")
+    support = Entry(
+        id="support",
+        name="runtime_data:ScriptedSupport",
+        config={
+            "role": "Refund/support",
+            "model": {"name": "scripted"},
+            "brief": "You work at the returns desk.",
+            "instructions": {"Approve": "Take the item back."},
+            "prompts": "prompts",
+            "limits": {"request_limit": 4, "tool_calls_limit": 9},
+            "attempts": 2,
+            "settings": {"temperature": 0.0},
+        },
+    )
+    # The tools are offered by a plugin that is listed after the agent, and to the carrier as well.
+    offers = Entry(id="stock", name="runtime_data:Offers", config={"roles": ["Refund/support", "Refund/carrier"]})
+    roles = ("customer", "carrier", "payments", "finance")
+    async with Kernel(plugins(desk(support, offers, begin(1), roles=roles)), root=tmp_path) as kernel:
+        log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
+        await until(lambda: done(protocol, log) == ["R-1"])
+        assert kernel.get(Toolsets).of("Refund/support") != []
+    model = runtime_data.SUPPORT
+    # The model had the tool in each request, called it while it worked, and was given what it reads.
+    assert all(tools == ["stock"] for tools in model.tools) and ("stock", "7 pairs") in model.returned
+    assert ("support", "Approve", "R-1") in sent_of(tmp_path) and ("support", "Refund", "R-1") in sent_of(tmp_path)
+    # The filler is the agent harness, made with the settings of the entry; a folder of prompts is taken from the root.
+    [filler] = runtime_data.MADE
+    assert type(filler) is AgentFiller and filler.protocol is protocol and filler.has_tools
+    assert filler.brief == "You work at the returns desk." and filler.instructions == {"Approve": "Take the item back."}
+    assert filler.limits == UsageLimits(request_limit=4, tool_calls_limit=9) and filler.attempts == 2 and filler.settings == {"temperature": 0.0}
+    assert any("WORK, as this deployment says it." in text for text in model.said)
+
+    # An agent whose role was offered nothing has no tools, and is told of none.
+    runtime_data.SUPPORT = Support()
+    runtime_data.MADE.clear()
+    (tmp_path / "plain").mkdir()
+    plain = Entry(id="support", name="runtime_data:ScriptedSupport", config={"role": "Refund/support", "model": {"name": "scripted"}})
+    async with Kernel(plugins(desk(plain, begin(1), roles=roles)), root=tmp_path / "plain") as kernel:
+        log = kernel.get(Log)
+        await until(lambda: done(protocol, log) == ["R-1"])
+    assert all(tools == [] for tools in runtime_data.SUPPORT.tools) and not runtime_data.MADE[0].has_tools
+    # What the entry leaves out is the harness's own.
+    assert runtime_data.MADE[0].limits == UsageLimits(request_limit=8) and runtime_data.MADE[0].attempts == 3 and runtime_data.MADE[0].settings is None
+
+    # The model of the plugin itself: at an endpoint that speaks chat completions, with the key from the environment.
+    monkeypatch.setenv("TINDERBOX_TEST_KEY", "a-key-of-a-test")
+    at = AgentRole(AgentConfig.model_validate({"role": "Refund/support", "model": {"name": "the-model", "url": "http://127.0.0.1:9/v1", "key_env": "TINDERBOX_TEST_KEY"}})).model()
+    assert isinstance(at, OpenAIChatModel) and at.model_name == "the-model" and str(at.client.base_url) == "http://127.0.0.1:9/v1/" and at.client.api_key == "a-key-of-a-test"
+    # With no endpoint, the name is Pydantic AI's own for a model.
+    assert AgentRole(AgentConfig.model_validate({"role": "Refund/support", "model": {"name": "openai:gpt-x"}})).model() == "openai:gpt-x"
+    # A variable that is named and not set is refused when every plugin is mounted, by its name; nothing starts.
+    monkeypatch.delenv("TINDERBOX_TEST_KEY")
+    (tmp_path / "keyless").mkdir()
+    keyless = Entry(id="support", name="agent", config={"role": "Refund/support", "model": {"name": "the-model", "url": "http://127.0.0.1:9/v1", "key_env": "TINDERBOX_TEST_KEY"}})
+    kernel = Kernel(plugins(desk(keyless, roles=roles)), root=tmp_path / "keyless")
+    with pytest.raises(BadEntry, match="the variable TINDERBOX_TEST_KEY of the environment, which is to have the key of the model 'the-model', is not set"):
+        await kernel.start()
+    with pytest.raises(NotProvided):
+        kernel.get(Runtime)
+    # A setting that the agent does not have, and a limit that Pydantic AI does not have, are refused.
+    for config in ({"role": "Refund/support"}, {"role": "Refund/support", "model": {"name": "m"}, "tools": ["stock"]}, {"role": "Refund/support", "model": {"name": "m"}, "limits": {"requests": 4}}):
+        with pytest.raises(BadEntry, match="the settings of 'support'"):
+            plugins([Entry(id="support", name="agent", config=config)])
+
+
+def sent_of(directory: Path) -> list[tuple[str, str, str]]:
+    """What was sent, as the log of a deployment that has stopped has it."""
+    with SqliteLog.open(directory / "desk.sqlite") as log:
+        return sent(log)
+
+
+async def test_role_7_a_decision_model_fills_a_role(tmp_path: Path) -> None:
+    runtime_data.MADE.clear()
+    (tmp_path / "triage.json").write_text(json.dumps(runtime_data.triage_document()))
+    shutil.copy(ROOT / "examples" / "triage" / "ontology.json", tmp_path / "ontology.json")
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "triage.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": "triage.state"}),
+        Entry(id="runtime", name="runtime_data:QuickRuntime", config={"protocols": ["triage.json"]}),
+        Entry(
+            id="triage",
+            name="runtime_data:ScriptedTriage",
+            config={"role": "Triage/triage", "model": {"name": "picks"}, "brief": "You sort tickets.", "ontology": "ontology.json", "threshold": 0.5, "settings": {"timeout": 5}},
+        ),
+    ]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        runtime, log = kernel.get(Runtime), kernel.get(Log)
+        protocol, _ = runtime.role("Triage/triage")
+        opening = runtime.host.opening(protocol.content_hash, "intake")
+        assert opening is not None
+        runtime.host.submit("intake", Engine.fill(opening["templates"][0], {"ticket": "T-1", "text": "I was charged twice."}))
+        await until(lambda: any(kept.value["role"] == "triage" and kept.value["kind"] == "sent" for kept in log.read(0, 100)))
+    [filler] = runtime_data.MADE
+    assert type(filler) is DecisionFiller and filler.role == "triage" and filler.brief == "You sort tickets." and filler.threshold == 0.5 and filler.settings == {"timeout": 5}
+    # The descriptions of the values are the ontology's, from a file that is taken from the root.
+    assert filler.descriptions != DecisionFiller(protocol, runtime_data.Picks(), "triage").descriptions
+    # The model of the plugin itself: at an endpoint that speaks ``/v1/systemone``.
+    at = DecisionRole(DecisionConfig.model_validate({"role": "Triage/triage", "model": {"name": "d3", "url": "http://127.0.0.1:9/v1"}})).model()
+    assert isinstance(at, SystemOneModel) and at.model_name == "d3" and at.base_url == "http://127.0.0.1:9/v1"
+
+
+def test_role_8_the_plugins_are_named_by_entry_points_and_the_plan_says_what_each_needs() -> None:
+    made = plugins(
+        [
+            Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+            Entry(id="state", name="sqlite-state", config={"file": "desk.state"}),
+            Entry(id="memory", name="memory-state", disabled=True),
+            Entry(id="runtime", name="runtime", config={"protocols": ["refund.protocol.json"]}),
+            Entry(id="carrier", name="function", config={"role": "Refund/carrier", "function": "desk:carrier"}),
+            Entry(id="support", name="agent", config={"role": "Refund/support", "model": {"name": "m"}}),
+            Entry(id="triage", name="decision", config={"role": "Triage/triage", "model": {"name": "m"}}),
+        ]
+    )
+    assert [type(plugin).__name__ for plugin in made.values()] == ["LogFile", "StateFile", "ProtocolRuntime", "FunctionRole", "AgentRole", "DecisionRole"]
+    assert resolve("memory-state").__name__ == "StateInMemory"
+    # Listed with the fillers first: the order is found from what each needs.
+    kernel = Kernel({id: made[id] for id in ("support", "carrier", "triage", "runtime", "state", "log")})
+    assert kernel.order() == ["state", "log", "runtime", "support", "carrier", "triage"]
+    assert [one.__name__ for one in made["support"].needs] == ["Runtime", "Toolsets"] and [one.__name__ for one in made["runtime"].provides] == ["Runtime", "Toolsets"]
+    assert [one.__name__ for one in made["runtime"].needs] == ["Log", "StateStore"] and [one.__name__ for one in made["state"].provides] == ["StateStore"]
+
+
+async def test_role_9_the_state_plugin_provides_the_state_of_a_file_and_a_deployment_starts_from_it(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def rows(state: StateStore, protocol: Protocol) -> list[str]:
+        return [json.dumps([row.role, row.record, row.open], sort_keys=True) for role in ROLES for row in state.rows(protocol.content_hash, role)]
+
+    # The file is made when it is not there, under the root, and that is said.
+    with caplog.at_level(logging.INFO, logger="tinderbox.runtime.plugin"):
+        async with Kernel(plugins(desk(begin(2))), root=tmp_path) as kernel:
+            state, log, protocol = kernel.get(StateStore), kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
+            assert isinstance(state, SqliteState) and state.path == tmp_path / "desk.state"
+            await until(lambda: done(protocol, log) == ["R-1", "R-2"])
+            end, before = log.end(), rows(state, protocol)
+            mark = state.mark()
+            assert mark is not None and mark.offset == end
+    assert f"made the state {tmp_path / 'desk.state'}: its rows are made from the log" in [record.getMessage() for record in caplog.records]
+    # It is closed when the plugin is unmounted.
+    with pytest.raises(sqlite3.ProgrammingError):
+        state.mark()
+
+    # A deployment that starts again finds the state as of the end of the log, and has the same rows.
+    async with Kernel(plugins(desk()), root=tmp_path) as kernel:
+        state = kernel.get(StateStore)
+        mark = state.mark()
+        assert mark is not None and mark.offset == end and rows(state, protocol) == before
+    # The file is deleted while the deployment does not run: the next start makes it again from the log.
+    (tmp_path / "desk.state").unlink()
+    async with Kernel(plugins(desk()), root=tmp_path) as kernel:
+        state = kernel.get(StateStore)
+        mark = state.mark()
+        assert mark is not None and mark.offset == end and rows(state, protocol) == before
+
+    # A state that is not of this log is refused when the runtime is mounted, and nothing starts: here the log is gone, and a new one is made.
+    (tmp_path / "desk.sqlite").unlink()
+    kernel = Kernel(plugins(desk()), root=tmp_path)
+    with pytest.raises(StateDoesNotFit, match="the log has lost entries"):
+        await kernel.start()
+    with pytest.raises(NotProvided):
+        kernel.get(StateStore)
+    # A file that is no state is not taken for one.
+    (tmp_path / "notes.state").write_text("not a state, and longer than the header of a database" * 10)
+    with pytest.raises(NotAState):
+        await Kernel(plugins([Entry(id="state", name="sqlite-state", config={"file": "notes.state"})]), root=tmp_path).start()
+
+    # ``memory-state`` keeps the rows in the process: a deployment on it reads its log from the start each time.
+    (tmp_path / "memory").mkdir()
+    in_memory = [Entry(id="state", name="memory-state") if entry.id == "state" else entry for entry in desk(begin(1))]
+    for _ in range(2):
+        async with Kernel(plugins(in_memory), root=tmp_path / "memory") as kernel:
+            state, log = kernel.get(StateStore), kernel.get(Log)
+            assert isinstance(state, MemoryState)
+            await until(lambda: done(protocol, log) == ["R-1"])
+            assert len(state.rows(protocol.content_hash, "support")) == 1

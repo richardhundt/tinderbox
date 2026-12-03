@@ -3,52 +3,91 @@
     python -m tinderbox.kernel plan tinderbox.yml          # what would be mounted, in which order
     python -m tinderbox.kernel run tinderbox.yml           # mount, run until a task ends, unmount
     python -m tinderbox.kernel run tinderbox.yml --patch local.yml
+
+``run`` writes what the plugins log to the standard error, from the level
+``--log`` up: ``info`` when none is given.  The commands are Typer's.
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
+import logging
 import sys
 from collections.abc import Sequence
+from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
+
+import typer
 
 from tinderbox.kernel.config import load, plugins
 from tinderbox.kernel.kernel import GRACE, Kernel
 
+PROGRAM = "python -m tinderbox.kernel"
+ERRORS = (OSError, LookupError, ValueError, RuntimeError)
+"""What a command says in one line and ends with 1 for."""
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m tinderbox.kernel", description="Mount the plugins of a deployment file.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name, said in (("plan", "print the plugins in the order of mounting, with what each needs and provides"), ("run", "mount the plugins, run until a task of one ends, and unmount them")):
-        command = commands.add_parser(name, help=said)
-        command.add_argument("file", help="the root file of the deployment, a YAML list of entries")
-        command.add_argument("--patch", action="append", default=[], help="a patch to lay over it; can be given more than once")
-        command.add_argument("--grace", type=float, default=GRACE, help="seconds that a task has to end when it is asked to, before it is cancelled")
-    return parser
+app = typer.Typer(help="Mount the plugins of a deployment file.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
 
-def kernel_of(file: str, patches: Sequence[str], grace: float = GRACE) -> Kernel:
+class Level(StrEnum):
+    """The level from which what the plugins log is written."""
+
+    debug = "debug"
+    info = "info"
+    warning = "warning"
+    error = "error"
+
+
+File = Annotated[Path, typer.Argument(help="The root file of the deployment, a YAML list of entries.")]
+Patches = Annotated[list[Path] | None, typer.Option("--patch", help="A patch to lay over it; can be given more than once.")]
+Grace = Annotated[float, typer.Option(help="Seconds that a task has to end when it is asked to, before it is cancelled.")]
+
+
+def kernel_of(file: str | Path, patches: Sequence[str | Path], grace: float = GRACE) -> Kernel:
     """The kernel of a deployment file.  A path in a plugin's settings is
     taken from the directory of that file."""
     return Kernel(plugins(load(file, *patches)), root=Path(file).resolve().parent, grace=grace)
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
-    options = _parser().parse_args(arguments)
+@app.command()
+def plan(file: File, patch: Patches = None, grace: Grace = GRACE) -> None:
+    """Print the plugins in the order of mounting, with what each needs and provides."""
+    kernel = kernel_of(file, patch or [], grace)
+    for id in kernel.order():
+        plugin = kernel.plugins[id]
+        needs = ", ".join(one.__name__ for one in plugin.needs) or "nothing"
+        provides = ", ".join(one.__name__ for one in plugin.provides) or "nothing"
+        print(f"{id}: {type(plugin).__name__}, needs {needs}, provides {provides}")
+
+
+@app.command()
+def run(
+    file: File,
+    patch: Patches = None,
+    grace: Grace = GRACE,
+    log: Annotated[Level, typer.Option(help="The level from which what the plugins log is written.")] = Level.info,
+) -> None:
+    """Mount the plugins, run until a task of one ends, and unmount them."""
+    kernel = kernel_of(file, patch or [], grace)
+    # Does nothing when the program that calls this has set up its logging already.
+    logging.basicConfig(level=log.value.upper(), format="%(levelname)s %(name)s: %(message)s")
     try:
-        kernel = kernel_of(options.file, options.patch, options.grace)
-        if options.command == "plan":
-            for id in kernel.order():
-                plugin = kernel.plugins[id]
-                needs = ", ".join(one.__name__ for one in plugin.needs) or "nothing"
-                provides = ", ".join(one.__name__ for one in plugin.provides) or "nothing"
-                print(f"{id}: {type(plugin).__name__}, needs {needs}, provides {provides}")
-            return 0
         asyncio.run(kernel.run())
     except KeyboardInterrupt:
-        return 0
-    except (OSError, LookupError, ValueError, RuntimeError) as error:
+        # Stopped from the keyboard: everything was unmounted on the way out, and that is how a deployment is stopped.
+        return
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    """Run a command, and give the code that the shell gets: 0; 1, with
+    what was wrong in one line on the standard error; or 2, in Typer's own
+    words, for a command that is written wrong."""
+    try:
+        app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
+    except SystemExit as ended:
+        return ended.code if isinstance(ended.code, int) else int(ended.code is not None)
+    except ERRORS as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 1
     return 0

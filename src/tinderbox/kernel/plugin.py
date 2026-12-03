@@ -19,7 +19,7 @@ import inspect
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict
 
@@ -46,7 +46,10 @@ class Plugin[C: PluginConfig = PluginConfig]:
     ones that it gives, each named by its type.  The kernel reads both
     before anything is mounted, to find the order.  The type of its
     settings is the one that the class is written with:
-    ``class WebServer(Plugin[WebServerConfig])``.
+    ``class WebServer(Plugin[WebServerConfig])``.  A base of several
+    plugins is written with a type parameter for it first, whose default
+    is the settings of the base, and a plugin with its own:
+    ``class AgentRole(RoleFiller[AgentConfig])``.
     """
 
     needs: ClassVar[tuple[type, ...]] = ()
@@ -57,8 +60,16 @@ class Plugin[C: PluginConfig = PluginConfig]:
     def __init_subclass__(cls, **more: Any) -> None:
         super().__init_subclass__(**more)
         for base in getattr(cls, "__orig_bases__", ()):
-            if get_origin(base) is Plugin and isinstance(get_args(base)[0], type):
-                cls.Config = get_args(base)[0]
+            origin, given = get_origin(base), get_args(base)
+            # ``Plugin[Settings]``, or a base of plugins that is written with the settings of each: ``RoleFiller[Settings]``.
+            if not (isinstance(origin, type) and issubclass(origin, Plugin) and len(given) > 0):
+                continue
+            settings = given[0]
+            if isinstance(settings, TypeVar):
+                # The base itself, ``RoleFiller[C: RoleConfig = RoleConfig](Plugin[C])``: the default of its parameter.
+                settings = settings.__default__
+            if isinstance(settings, type):
+                cls.Config = settings
 
     def __init__(self, config: C | None = None) -> None:
         self.config: C = config if config is not None else cast(C, self.Config())
@@ -74,8 +85,9 @@ class Context:
 
     Everything that a plugin adds goes through here, and is taken away in
     the reverse order when the plugin is unmounted: a service that it
-    provided, whatever it entered, each undo that it deferred, each task
-    that it spawned.
+    provided, whatever it entered, each undo that it deferred.  A task that
+    it spawned has ended by then: the tasks of every plugin end before any
+    plugin is unmounted.
     """
 
     def __init__(self, kernel: Kernel, id: str, plugin: Plugin[Any]) -> None:
@@ -120,11 +132,21 @@ class Context:
 
         self._stack.push_async_callback(run)
 
+    def ready(self, call: Callable[[], object]) -> None:
+        """Call *call* when every plugin is mounted, before any task
+        starts.  It may be a coroutine function.  A plugin does here what
+        needs what the others registered: what was offered to it is all
+        there, whatever the order of the plugins.  What it does through
+        this context then is undone at unmount like the rest, and a call
+        that fails is as a mount that fails: nothing starts."""
+        self._kernel.when_ready(call)
+
     def spawn(self, run: Callable[[], Coroutine[Any, Any, None]], *, stop: Callable[[], object] | None = None) -> None:
         """Run the coroutine of *run* as a task, once every plugin is
-        mounted.  When this plugin is unmounted, *stop* is called and the
-        task has ``grace`` seconds to end before it is cancelled; with no
-        *stop*, the task is cancelled at once."""
+        mounted and told so.  When the kernel stops, *stop* is called and
+        the task has ``grace`` seconds to end before it is cancelled; with
+        no *stop*, the task is cancelled at once.  That is before any
+        plugin is unmounted, so the task ends on what it started on."""
         self._kernel.task(self, run, stop)
 
     async def close(self) -> None:

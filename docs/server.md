@@ -2,7 +2,7 @@
 
 A knowledge base for agents: entities and relationships held to an ontology, behind the scopes of a role, with sign-in, over REST. Two layers over three pieces.
 
-**Status, 2026-12-02:** built on Richard's word ("Okay, build it"). Richard has not reviewed the rules.
+**Status, 2026-12-02:** built on Richard's word ("Okay, build it"). Richard has not reviewed the rules. On 2026-12-03 the app stopped belonging to this service: sign-in is identity's, the routes below are the plugin `knowledge-routes`, and the scopes of a role moved from `GET /me` to `GET /scopes` ([runtime.md](runtime.md), "Over HTTP").
 
 ## What Richard asked for
 
@@ -149,7 +149,7 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 ```
 
 - **`lifespan` does the wiring.** The service is made when the app starts and closed when it ends. Nothing is opened at import.
-- **Or a kernel does.** As plugins, `knowledge-server` opens the service, `rest` provides the app, another plugin adds routes of its own to it, and `webserver` serves it: [kernel.md](kernel.md). Then the app is `app_over(service, routers=...)`, over a service that its plugin closes.
+- **Or a kernel does.** As plugins, `knowledge-server` opens the service and provides its identity, `rest` provides the app with its sign-in, `knowledge-routes` adds these routes, another plugin adds routes of its own, and `webserver` serves it: [kernel.md](kernel.md). Then the app is `app_over(identity, services, routers)`, over a service that its plugin closes.
 - **A route gets what it needs from FastAPI's dependencies:** `Service`, `Caller` (the claims of the token), `Seen` (the knowledge as the caller's role may see it), `Admin`. Each of the last three is behind `OAuth2PasswordBearer`, so a request with no token is 401 before any route.
 - **It decides nothing.** A route hands over what was sent and returns what came back. `errors.py` says which status each named error is.
 - **Signing in is OAuth2's password form** (`OAuth2PasswordRequestForm`): `username` is the principal, `password` its key, and `scope` names the one role. The "Authorize" button of the documentation page works for a principal with one role.
@@ -157,7 +157,8 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 | Route | | Takes |
 |---|---|---|
 | `POST /token` | A token for a name, a key and a role | The key |
-| `GET /me` | Who is asking, in which role, with the scopes of that role now | A token |
+| `GET /me` | Who is asking, and in which role | A token |
+| `GET /scopes` | The scopes of the caller's role now | A token |
 | `GET /ontology` | The ontology | A token |
 | `GET /entities/{type}` | A list, in PostgREST's syntax | `Type:read` |
 | `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity | As the table above |

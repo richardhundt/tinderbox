@@ -2,7 +2,7 @@
 
 Who is asking, and in which role. A piece of its own: it knows no knowledge base and no gate.
 
-**Status, 2026-12-02:** built on Richard's word ("Okay, build it"), as part of the knowledge server. Richard has not reviewed the rules.
+**Status, 2026-12-02:** built on Richard's word ("Okay, build it"), as part of the knowledge server. Richard has not reviewed the rules. On 2026-12-03 an identity can live in a directory of its own, with commands from a shell, and is a service of the kernel: the routes over the runtime sign their callers in by it ([runtime.md](runtime.md)).
 
 ## What Richard said
 
@@ -42,6 +42,22 @@ The building blocks are the ones of FastAPI's guide: `PasswordHash.recommended()
 | ID-5 | A token ends at its time, by the identity's clock. It also ends when its role is taken from its principal, when the principal is given another key, and when the principal is removed; one of the same name, made later, does not bring it back. |
 | ID-6 | Principals and their roles are listed; what names a principal that there is not is `UnknownPrincipal`. |
 | ID-7 | How long a token is good for, and how a key is hashed, are the deployment's: `lifetime` and `hasher`. |
+| ID-8 | An identity lives in a directory: the principal store, and a secret that only its owner can read. Opened again, it has its principals, and a token that it signed is good. A directory that is not empty is not made into one; one with no secret is no identity; another directory has another secret. |
+| ID-9 | From a shell: make the directory, add a principal and print its key once, give it another key, bind and unbind a role, remove it, list them. What is wrong is said, and the command ends with 1. |
+
+## In a directory of its own
+
+```bash
+python -m tinderbox.identity create who
+python -m tinderbox.identity add who alice              # prints the key, this once
+python -m tinderbox.identity bind who alice Refund/support
+```
+
+`Identity.create(directory)` and `Identity.open(directory)`: `principals.sqlite` and `token.secret`, the same two files that the directory of a knowledge service has. It is for a deployment with no knowledge server; one with a knowledge server keeps its principals there, and `python -m tinderbox.service` has the same commands.
+
+As a service of the kernel, `Identity` is provided by `knowledge-server`, from its directory, or by the plugin `identity`, from a directory of its own. A deployment has one. The app signs in by it, whatever its routes are over.
+
+A role is text here. Whether there is such a role is asked where the roles are, when a token for it is used: the runtime answers a token for a role that it does not have with 403.
 
 ## The store
 

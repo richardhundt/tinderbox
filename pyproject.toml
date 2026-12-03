@@ -23,14 +23,26 @@ dependencies = [
   "pyjwt>=2.10",
   "python-multipart>=0.0.20",
   "pyyaml>=6",
+  "typer>=0.29",
   "uvicorn>=0.30",
 ]
 
 # What a deployment file names by a short name (docs/kernel.md).  A plugin of
 # another package is named the same way, in that package's own entry points.
 [project.entry-points."tinderbox.plugins"]
+agent = "tinderbox.runtime:AgentRole"
+decision = "tinderbox.runtime:DecisionRole"
+function = "tinderbox.runtime:FunctionRole"
+identity = "tinderbox.rest:IdentityOf"
+knowledge-routes = "tinderbox.rest:KnowledgeRoutes"
 knowledge-server = "tinderbox.service:KnowledgeServer"
+knowledge-tools = "tinderbox.tools:KnowledgeToolsFor"
+memory-state = "tinderbox.runtime:StateInMemory"
 rest = "tinderbox.rest:Rest"
+runtime = "tinderbox.runtime:ProtocolRuntime"
+runtime-routes = "tinderbox.rest:RuntimeRoutes"
+sqlite-log = "tinderbox.runtime:LogFile"
+sqlite-state = "tinderbox.runtime:StateFile"
 webserver = "tinderbox.rest:WebServer"
 
 [project.optional-dependencies]

@@ -1,0 +1,433 @@
+"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-10 and OFFER-1).
+
+Each test is over a log in a file and the protocol of the returns desk,
+with the functions of ``examples/returns-desk/desk.py`` as fillers.  No
+test reaches a model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from flint.model.protocol import Protocol
+from pydantic_ai.toolsets import FunctionToolset
+from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, done, filled, sent, until
+
+from tinderbox.fillers import PERMANENT, TRANSIENT, TurnContext
+from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
+from tinderbox.log import SqliteLog
+from tinderbox.runtime import IDLE, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, protocol_of
+from tinderbox.runtime.__main__ import main
+
+R1 = {"returnId": "R-1"}
+
+
+@asynccontextmanager
+async def running(runtime: Runtime) -> AsyncIterator[asyncio.Task[None]]:
+    """*runtime*, running as a task until the block is left."""
+    task = asyncio.create_task(runtime.run())
+    try:
+        yield task
+    finally:
+        runtime.stop()
+        async with asyncio.timeout(5):
+            await asyncio.wait({task})
+
+
+class Kept(Runtime):
+    """A runtime that keeps each ask."""
+
+    def __init__(self, *given: Any, **more: Any) -> None:
+        super().__init__(*given, **more)
+        self.asks: list[Asked] = []
+
+    def asked(self, asked: Asked) -> None:
+        self.asks.append(asked)
+        super().asked(asked)
+
+
+async def test_runtime_1_the_runtime_takes_every_role_of_each_protocol_by_the_name_of_its_protocol(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK)
+    assert runtime.roles() == ["Refund/carrier", "Refund/customer", "Refund/finance", "Refund/payments", "Refund/support"]
+    assert runtime.role("Refund/support") == (refund, "support") and runtime.name(refund.content_hash, "support") == "Refund/support"
+    assert protocol_of(DOCUMENT).content_hash == refund.content_hash
+    # The host is there from the start, with each role: an enactment is begun through it before anything runs.
+    assert DESK.begin(runtime.host, refund, 1) == ["R-1"] and len(runtime.host.turns(refund.content_hash, "support")) == 1
+    for name in ("support", "Refund/nobody", "Order/support", ""):
+        with pytest.raises(UnknownRole, match="the roles are Refund/carrier, Refund/customer"):
+            runtime.role(name)
+    with pytest.raises(SameName, match="two protocols are named 'Refund'"):
+        Runtime(log, [refund, refund])
+    # With no policy, the errors of the fillers that a model drives are a failed turn, each of its kind.
+    assert Runtime(log, [refund]).policy == RetryPolicy(transient=TRANSIENT, permanent=PERMANENT)
+
+
+async def test_runtime_2_a_role_is_given_its_filler_and_a_role_with_none_is_not_asked(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK)
+    with pytest.raises(UnknownRole):
+        with runtime.fill("Refund/nobody", FILLERS["support"]):
+            pass
+    with pytest.raises(ValueError, match="the filler of 'Refund/support' is not a function"):
+        with runtime.fill("Refund/support", "support"):  # type: ignore[arg-type]
+            pass
+    with runtime.fill("Refund/support", FILLERS["support"]):
+        assert runtime.filled() == ["Refund/support"]
+        with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
+            with runtime.fill("Refund/support", FILLERS["support"]):
+                pass
+        # What was refused took nothing away.
+        assert runtime.filled() == ["Refund/support"]
+    # The filler is the role's until the block is left.
+    assert runtime.filled() == []
+
+    # The carrier has no filler: its turn waits, and nobody is asked for it.
+    DESK.begin(runtime.host, refund, 1)
+    with filled(runtime, {"customer": FILLERS["customer"], "support": FILLERS["support"]}):
+        async with running(runtime):
+            await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
+            end = log.end()
+            await asyncio.sleep(0.1)
+            assert log.end() == end and len(runtime.host.turns(refund.content_hash, "carrier")) == 1
+
+
+async def test_runtime_3_the_fillers_are_asked_as_the_log_says_until_it_is_stopped(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK)
+    DESK.begin(runtime.host, refund, 2)
+
+    async def carrier(turn: Turn) -> Any:
+        """A filler may be a coroutine function."""
+        await asyncio.sleep(0)
+        return FILLERS["carrier"](turn)
+
+    with filled(runtime, {**FILLERS, "carrier": carrier}):
+        assert runtime.dispatcher is None
+        async with running(runtime) as task:
+            # What was there when it began.
+            await until(lambda: done(refund, log) == ["R-1", "R-2"])
+            assert runtime.dispatcher is not None and not task.done()
+            # And what comes while it runs: it does not end at the end of the log.
+            assert DESK.begin(runtime.host, refund, 3) == ["R-3"]
+            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"])
+        assert task.done() and task.exception() is None and runtime.dispatcher is None
+    # Each message was sent once.
+    assert len(sent(log)) == len(set(sent(log)))
+    assert [message for role, message, name in sent(log) if name == "R-1"] == ["RequestReturn", "Approve", "Ship", "Received", "Refund", "Refunded"]
+
+
+async def test_runtime_4_it_keeps_nothing_and_goes_on_from_the_log(tmp_path: Path, refund: Protocol) -> None:
+    path = tmp_path / "desk.sqlite"
+    entered = asyncio.Event()
+
+    async def never(turn: Turn) -> Any:
+        entered.set()
+        await asyncio.Event().wait()
+
+    # The first runtime is stopped in the middle of the work.
+    with SqliteLog.create(path) as log:
+        first = Runtime(log, [refund], idle=QUICK)
+        DESK.begin(first.host, refund, 2)
+        with filled(first, {**FILLERS, "carrier": never}):
+            task = asyncio.create_task(first.run())
+            await until(entered.is_set)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        # The second return is of a worn item: support rejected it, and it is done.  The first waits for the carrier.
+        assert done(refund, log) == ["R-2"] and sent(log)[-1] == ("customer", "Ship", "R-1")
+    # A second one, made on the same file with nothing of the first, goes on to the end.
+    with SqliteLog.open(path) as log:
+        second = Runtime(log, [refund], idle=QUICK)
+        with filled(second, FILLERS):
+            async with running(second):
+                await until(lambda: done(refund, log) == ["R-1", "R-2"])
+        assert len(sent(log)) == len(set(sent(log)))
+
+        # An ask that is cut off wrote nothing, and is made again.
+        entered.clear()
+        DESK.begin(second.host, refund, 3)
+        with filled(second, {**FILLERS, "support": never}):
+            task = asyncio.create_task(second.run())
+            await until(entered.is_set)
+            end = log.end()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert log.end() == end and second.dispatcher is None
+        with filled(second, FILLERS):
+            async with running(second):
+                await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"])
+
+
+async def test_runtime_5_a_stop_waits_for_the_ask_that_is_open_and_otherwise_ends_the_run_at_once(log: SqliteLog, refund: Protocol) -> None:
+    entered, go = asyncio.Event(), asyncio.Event()
+
+    async def support(turn: Turn) -> Any:
+        entered.set()
+        await go.wait()
+        return FILLERS["support"](turn)
+
+    # While a filler is asked: the run ends when the ask is done, and the message of the ask is in the log.
+    runtime = Runtime(log, [refund])
+    DESK.begin(runtime.host, refund, 1)
+    with filled(runtime, {**FILLERS, "support": support}):
+        task = asyncio.create_task(runtime.run())
+        await until(entered.is_set)
+        runtime.stop()
+        await asyncio.sleep(0.05)
+        assert not task.done() and sent(log) == [("customer", "RequestReturn", "R-1")]
+        go.set()
+        async with asyncio.timeout(5):
+            await task
+        # Nobody was asked after it: the customer can ship now, and was not asked to.
+        assert sent(log) == [("customer", "RequestReturn", "R-1"), ("support", "Approve", "R-1")]
+
+        # While nothing is asked: at once, and not at the next look at the log.
+        assert runtime.idle == IDLE == 0.5
+        task = asyncio.create_task(runtime.run())
+        await until(lambda: done(refund, log) == ["R-1"])
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+        runtime.stop()
+        async with asyncio.timeout(5):
+            await task
+        assert time.monotonic() - began < 0.2 and task.exception() is None
+
+    # While a turn that failed waits to be asked again: at once, and the turn is not parked.
+    calls: list[int] = []
+
+    def flaky(turn: Turn) -> Any:
+        calls.append(1)
+        raise Flaky("the endpoint is down")
+
+    waiting = Kept(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=3, delay=0.5))
+    DESK.begin(waiting.host, refund, 2)
+    with filled(waiting, {**FILLERS, "support": flaky}):
+        task = asyncio.create_task(waiting.run())
+        await until(lambda: len(waiting.asks) > 0 and waiting.asks[-1]["failed"] is not None)
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+        waiting.stop()
+        async with asyncio.timeout(5):
+            await task
+        assert time.monotonic() - began < 0.2 and calls == [1] and waiting.parked() == []
+        # A stop before the run has begun: it ends as soon as it begins.
+        waiting.stop()
+        async with asyncio.timeout(5):
+            await waiting.run()
+        assert calls == [1]
+
+
+async def test_runtime_6_a_runtime_that_runs_has_the_fillers_that_it_began_with(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK)
+    with filled(runtime, {"customer": FILLERS["customer"]}):
+        async with running(runtime):
+            await until(lambda: runtime.dispatcher is not None)
+            with pytest.raises(Running, match="'Refund/support' cannot be given a filler now"):
+                with runtime.fill("Refund/support", FILLERS["support"]):
+                    pass
+            with pytest.raises(Running, match="the runtime runs already"):
+                async with asyncio.timeout(2):
+                    await runtime.run()
+            # The second run that was refused did not end the first.
+            assert runtime.dispatcher is not None and runtime.filled() == ["Refund/customer"]
+        # When the run has ended, a role is given a filler, and it runs again with what it has then.
+        DESK.begin(runtime.host, refund, 1)
+        with runtime.fill("Refund/support", FILLERS["support"]):
+            async with running(runtime):
+                await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
+
+
+async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_operator_is_told(tmp_path: Path, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "desk.sqlite"
+    policy = RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01)
+    calls: list[int] = []
+    mended = False
+
+    def support(turn: Turn) -> Any:
+        if not mended:
+            calls.append(1)
+            raise Flaky("the endpoint is down")
+        return FILLERS["support"](turn)
+
+    told: list[Parked] = []
+    with SqliteLog.create(path) as log, caplog.at_level(logging.ERROR, logger="tinderbox.runtime.runtime"):
+        first = Runtime(log, [refund], idle=QUICK, policy=policy)
+        DESK.begin(first.host, refund, 1)
+        with filled(first, {**FILLERS, "support": support}), first.tell(told.append):
+            async with running(first):
+                await until(lambda: len(told) == 1)
+        # Asked as often as the policy says, then parked: in the log, and told.
+        assert len(calls) == 2 and first.parked() == told
+        assert told[0]["role"] == "support" and told[0]["keys"] == R1 and told[0]["reason"] == "exhausted" and told[0]["attempts"] == 2 and told[0]["error"] == "Flaky"
+        # The operator is told in the log of the program as well, with the role by its name.
+        assert [record.getMessage().split(" {")[0] for record in caplog.records] == ["PARKED Refund/support"]
+        # A function that ``tell`` was given is told until its block is left.
+        assert first._tellers == []  # pyright: ignore[reportPrivateUsage]
+
+    # A runtime that begins on the log does not ask the turn, and tells the operator of it again; a teller may be a coroutine.
+    later: list[Parked] = []
+
+    async def tell(parked: Parked) -> None:
+        later.append(parked)
+
+    with SqliteLog.open(path) as log:
+        second = Runtime(log, [refund], idle=QUICK, policy=policy)
+        with filled(second, {**FILLERS, "support": support}), second.tell(tell):
+            async with running(second):
+                await until(lambda: len(later) == 1)
+                await asyncio.sleep(0.05)
+            assert len(calls) == 2 and later == told
+            # Released while it does not run: the host writes it, and the turn is asked when it next runs.
+            assert second.release("Refund/support", {"returnId": "R-9"}) is False
+            assert second.release("Refund/support", R1) is True and second.parked() == [] and second.release("Refund/support", R1) is False
+            with pytest.raises(UnknownRole):
+                second.release("Refund/nobody", R1)
+            async with running(second):
+                await until(lambda: len(later) == 2)
+                assert len(calls) == 4
+                # Released while it runs, when what was wrong is mended: asked at once, as a turn that did not fail before.
+                mended = True
+                assert second.release("Refund/support", R1) is True
+                await until(lambda: done(refund, log) == ["R-1"])
+            assert second.parked() == [] and len(calls) == 4
+
+
+async def test_runtime_8_an_error_that_the_policy_does_not_name_ends_the_run_and_is_raised(log: SqliteLog, refund: Protocol) -> None:
+    def broken(turn: Turn) -> Any:
+        raise RuntimeError("a fault of the program")
+
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,)))
+    DESK.begin(runtime.host, refund, 1)
+    with filled(runtime, {**FILLERS, "support": broken}):
+        with pytest.raises(RuntimeError, match="a fault of the program"):
+            async with asyncio.timeout(5):
+                await runtime.run()
+        # Nothing was written for it, nothing is parked, and the runtime can run again.
+        assert runtime.dispatcher is None and runtime.parked() == [] and sent(log) == [("customer", "RequestReturn", "R-1")]
+    with filled(runtime, FILLERS):
+        async with running(runtime):
+            await until(lambda: done(refund, log) == ["R-1"])
+
+
+async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line_by_default(log: SqliteLog, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
+    calls: list[int] = []
+
+    def support(turn: Turn) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise Flaky("the endpoint is down")
+        given: Any = FILLERS["support"](turn)
+        if len(calls) == 2 and given is not None:
+            # What the engine does not accept: a value that the message supplies is left out.
+            return {**given, "out": {"decision": "approved"}}
+        return given
+
+    runtime = Kept(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01))
+    DESK.begin(runtime.host, refund, 1)
+    with filled(runtime, {**FILLERS, "support": support}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
+        async with running(runtime):
+            await until(lambda: len(runtime.asks) == 2)
+    # The step has each ask, as the dispatcher gives it.
+    assert [(asked["role"], asked["attempt"], asked["failed"] is not None, asked["submitted"] is not None) for asked in runtime.asks] == [
+        ("support", 1, True, False),
+        ("support", 2, False, True),
+    ]
+    said = [(record.levelname, record.getMessage()) for record in caplog.records]
+    assert said[0] == ("WARNING", 'Refund/support {"returnId": "R-1"} failed at ask 1 (Flaky: the endpoint is down): it is asked again in 0.01 seconds')
+    assert said[1][0] == "WARNING" and said[1][1].startswith('Refund/support {"returnId": "R-1"} gave what the engine does not accept: ')
+
+    # A message that is sent is a line, and a turn that is parked is said to be.
+    caplog.clear()
+    DESK.begin(runtime.host, refund, 2)
+
+    def fails(turn: Turn) -> Any:
+        raise Flaky("still down")
+
+    with filled(runtime, {"customer": FILLERS["customer"], "carrier": FILLERS["carrier"], "support": fails}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
+        async with running(runtime):
+            await until(lambda: len(runtime.parked()) == 2)
+    said = [(record.levelname, record.getMessage()) for record in caplog.records]
+    assert ("WARNING", 'Refund/support {"returnId": "R-2"} failed at ask 2 (Flaky: still down): it is parked') in said
+    assert any(level == "ERROR" and line.startswith("PARKED Refund/support ") for level, line in said)
+
+
+async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_does_not_run(tmp_path: Path, refund: Protocol, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "desk.sqlite"
+
+    def fails(turn: Turn) -> Any:
+        raise Flaky("the endpoint is down")
+
+    with SqliteLog.create(path) as log:
+        runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
+        DESK.begin(runtime.host, refund, 1)
+        with filled(runtime, {**FILLERS, "support": fails}):
+            async with running(runtime):
+                await until(lambda: len(runtime.parked()) == 1)
+    arguments = [str(path), str(DOCUMENT)]
+    assert main(["parked", *arguments]) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(lines) == 1 and lines[0]["role"] == "Refund/support" and lines[0]["keys"] == R1 and lines[0]["why"] == "the endpoint is down"
+    for more, said in (
+        (["Refund/support", '{"returnId": "R-9"}'], "no turn of 'Refund/support' is parked for"),
+        (["Refund/support", "[1]"], "ValueError: the keys are a JSON object"),
+        (["Refund/nobody", '{"returnId": "R-1"}'], "UnknownRole"),
+    ):
+        assert main(["release", *arguments, *more]) == 1 and said in capsys.readouterr().err
+    assert main(["release", *arguments, "Refund/support", '{"returnId": "R-1"}']) == 0 and capsys.readouterr().out == 'released Refund/support {"returnId": "R-1"}\n'
+    assert main(["parked", *arguments]) == 0 and capsys.readouterr().out == ""
+    assert main(["parked", str(tmp_path / "nowhere.sqlite"), str(DOCUMENT)]) == 1 and "FileNotFoundError" in capsys.readouterr().err
+    # The turn that was released is asked when the deployment next starts.
+    with SqliteLog.open(path) as log:
+        runtime = Runtime(log, [refund], idle=QUICK)
+        with filled(runtime, FILLERS):
+            async with running(runtime):
+                await until(lambda: done(refund, log) == ["R-1"])
+
+    # With the state file of the deployment: the parked turns are read from it, and a release is written to it.
+    path, at = tmp_path / "other.sqlite", tmp_path / "other.state"
+    with SqliteLog.create(path) as log, SqliteState.create(at) as state:
+        runtime = Runtime(log, [refund], state=state, idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
+        DESK.begin(runtime.host, refund, 1)
+        with filled(runtime, {**FILLERS, "support": fails}):
+            async with running(runtime):
+                await until(lambda: len(runtime.parked()) == 1)
+        end = log.end()
+    with_state = [str(path), str(DOCUMENT), "--state", str(at)]
+    assert main(["parked", *with_state]) == 0 and json.loads(capsys.readouterr().out)["role"] == "Refund/support"
+    assert main(["release", *with_state, "Refund/support", '{"returnId": "R-1"}']) == 0 and "released" in capsys.readouterr().out
+    with SqliteLog.open(path) as log, SqliteState.open(at) as state:
+        mark = state.mark()
+        assert log.end() == end + 1 and mark is not None and mark.offset == end + 1 and state.parked() == []
+    # A state that is of another log is said: here, of a log that is shorter than the state is.
+    with SqliteLog.create(tmp_path / "short.sqlite") as short:
+        DESK.begin(Runtime(short, [refund]).host, refund, 1)
+    assert main(["parked", str(tmp_path / "short.sqlite"), str(DOCUMENT), "--state", str(at)]) == 1 and "StateDoesNotFit" in capsys.readouterr().err
+    assert main(["parked", *with_state[:2], "--state", str(tmp_path / "nowhere.state")]) == 1 and "FileNotFoundError" in capsys.readouterr().err
+
+
+async def test_offer_1_tools_are_offered_to_roles_until_the_block_is_left(log: SqliteLog, refund: Protocol) -> None:
+    toolsets = Toolsets(Runtime(log, [refund], idle=QUICK))
+    reads: FunctionToolset[TurnContext] = FunctionToolset()
+    more: FunctionToolset[TurnContext] = FunctionToolset()
+    assert toolsets.of("Refund/support") == []
+    with toolsets.offer(["Refund/support", "Refund/finance", "Refund/support"], reads):
+        with toolsets.offer(["Refund/support"], more):
+            # In the order of the offers; a role that is named twice is offered it once.
+            assert toolsets.of("Refund/support") == [reads, more] and toolsets.of("Refund/finance") == [reads] and toolsets.of("Refund/carrier") == []
+        assert toolsets.of("Refund/support") == [reads]
+        # A role that the runtime does not have: refused, and then nothing is offered to the others that were named.
+        with pytest.raises(UnknownRole):
+            with toolsets.offer(["Refund/carrier", "Refund/nobody"], more):
+                pass
+        assert toolsets.of("Refund/carrier") == []
+    assert toolsets.of("Refund/support") == [] and toolsets.of("Refund/finance") == []
+    with pytest.raises(UnknownRole):
+        toolsets.of("Refund/nobody")

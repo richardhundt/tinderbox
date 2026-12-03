@@ -2,7 +2,7 @@
 
 The knowledge service as tools of the agent harness. An agent reads the knowledge base through the scopes of the role whose turn it is.
 
-**Status, 2026-12-03:** built on Richard's word ("Yes, the tools"). Richard has not reviewed the rules.
+**Status, 2026-12-03:** built on Richard's word ("Yes, the tools"). The plugin, later the same day, with the runtime ("Build it"). Richard has not reviewed the rules.
 
 ## What it is for
 
@@ -21,6 +21,17 @@ support = AgentFiller(refund, model, toolsets=[KnowledgeTools(service)])
 | `knowledge_search` | Entities by a text: a part of one, or one with a mistake in it. |
 | `knowledge_neighbours` | The entities one link away, in either direction. |
 
+As a plugin, in a deployment file:
+
+```yaml
+- id: knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Refund/support]        # the roles that get the tools
+```
+
+The plugin offers the tools to those roles, and the agent of each is made with them ([runtime.md](runtime.md)). The entry of the agent names no tools.
+
 **Each tool reads.** An agent changes the world by the one message that its turn sends, and by nothing else. So there is no tool here that writes, and the two-phase rule of the harness stands: while the model works it reads, and then its answer is decoded as one message that the engine allows.
 
 ## It is a surface
@@ -35,6 +46,19 @@ support = AgentFiller(refund, model, toolsets=[KnowledgeTools(service)])
 | What the model is told | The tools: a result, a failed call, or a call to try again. |
 
 The tools are made once and serve every turn and every role of the protocol.
+
+## As a plugin
+
+`knowledge-tools` is `tinderbox.tools.KnowledgeToolsFor`. It needs the knowledge service and the runtime's `Toolsets`, and it is where the two services meet: neither knows the other.
+
+| Setting | |
+|---|---|
+| `roles` | The roles that get the tools, each by the name of its protocol. It must be given. |
+| `prefix`, `descriptions`, `limit` | As `KnowledgeTools` takes them. |
+
+Each role must be one of the runtime's and one that the gate has. The first is the runtime's to refuse. For the second, the plugin asks the knowledge service for the scopes of each role when it is mounted, and a role that the gate does not have is the service's error then, `RoleGone`. So a deployment whose protocol was not loaded into the gate does not start. Load it first: `python -m tinderbox.service load DIR document.json`.
+
+A role that the gate has and that was granted nothing gets the tools, and each call is refused. That is a grant away from working, and the model is told at each call.
 
 ## What the model is told when a read does not go through
 
@@ -56,6 +80,8 @@ The tools are made once and serve every turn and every role of the protocol.
 | TOOL-6 | The names of the tools and what the model is told of each are the deployment's: `prefix=` and `descriptions=`. A description for a tool that there is not is refused. |
 | TOOL-7 | A subclass says which role a call is made as. |
 | TOOL-8 | In the agent harness the model reads while it works, is told what it may not read, and then decides. The decision still shows the tools, closed. |
+| TOOL-9 | The plugin offers one toolset, over the knowledge service of the deployment and with the settings of its entry, to each role that the entry names and to no other, until it is unmounted. A role that the runtime does not have, a role that the gate does not have, and a description of a tool that there is not each start nothing. |
+| TOOL-10 | The example deployment, `examples/returns-desk/tinderbox.yml`, runs the returns desk to its end with a model of the tests at support: the agent reads the types that its role may read and the shop's policy with the tools that were offered to its role, is told what it may not read, and decides. The run ends by itself when each return is done. |
 
 ## A run against a model
 
@@ -83,11 +109,13 @@ One run of one model. It shows that the descriptions are enough for that model t
 | What the model is told of a tool is replaced by `descriptions=`; what it is told of an argument is in the method's docstring. | The first is the text that a deployment most wants to change. The cost: an argument's text is changed by a subclass. |
 | A list gives twenty entities when the model names no limit. | A model's context is small beside a list of a hundred. |
 | No tool lists links by their type alone. | `knowledge_neighbours` answers what an agent asks. |
+| The plugin names roles, and an agent's entry names no tools. | Tools are offered to roles through the runtime's `Toolsets`, so what brings tools knows no agent. The cost: to see what an agent has, you read the tools' entry. |
+| The plugin asks the knowledge service for each role's scopes at mount, and does not refuse anything itself. | A role that the gate does not have is a deployment set up wrong, and the service's own error says so before anything starts. The surface still decides nothing. |
 
 ## Known limits
 
 - **A whole type, not one's own data.** The tools give a role every entity of a type that it may read. An agent that should see only the order of its own return sees every order. Parked by Richard.
 - **Nothing ties a read to a turn afterwards.** What an agent read before it decided is in the conversation, and in no record that is kept.
-- **No plugin.** The host and the fillers are not mountable yet, so the tools are handed to a filler in code.
+- **The plugin asks the gate once, when it is mounted.** A role that is taken from the gate later still has the tools, and is told at each call that it is gone.
 - **The model's own role cannot be widened by a tool,** and cannot be narrowed either: a tool has no argument for it.
 - **One run against one model.**

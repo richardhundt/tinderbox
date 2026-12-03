@@ -1,0 +1,324 @@
+"""The routes over the runtime (``docs/runtime.md``, TURN-1 to TURN-7): a
+deployment of the returns desk with a person at support, under the kernel,
+and a client on the same loop as the runtime, as uvicorn is.
+
+No test reaches a model.  Support has no filler: a principal with a token
+for ``Refund/support`` acts as it over HTTP.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import rest_data
+from flint.ail import Charters
+from flint.document import ProtocolDocument
+from rest_data import request
+
+from tinderbox.identity import Identity
+from tinderbox.kernel import Clash, Entry, Kernel, NotProvided, Unmet, plugins
+from tinderbox.log import Log, SqliteLog
+from tinderbox.rest import RestApp, app_over, turns
+from tinderbox.rest.deps import NotShared
+from tinderbox.runtime import Runtime
+
+ROOT = Path(__file__).resolve().parents[2]
+DOCUMENT = ROOT / "examples" / "returns-desk" / "refund.protocol.json"
+R1 = {"returnId": "R-1"}
+
+
+def desk(*more: Entry) -> list[Entry]:
+    """The returns desk with a person at support: an identity of its own,
+    the app with the routes over the runtime, and functions at the
+    customer and the carrier."""
+    return [
+        Entry(id="identity", name="identity", config={"directory": "who"}),
+        Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": "desk.state"}),
+        Entry(id="runtime", name="rest_data:QuickRuntime", config={"protocols": [str(DOCUMENT)], "operators": ["operator"], "retry": {"attempts": 1}}),
+        Entry(id="rest", name="rest", config={"title": "The returns desk"}),
+        Entry(id="turns", name="runtime-routes"),
+        Entry(id="customer", name="function", config={"role": "Refund/customer", "function": "rest_data:shipping_customer"}),
+        Entry(id="carrier", name="function", config={"role": "Refund/carrier", "function": "rest_data:waiting_carrier"}),
+        *more,
+    ]
+
+
+@pytest.fixture
+def keys(tmp_path: Path) -> dict[str, str]:
+    """An identity in a directory of its own, as its operator made it from
+    a shell: a principal for each role that a test acts as, and its key."""
+    made: dict[str, str] = {}
+
+    async def make() -> None:
+        with Identity.create(tmp_path / "who") as identity:
+            for name, role in (("alice", "Refund/support"), ("carl", "Refund/customer"), ("olga", "operator"), ("eve", "Order/buyer")):
+                made[name] = await identity.add(name)
+                await identity.bind(name, role)
+            await identity.bind("alice", "Refund/finance")
+
+    asyncio.run(make())
+    rest_data.MENDED.clear()
+    return made
+
+
+Client = Callable[[str], httpx.AsyncClient]
+
+
+@asynccontextmanager
+async def serving(tmp_path: Path, keys: dict[str, str], *more: Entry) -> AsyncIterator[tuple[Kernel, httpx.AsyncClient, dict[str, dict[str, str]]]]:
+    """The deployment, running, and a client of its app; with it, the
+    header of each principal, signed in over HTTP."""
+    async with Kernel(plugins(desk(*more)), root=tmp_path) as kernel:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=kernel.get(RestApp).build()), base_url="http://desk") as client:
+            headers: dict[str, dict[str, str]] = {}
+            for name in keys:
+                role = {"scope": "Refund/support"} if name == "alice" else {}
+                answer = await client.post("/token", data={"username": name, "password": keys[name], **role})
+                assert answer.status_code == 200, answer.text
+                headers[name] = {"Authorization": f"Bearer {answer.json()['access_token']}"}
+            yield kernel, client, headers
+
+
+async def until(condition: Callable[[], bool], *, within: float = 5.0) -> None:
+    async with asyncio.timeout(within):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+def filled(turn: dict[str, Any], message: str, out: dict[str, Any]) -> dict[str, Any]:
+    """The transaction of *message* of a turn as the app gave it, with
+    *out* supplied: what a client makes of a template."""
+    template = next(one for one in turn["templates"] if one["message"] == message)
+    return {"protocol": template["protocol"], "message": message, "keys": template["keys"], "out": out}
+
+
+async def begun(client: httpx.AsyncClient, header: dict[str, str], number: int) -> None:
+    """The customer begins return *number* over HTTP."""
+    opening = (await client.get("/opening", headers=header)).json()
+    answer = await client.post("/messages", headers=header, json={"transaction": filled(opening, "RequestReturn", request(number))})
+    assert answer.status_code == 201, answer.text
+
+
+async def test_turn_1_a_caller_sees_the_turns_of_the_role_of_its_token(tmp_path: Path, keys: dict[str, str]) -> None:
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        runtime = kernel.get(Runtime)
+        protocol, _ = runtime.role("Refund/support")
+        assert (await client.get("/turns", headers=headers["alice"])).json() == []
+        for number in (1, 2, 3):
+            await begun(client, headers["carl"], number)
+        turns = (await client.get("/turns", headers=headers["alice"])).json()
+        # A turn for each return, the one that began first here first: the role by the name of its protocol, the enactment, the templates, the record.
+        assert [(one["role"], one["protocol"], one["keys"]) for one in turns] == [("Refund/support", protocol.content_hash, {"returnId": f"R-{number}"}) for number in (1, 2, 3)]
+        assert sorted(turns[0]) == ["keys", "protocol", "record", "role", "templates"] and {one["message"] for one in turns[0]["templates"]} == {"Approve", "Reject"}
+        assert turns[0]["record"] == runtime.host.record(protocol.content_hash, "support", R1)
+        assert [one["keys"] for one in (await client.get("/turns", headers=headers["alice"], params={"limit": 2})).json()] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
+        assert (await client.get("/turns", headers=headers["alice"], params={"limit": 0})).status_code == 422
+        # The customer's token sees the customer's turns, which are none now, and nothing of support's.
+        assert (await client.get("/turns", headers=headers["carl"])).json() == []
+        # No token: 401.  A token for a role that is no role of a protocol here, an operator's too: 403, in the runtime's words.
+        assert (await client.get("/turns")).status_code == 401
+        for name in ("eve", "olga"):
+            refused = await client.get("/turns", headers=headers[name])
+            assert refused.status_code == 403 and refused.json()["error"] == "MayNotAct" and "is no role of a protocol here" in refused.json()["why"]
+        # Signing in is the identity's, and says who and in which role; a principal with two roles names the one.
+        me = (await client.get("/me", headers=headers["alice"])).json()
+        assert (me["principal"], me["role"]) == ("alice", "Refund/support")
+        other = await client.post("/token", data={"username": "alice", "password": keys["alice"], "scope": "Refund/finance"})
+        assert other.json()["role"] == "Refund/finance" and (await client.get("/turns", headers={"Authorization": f"Bearer {other.json()['access_token']}"})).json() == []
+
+
+async def test_turn_2_a_filled_template_is_sent_as_the_role_and_the_engines_word_is_the_status(tmp_path: Path, keys: dict[str, str]) -> None:
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        log = kernel.get(Log)
+        await begun(client, headers["carl"], 1)
+        [turn] = (await client.get("/turns", headers=headers["alice"])).json()
+        approve = filled(turn, "Approve", {"decision": "approved", "label": "DHL-RET-R-1"})
+        reject = filled(turn, "Reject", {"decision": "rejected", "rejection": "worn", "settlement": "none"})
+
+        # Accepted: 201, with where the entry is; and the entry says who sent it.
+        sent = await client.post("/messages", headers=headers["alice"], json={"transaction": approve})
+        assert sent.status_code == 201 and sent.json()["outcome"]["outcome"] == "accepted" and sent.json()["offset"] == 2 and sent.json()["delivery"]["outcome"] == "accepted"
+        assert log.read(2, 1)[0].value["envelope"] == {"by": "alice"}
+        # The same message again, a second click: 200, and nothing is written.
+        again = await client.post("/messages", headers=headers["alice"], json={"transaction": approve})
+        assert again.status_code == 200 and again.json() == {"outcome": {"outcome": "duplicate"}, "offset": None, "delivery": None}
+        # A message that the record does not allow any more, the second tab: 409, with the engine's reasons.
+        late = await client.post("/messages", headers=headers["alice"], json={"transaction": reject})
+        assert late.status_code == 409 and late.json()["outcome"]["outcome"] == "refused" and {"parameter": "decision", "reason": "already known"} in late.json()["outcome"]["reasons"]
+        # What is no transaction of the role: 422.  The engine says so, or the host does.
+        assert (await client.post("/messages", headers=headers["alice"], json={"transaction": {**approve, "out": "nothing"}})).json()["outcome"]["outcome"] == "malformed"
+        for wrong, said in (
+            ({**approve, "out": "nothing"}, None),
+            ({**approve, "message": "Ship", "out": {"shippedAt": "2026-11-04T09:00:00Z"}}, "'support' does not send 'Ship'"),
+            ({**approve, "protocol": "sha256:another"}, "a message of 'Refund/support' is of protocol 'Refund'"),
+        ):
+            refused = await client.post("/messages", headers=headers["alice"], json={"transaction": wrong})
+            assert refused.status_code == 422 and (said is None or said in refused.json()["why"])
+        assert (await client.post("/messages", headers=headers["alice"], json={"message": "Approve"})).status_code == 422
+        # Another role's token cannot send it: the customer does not send ``Approve``.
+        assert (await client.post("/messages", headers=headers["carl"], json={"transaction": approve})).status_code == 422
+        assert (await client.post("/messages", json={"transaction": approve})).status_code == 401
+        # The runtime goes on from what a person sent: the customer, a function, ships.
+        await until(lambda: any(kept.value["kind"] == "sent" and kept.value["message"]["message"] == "Ship" for kept in log.read(0, 100)))
+        assert [kept.value["envelope"] for kept in log.read(0, 100) if kept.value["kind"] == "sent"][:2] == [{"by": "carl"}, {"by": "alice"}]
+
+
+async def test_turn_3_a_role_begins_an_enactment_and_reads_its_record(tmp_path: Path, keys: dict[str, str]) -> None:
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        # The customer can begin a return; support cannot.
+        opening = await client.get("/opening", headers=headers["carl"])
+        assert opening.status_code == 200 and opening.json()["keys"] == {} and [one["message"] for one in opening.json()["templates"]] == ["RequestReturn"]
+        nothing = await client.get("/opening", headers=headers["alice"])
+        assert nothing.status_code == 404 and nothing.json() == {"error": "NotThere", "why": "'Refund/support' can begin no enactment"}
+        await begun(client, headers["carl"], 1)
+        # A seed is a JSON object; this protocol takes none but an empty one.
+        assert (await client.get("/opening", headers=headers["carl"], params={"seed": "{}"})).status_code == 200
+        assert (await client.get("/opening", headers=headers["carl"], params={"seed": "[1]"})).status_code == 422
+
+        # Its record of one enactment, by the keys of the enactment.
+        record = await client.get("/record", headers=headers["alice"], params={"keys": json.dumps(R1)})
+        assert record.status_code == 200 and record.json()["entry"] == R1
+        for wrong, status in (({"returnId": "R-9"}, 404), ({}, 404), ([1], 422), ("R-1", 422)):
+            assert (await client.get("/record", headers=headers["alice"], params={"keys": json.dumps(wrong)})).status_code == status
+        assert (await client.get("/record", headers=headers["alice"], params={"keys": "{not json"})).status_code == 422
+        assert (await client.get("/record", headers=headers["alice"])).status_code == 422
+        assert (await client.get("/record", params={"keys": json.dumps(R1)})).status_code == 401
+
+
+async def test_turn_4_an_operator_releases_a_parked_turn_while_the_deployment_runs(tmp_path: Path, keys: dict[str, str]) -> None:
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        runtime, log = kernel.get(Runtime), kernel.get(Log)
+        await begun(client, headers["carl"], 1)
+        [turn] = (await client.get("/turns", headers=headers["alice"])).json()
+        assert (await client.post("/messages", headers=headers["alice"], json={"transaction": filled(turn, "Approve", {"decision": "approved", "label": "DHL-RET-R-1"})})).status_code == 201
+        # The customer ships; the carrier's endpoint is down, and its turn is parked at the first ask.
+        await until(lambda: len(runtime.parked()) == 1)
+
+        # Only an operator of the deployment sees the parked turns.
+        for name in ("alice", "carl", "eve"):
+            refused = await client.get("/parked", headers=headers[name])
+            assert refused.status_code == 403 and refused.json()["error"] == "NotAnOperator"
+        assert (await client.get("/parked")).status_code == 401
+        parked = (await client.get("/parked", headers=headers["olga"])).json()
+        assert [(one["role"], one["keys"], one["error"], one["reason"], one["attempts"]) for one in parked] == [("Refund/carrier", R1, "NoMessage", "exhausted", 1)]
+
+        # What is not parked: 404.  A role that the runtime does not have: 404.  Somebody who is no operator: 403.
+        for wrong in ({"role": "Refund/carrier", "keys": {"returnId": "R-9"}}, {"role": "Refund/support", "keys": R1}, {"role": "Refund/nobody", "keys": R1}):
+            assert (await client.post("/parked/release", headers=headers["olga"], json=wrong)).status_code == 404
+        assert (await client.post("/parked/release", headers=headers["alice"], json={"role": "Refund/carrier", "keys": R1})).status_code == 403
+        assert (await client.post("/parked/release", headers=headers["olga"], json={"role": "Refund/carrier"})).status_code == 422
+
+        # Released while the deployment runs, when the endpoint is mended: the carrier is asked at once, with no restart.
+        rest_data.MENDED.append(True)
+        released = await client.post("/parked/release", headers=headers["olga"], json={"role": "Refund/carrier", "keys": R1})
+        assert released.status_code == 204 and (await client.get("/parked", headers=headers["olga"])).json() == []
+        await until(lambda: any(kept.value["kind"] == "sent" and kept.value["message"]["message"] == "Received" for kept in log.read(0, 100)))
+        assert (await client.post("/parked/release", headers=headers["olga"], json={"role": "Refund/carrier", "keys": R1})).status_code == 404
+        # It is the person's turn again: support can refund now.
+        [turn] = (await client.get("/turns", headers=headers["alice"])).json()
+        assert {one["message"] for one in turn["templates"]} == {"Refund", "Escalate"}
+
+
+async def test_turn_5_the_api_says_what_it_is_and_has_the_routes_of_what_the_deployment_names(tmp_path: Path, keys: dict[str, str]) -> None:
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        spec = (await client.get("/openapi.json")).json()
+        assert spec["info"]["title"] == "The returns desk"
+        # Signing in, and the routes over the runtime; no route over the knowledge service, which this deployment does not have.
+        assert sorted(spec["paths"]) == ["/me", "/messages", "/opening", "/parked", "/parked/release", "/record", "/token", "/turns"]
+        open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
+        assert open_routes == ["POST /token"]
+        for name in ("TurnAnswer", "Message", "SentAnswer", "ParkedAnswer", "Release", "TokenAnswer", "Me"):
+            assert name in spec["components"]["schemas"], name
+        # Each status of a sent message is in the document.
+        assert sorted(spec["paths"]["/messages"]["post"]["responses"]) == ["200", "201", "409", "422"]
+        assert (await client.get("/entities/Order/O-1", headers=headers["alice"])).status_code == 404
+        assert (await client.get("/scopes", headers=headers["alice"])).status_code == 404
+
+
+async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str, str]) -> None:
+    kernel = Kernel(plugins(desk()), root=tmp_path)
+    assert kernel.order() == ["identity", "log", "state", "runtime", "rest", "turns", "customer", "carrier"]
+    async with kernel:
+        rest, identity = kernel.get(RestApp), kernel.get(Identity)
+        # The identity of a directory under the root; the app signs in by it, and its routes are over the runtime that was shared with it.
+        assert rest.identity is identity and rest.services == {Runtime: kernel.get(Runtime)} and len(rest.routers) == 1
+        assert [one.name for one in await identity.principals()] == ["alice", "carl", "eve", "olga"]
+        # One service of a kind.
+        with pytest.raises(ValueError, match="the app has a Runtime already"):
+            with rest.share(Runtime, kernel.get(Runtime)):
+                pass
+    # Unmounted: the routes and the service are taken away, and the identity is closed.
+    assert rest.routers == [] and rest.services == {}
+    with pytest.raises(NotProvided):
+        kernel.get(Identity)
+    with pytest.raises(Exception, match="closed"):
+        await identity.principals()
+
+    # The app needs an identity; the routes need the app and the runtime.
+    without = [entry for entry in desk() if entry.id != "identity"]
+    with pytest.raises(Unmet, match="'rest' needs Identity"):
+        await Kernel(plugins(without), root=tmp_path).start()
+    with pytest.raises(Unmet, match="'turns' needs Runtime"):
+        await Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "rest", "turns")]), root=tmp_path).start()
+    # An identity that is not there is said when the plugin is mounted.
+    with pytest.raises(FileNotFoundError, match="has no identity"):
+        await Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "nowhere"})]), root=tmp_path).start()
+    # Two plugins that each provide an identity: refused before anything is mounted.
+    twice = [*desk(), Entry(id="knowledge", name="knowledge-server", config={"directory": "kb"})]
+    with pytest.raises(Clash, match="both provide Identity"):
+        await Kernel(plugins(twice), root=tmp_path).start()
+    # Routes without what they are over: a fault of the deployment, said by its name at the first request.
+    async with Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "rest")]), root=tmp_path) as kernel:
+        rest = kernel.get(RestApp)
+        with rest.include(turns.router):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=rest.build()), base_url="http://desk") as client:
+                token = (await client.post("/token", data={"username": "carl", "password": keys["carl"]})).json()["access_token"]
+                with pytest.raises(NotShared, match="this app was not given a Runtime"):
+                    await client.get("/turns", headers={"Authorization": f"Bearer {token}"})
+
+
+ORDER = """
+protocol Order {
+  roles { buyer: Agent; seller: Agent; }
+  bindings {
+    orderId: String @key @external;
+    budget: Decimal(8, 2) @external;
+    item: String;
+    price: Decimal(8, 2);
+  }
+  messages {
+    buyer -> seller.Ask { in orderId; in budget; out item; }
+    seller -> buyer.Quote { in orderId; in item; out price; }
+  }
+}
+"""
+
+
+async def test_turn_7_an_enactment_with_a_seed_is_begun_with_it(tmp_path: Path, keys: dict[str, str]) -> None:
+    # A protocol with external parameters: the seed of an enactment comes with the message that begins it.
+    order = ProtocolDocument.from_json(Charters().documents(ORDER)["Order"]).protocol
+    seed = {"orderId": "O-1", "budget": "100.00"}
+    with SqliteLog.create(tmp_path / "orders.sqlite") as log, Identity.open(tmp_path / "who") as identity:
+        runtime = Runtime(log, [order])
+        app = app_over(identity, {Runtime: runtime}, [turns.router])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
+            token = (await client.post("/token", data={"username": "eve", "password": keys["eve"]})).json()["access_token"]
+            eve = {"Authorization": f"Bearer {token}"}
+            # The turn that begins the enactment of a seed: its template reads what the seed has.
+            opening = await client.get("/opening", headers=eve, params={"seed": json.dumps(seed)})
+            assert opening.status_code == 200 and opening.json()["keys"] == {"orderId": "O-1"}
+            ask = filled(opening.json(), "Ask", {"item": "Trail Runner shoes"})
+            # Sent with its seed: accepted, and the entry has the seed.  Sent without: the engine does not take it.
+            assert (await client.post("/messages", headers=eve, json={"transaction": ask})).status_code != 201
+            sent = await client.post("/messages", headers=eve, json={"transaction": ask, "seed": seed})
+            assert sent.status_code == 201 and log.read(0, 1)[0].value["seed"] == {"budget": "100.00", "orderId": "O-1"}
+            record = await client.get("/record", headers=eve, params={"keys": json.dumps({"orderId": "O-1"})})
+            assert record.status_code == 200 and record.json()["seed"] == {"budget": "100.00", "orderId": "O-1"}

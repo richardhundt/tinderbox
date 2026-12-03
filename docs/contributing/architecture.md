@@ -2,7 +2,7 @@
 
 The packages of Tinderbox, what each may import, where state lives, and how a turn and a request move through them.
 
-**Status, 2026-12-02:** describes the code at that day. The proposals of the first days, and how they changed, are in [the founding note](../founding.md).
+**Status, 2026-12-03:** describes the code at that day. The proposals of the first days, and how they changed, are in [the founding note](../founding.md).
 
 ## Three kinds of package
 
@@ -17,19 +17,22 @@ Richard, 2026-12-02: "My goal is to build this up in loosely coupled pieces that
 Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a service and a surface open no database.
 
 ```text
- surfaces    rest (HTTP)        tools (an agent in process) ──reads the turn of──▶ fillers
-                 └──────────────────┴───────────────────┐
+ surfaces    rest (HTTP, over both services)        tools (an agent in process) ───offers its tools to roles───┐
+                 │              └───────────────────────┴───────┐                          ▼
+                 └───────────────────────────────────────────── │ ───────────────────▶
                                                         ▼
- service     service  (KnowledgeService, GatedKnowledge, Administration)
-                │              │              │
-                ▼              ▼              ▼
- pieces      knowledge       gate         identity         log        host        fillers
-                │              │              │              │
- stores      knowledge.     grants.      principals.     log.sqlite
-             sqlite         sqlite       sqlite
+ services    service  (KnowledgeService, GatedKnowledge, Administration)      runtime  (Runtime, Toolsets)
+                │              │              │                               │         │          │
+                ▼              ▼              ▼                               ▼         ▼          ▼
+ pieces      knowledge       gate         identity                           log       host      fillers
+                │              │              │                               │
+ stores      knowledge.     grants.      principals.                      log.sqlite  desk.state
+             sqlite         sqlite       sqlite                                       (the host's read model of the log)
+
+ the kernel, a piece, is imported by each service and surface for its plugin, and by no piece
 ```
 
-The host and the fillers have no service over them yet. The examples under `examples/` put them together with a log.
+There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, and one identity signs every caller in.
 
 ## Plugins
 
@@ -37,14 +40,23 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 
 `tinderbox.kernel` mounts plugins from a deployment file, a YAML list of entries with patches over it. A plugin says which services it needs and provides, and what it registers is undone when it is unmounted ([kernel.md](../kernel.md)).
 
-- **The kernel is a piece** and imports no other package. **No piece imports it:** a package is made mountable by a plugin beside it, in a service or a surface. So the knowledge base, the gate and identity do not know that there is a kernel.
-- **An extension is a plugin of another package,** named in the deployment file. It needs a service (`KnowledgeService`, `RestApp`) and adds to it through that service's own methods.
+- **The kernel is a piece** and imports no other package. **No piece imports it:** a package is made mountable by a plugin beside it, in a service or a surface. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel.
+- **An extension is a plugin of another package,** named in the deployment file. It needs a service (`KnowledgeService`, `RestApp`, `Runtime`, `Toolsets`) and adds to it through that service's own methods: a route, a filler for a role, tools for a role.
+- **Starting has three steps:** each plugin is mounted, each is told that all are mounted, and the tasks start. Stopping ends the tasks first and then unmounts.
 
 ```text
  tinderbox.yml ──▶ kernel ──mounts──▶ knowledge-server ──provides──▶ KnowledgeService
                                       rest ──needs it, provides──▶ RestApp
                                       about (a deployment's own) ──adds a route to──▶ RestApp
                                       webserver ──serves──▶ RestApp, once all are mounted
+                   (since 2026-12-03: rest needs Identity, which knowledge-server or identity provides;
+                    knowledge-routes and runtime-routes each add their routes to RestApp)
+
+                                      sqlite-log ──provides──▶ Log
+                                      sqlite-state ──provides──▶ StateStore
+                                      runtime ──needs both, provides──▶ Runtime, Toolsets; runs the dispatcher
+                                      knowledge-tools ──offers tools for roles to──▶ Toolsets
+                                      agent, decision, function ──each gives one role its filler in──▶ Runtime
 ```
 
 ## The packages
@@ -52,17 +64,20 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | Package | Kind | Its concern | Port and first store | Imports beside the standard library |
 |---|---|---|---|---|
 | `tinderbox.log` | Piece | A durable list of JSON values: append, read from an offset, wait | `Log`, `SqliteLog` | Nothing |
-| `tinderbox.host` | Piece | The record of each role that it runs, as the log folded through flint-lang's engine; dispatch by the log; retries and parked turns | Uses a log through its port | flint-lang |
+| `tinderbox.host` | Piece | The record of each role that it runs, as the log folded through flint-lang's engine; dispatch by the log; retries and parked turns | Uses a log through its port; `StateStore`, `MemoryState`, `SqliteState` for its records | flint-lang |
 | `tinderbox.fillers` | Piece | What fills a role: a person's form, the agent harness, the decision filler; their prompts | None | flint-lang, Pydantic AI, Jinja |
 | `tinderbox.knowledge` | Piece | Given an ontology, entities and their relationships; lists in PostgREST's syntax; a search by trigrams | `Store`, `SqliteStore` | Pydantic |
 | `tinderbox.gate` | Piece | The scopes of each role of a protocol | `GrantStore`, `SqliteGrantStore` | flint-lang |
 | `tinderbox.identity` | Piece | Who is asking, in which role: principals, keys, tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, pwdlib |
 | `tinderbox.kernel` | Piece | Plugins, the services between them, and a deployment as a YAML file | None | Pydantic, PyYAML |
 | `tinderbox.service` | Service | The knowledge base, the gate and identity together; its plugin | None | flint-lang, Pydantic |
-| `tinderbox.rest` | Surface | The service over HTTP; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
-| `tinderbox.tools` | Surface | The service as tools of the agent harness, each of which reads | None | Pydantic AI |
+| `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
+| `tinderbox.runtime` | Service | The log, the host and the fillers together: the protocols of a deployment, running; its plugins | None | flint-lang, Pydantic AI |
+| `tinderbox.tools` | Surface | The knowledge service as tools of the agent harness, each of which reads; its plugin offers them to roles of the runtime | None | Pydantic AI |
 
 The engine, the language and the verifier are flint-lang's. It is used as a library and is not copied.
+
+The commands of a package, in its `__main__.py`, are Typer's (since 2026-12-03). That module alone imports Typer, and it is left out of the last column: a package that is used as a library needs none.
 
 [architecture/primitives.yaml](architecture/primitives.yaml) has the same system as a small map of primitives, in five groups, each with the roots of its code and the decision records that shape it. It is a vocabulary for saying what a change touches; this document and the ones under `docs/` say how each part behaves.
 
@@ -73,11 +88,14 @@ Every durable thing is in a piece's store, and each store is one file that no ot
 | Store | Holds | Marked as its own by |
 |---|---|---|
 | The log | Entries, each with an offset. An entry never changes. | An application id in the file |
+| The host's state | A row for each role in each enactment: its record, whether it can send, a parked turn. And the mark that the rows are as of: an offset of the log, a digest of the entry before it. | The same |
 | The knowledge store | Entities, the cells of their properties, links, the search index, and the ontology as a document | The same |
 | The grant store | Grants, and the roles of the protocols that were loaded | The same |
 | The principal store | Principals, the hash of each key, the roles of each | The same |
 
 A deployment of the knowledge server is a directory with the last three and `token.secret`, which tokens are signed with. There are no tenants: whoever wants two deployments runs two.
+
+**The log is the source of truth, and the host's state is a read model of it.** The state is written after the entry that changed it, keeps its own offset, and is made again from the log when it is lost; the log knows nothing of it (Richard, 2026-12-03: "I actually like your idea that each store keeps its own offset and the log knows nothing about it"). A reader of the log that has an effect elsewhere keeps its place the same way. The knowledge stores are not made from the log: nothing writes to them from it yet.
 
 **Swapping a database** is another class with the methods of a port. The rules of each port are functions that take "make me an empty store", so the same rules run against any store.
 
@@ -136,13 +154,13 @@ Pieces couple through data, not imports.
 
 | Not built | Where it stands |
 |---|---|
-| Plugins for the log, the host and the fillers | The kernel is built and mounts the knowledge server; nothing combines the host side yet, so it has no plugin |
 | A step in the host before a message is sent or received | Needed by transaction signing; waits for Richard's word, since it could refuse a message on receipt |
 | Extensions: A2A, MCP, AG-UI, transaction signing | Named by Richard as extensions; none is built |
 | The bridge from the host's log to the knowledge base | Step 6 of the order of work in the founding note |
 | A second log on Kafka; transport between two hosts | Step 7 |
 | An agent writing to the knowledge base | On purpose: a tool reads, and a turn's one effect is the message that it sends. What a message makes true is the bridge's to write. |
-| A service over the host and the fillers | The examples do the wiring |
+| `tb`, and an SDK under it | Named by Richard, 2026-12-03: an SDK that wraps the HTTP surface, and a command `tb` over it (`tb serve`, `tb auth login`), with the HTTP surface as the control plane. Not built. |
+| A page for a person | The runtime has JSON routes: a role's turns, a message sent as the role, an operator's release. A page needs a session, since a form in a browser cannot carry a bearer token. |
 | Access to one's own data | Parked by Richard: "That leads inevitably to row-level access control" |
-| The host using the gate for who may submit as a role | Open point 6 of the founding note |
+| Scopes on who may act as a role | A token for a role is the right to act as it (Claude's answer to open point 6 of the founding note, Richard's to overrule). The gate is not asked. |
 | A second store for any port | The ports are held by rules as tests |
