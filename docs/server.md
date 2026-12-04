@@ -163,7 +163,7 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 | `GET /scopes` | The scopes of the caller's role now | A token |
 | `GET /ontology` | The ontology | A token |
 | `GET /entities/{type}` | A list, in PostgREST's syntax | `Type:read` |
-| `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity | As the table above |
+| `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity. The id is the rest of the path, so it may have a `/`; a client escapes it as it escapes any part of a path. | As the table above |
 | `GET`, `PUT`, `DELETE /links` | Links by `type`, `source_type` and `source_id`, `target_type` and `target_id` | As the table above |
 | `GET /search?q=` | The search, with `type`, `limit` and `least` | A token; answers of what may be read |
 | `POST /batch` | A list of changes, whole or not at all: `put`, `patch`, `merge`, `delete`, `link`, `unlink` | What each change takes |
@@ -222,6 +222,7 @@ The body of each is `{"error": the name, "why": what it says}`.
 | REST-10 | The administration over HTTP: protocols and grants, principals and their keys, the ontology. |
 | REST-11 | The API says what it is: every body and answer is a named model, and no route but the sign-in is open. |
 | REST-12 | The service is opened when the app starts and closed when it ends. |
+| REST-13 | The id of one entity is the rest of the path: an id with a `/` in it, escaped by the client, is read, written and removed by its route as any other is. |
 
 ## For a page in a browser
 
@@ -277,6 +278,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 |---|---|
 | The secret that signs tokens is a file in the directory, mode 0600, made at `create`. | Nothing to configure, and it survives a restart. It is in no store, so a store can move to another database. The cost: whoever reads the directory can make tokens. FastAPI's guide keeps it in configuration; `KnowledgeService(…, Identity(store, Tokens(secret)))` takes it from wherever a deployment keeps it. |
 | The administration's nouns must be named; `*` does not reach them. | So "may write every type" is not "may grant itself anything". Since 2026-12-04 the form says it: such a noun has its owner before a dot, and a `*` is every entity type. |
+| The id of one entity is the rest of the path (2026-12-04). | An id is any text, a protocol's key among them, and a path with `%2F` in it is a path with a `/` by the time a route is looked for. The cost: `/entities/Order/` is the entity with the empty id and no more the list, and `PUT` there makes it; nothing can stand under an entity's path, as `/entities/{type}/{id}/links` would. |
 | The operator's commands ask for no token. | Somebody makes the first principal. Whoever can write the files could change them anyway. |
 | `load` takes a protocol's document and asks flint-lang's loader, which wants a verdict. | The founding note: a protocol is loaded only with a safe verdict. The gate itself only needs the names of the roles. |
 | `GatedAdministration` is a second class with the same methods, as `GatedKnowledge` is. | Every refusal is in the service, so a second surface is held to the same rules. The cost: each method is written twice. |
@@ -292,6 +294,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 
 ## Known limits
 
+- **Three ids that a path does not carry.** A client takes `.` and `..` out of a path before it sends it, so an entity with such an id is not reached by its route: `/entities/Order/.` asks for the list. The empty id is the path with a slash at its end, `/entities/Order/`. And what stands in front of a deployment may change a path on its way: some proxies make `//` one slash, and some refuse `%2F`. An id in a query or a body has none of this: such an entity is read by a list, `?order_id=in.("..")`, and written by `POST /batch`.
 - **No access to one's own data.** A scope is for a whole type. Parked by Richard.
 - **The host does not use any of this.** Who may submit as a role is still the host's own question.
 - **One process.** The gate's nouns are set in the process that replaced the ontology; another process over the same directory has the old ones until it starts again.

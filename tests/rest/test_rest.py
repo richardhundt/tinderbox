@@ -1,4 +1,4 @@
-"""The knowledge service over HTTP (``docs/server.md``, REST-1 to REST-12).
+"""The knowledge service over HTTP (``docs/server.md``, REST-1 to REST-13).
 No key and no token is printed here or put in the message of a failed
 test."""
 
@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from rest_data import ORDERS, SHOP, signed_in
 from fastapi.testclient import TestClient
@@ -245,3 +246,23 @@ def test_rest_12_the_service_is_opened_when_the_app_starts_and_closed_when_it_en
         assert "closed" in str(error)
     else:
         raise AssertionError("the store is open after the app ended")
+
+
+def test_rest_13_the_id_of_one_entity_is_the_rest_of_the_path(client: TestClient) -> None:
+    for id in ("docs/server.md:3", "a/b/c", "a//b", "/a", "a/", "50% off/a?b#c", "é/ü"):
+        path = f"/entities/Order/{quote(id, safe='')}"
+        made = client.put(path, json={"price": "1.00"})
+        assert made.status_code == 200 and made.json() == {"type": "Order", "id": id, "properties": {"order_id": id, "price": "1.00"}}
+        assert client.get(path).json()["id"] == id
+        assert client.patch(path, json={"note": "kept"}).json()["properties"]["note"] == "kept"
+        assert ids(client.get("/entities/Order", params={"order_id": f'in.("{id}")'})) == [id]
+        assert client.delete(path).status_code == 204
+        # Gone, in the words of the surface: the route was found, the entity was not.
+        missing = client.get(path)
+        assert missing.status_code == 404 and missing.json() == {"error": "NotFound", "why": f"there is no Order '{id}'"}
+    # The body still cannot name another entity than the path.
+    refused = client.put("/entities/Order/a%2Fb", json={"order_id": "a/c", "price": "1.00"})
+    assert refused.status_code == 422 and "the 'order_id' of the body is not the 'a/b' of the path" in refused.json()["why"]
+    # The list is the path with nothing after the type; a slash at its end is the empty id.
+    assert ids(client.get("/entities/Order")) == ["O-1", "O-2", "O-3", "O-4"]
+    assert client.get("/entities/Order/").json() == {"error": "NotFound", "why": "there is no Order ''"}

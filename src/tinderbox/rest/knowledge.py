@@ -41,13 +41,13 @@ async def find(type: str, request: Request, seen: Seen) -> list[Entity]:
     return await seen.find(type, parse_query_params(dict(request.query_params)))
 
 
-@router.get("/entities/{type}/{id}")
+@router.get("/entities/{type}/{id:path}")
 async def get(type: str, id: str, seen: Seen) -> Entity:
-    """One entity."""
+    """One entity.  Its id is the rest of the path, and may have a `/`."""
     return await seen.get(type, id)
 
 
-@router.put("/entities/{type}/{id}")
+@router.put("/entities/{type}/{id:path}")
 async def put(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], seen: Seen) -> Entity:
     """Make the entity, or replace each of its properties.  The identity
     is the one in the path."""
@@ -60,14 +60,14 @@ async def put(type: str, id: str, properties: Annotated[dict[str, JsonValue], Bo
     return made
 
 
-@router.patch("/entities/{type}/{id}")
+@router.patch("/entities/{type}/{id:path}")
 async def patch(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], seen: Seen) -> Entity:
     """Set some properties of an entity that is there; `null` unsets one.
     The whole entity comes back, so this takes the read as well."""
     return await seen.patch(type, id, properties)
 
 
-@router.delete("/entities/{type}/{id}", status_code=204)
+@router.delete("/entities/{type}/{id:path}", status_code=204)
 async def delete(type: str, id: str, seen: Seen) -> None:
     """Remove an entity, and each link from it and to it."""
     await seen.delete(type, id)
