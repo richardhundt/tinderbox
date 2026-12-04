@@ -98,7 +98,8 @@ async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_u
 
 def test_plugin_3_the_plan_of_the_example(example: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["plan", str(example)]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    # One line for each plugin.  A newer firebox prints each plugin's settings under it, indented: those lines are not compared.
+    assert [line for line in capsys.readouterr().out.splitlines() if not line.startswith(" ")] == [
         "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService, Identity, Gate",
         "rest: Rest, needs Identity, Gate, provides RestApp",
         "knowledge-routes: KnowledgeRoutes, needs KnowledgeService, RestApp, provides nothing",

@@ -178,7 +178,8 @@ async def test_mount_4_the_entry_that_mounts_a_group_says_the_path_and_the_entri
     assert Kernel(plugins(listed_first), root=tmp_path).order() == ["identity", "gate", "rest", "acme"]
     (tmp_path / "tinderbox.yml").write_text(yaml.safe_dump([entry.model_dump(exclude_none=True) for entry in listed_first]), encoding="utf-8")
     assert main(["plan", str(tmp_path / "tinderbox.yml")]) == 0
-    lines = capsys.readouterr().out.splitlines()
+    # One line for each plugin.  A newer firebox prints each plugin's settings under it, indented: those lines are not compared.
+    lines = [line for line in capsys.readouterr().out.splitlines() if not line.startswith(" ")]
     assert lines[3] == "acme: MountedGroup, needs RestApp, provides nothing" and "acme/rest: Rest, needs Identity, Gate, provides RestApp" in lines
     # A path that is none, and a path that two entries name, start nothing.
     with pytest.raises(BadEntry, match="the settings of 'acme' .* do not fit"):
