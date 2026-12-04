@@ -6,7 +6,9 @@
 As plugins, the app has sign-in and the routes of whichever of the two a
 deployment names: ``knowledge-routes`` over the knowledge service,
 ``runtime-routes`` over the runtime, ``event-routes`` for the runtime's log
-as a stream of server-sent events.
+as a stream of server-sent events.  For a page in a browser, ``session``
+signs in to a cookie and ``cors`` names the origins that may call the app
+(``browser``).
 
 This is a surface.  It takes what a request sent, hands it to the service,
 and answers with what the service gave: Pydantic models in and out, so the
@@ -28,6 +30,47 @@ their errors.  Nothing imports it.
 """
 
 from tinderbox.rest.app import app_over, create_app
-from tinderbox.rest.plugin import EventRoutes, IdentityConfig, IdentityOf, KnowledgeRoutes, Rest, RestApp, RestConfig, RuntimeRoutes, WebServer, WebServerConfig
+from tinderbox.rest.browser import CrossSite, NotAnOrigin, Origins, Sessions
+from tinderbox.rest.plugin import (
+    Cors,
+    CorsConfig,
+    EventRoutes,
+    GateConfig,
+    GateOf,
+    IdentityConfig,
+    IdentityOf,
+    KnowledgeRoutes,
+    Rest,
+    RestApp,
+    RestConfig,
+    RuntimeRoutes,
+    SessionConfig,
+    SessionRoutes,
+    WebServer,
+    WebServerConfig,
+)
 
-__all__ = ["EventRoutes", "IdentityConfig", "IdentityOf", "KnowledgeRoutes", "Rest", "RestApp", "RestConfig", "RuntimeRoutes", "WebServer", "WebServerConfig", "app_over", "create_app"]
+__all__ = [
+    "Cors",
+    "CorsConfig",
+    "CrossSite",
+    "EventRoutes",
+    "GateConfig",
+    "GateOf",
+    "IdentityConfig",
+    "IdentityOf",
+    "KnowledgeRoutes",
+    "NotAnOrigin",
+    "Origins",
+    "Rest",
+    "RestApp",
+    "RestConfig",
+    "RuntimeRoutes",
+    "SessionConfig",
+    "SessionRoutes",
+    "Sessions",
+    "WebServer",
+    "WebServerConfig",
+    "app_over",
+    "create_app",
+]

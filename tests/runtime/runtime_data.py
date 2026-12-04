@@ -234,7 +234,7 @@ class QuickRuntime(ProtocolRuntime):
     """The runtime plugin, with the ``idle`` of the tests."""
 
     def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
-        return Runtime(log, protocols, state=state, policy=self.policy(), operators=self.config.operators, idle=QUICK)
+        return Runtime(log, protocols, state=state, policy=self.policy(), idle=QUICK)
 
 
 class BeginConfig(PluginConfig):

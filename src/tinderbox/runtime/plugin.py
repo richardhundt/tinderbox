@@ -147,10 +147,6 @@ class RuntimeConfig(PluginConfig):
     """The protocol documents, each a JSON file with a verdict that shows
     the protocol safe."""
     retry: RetryConfig = RetryConfig()
-    operators: list[str] = []
-    """The roles that may see the parked turns and release one, from
-    outside: a role that a principal is bound to, which need be no role of
-    a protocol."""
 
 
 class ProtocolRuntime(Plugin[RuntimeConfig]):
@@ -171,7 +167,7 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
 
     def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
         """The runtime of *protocols* on *log*, with its records in *state*."""
-        return Runtime(log, protocols, state=state, policy=self.policy(), operators=self.config.operators)
+        return Runtime(log, protocols, state=state, policy=self.policy())
 
     def policy(self) -> RetryPolicy:
         """Which errors of a filler are a failed turn, and how such a turn

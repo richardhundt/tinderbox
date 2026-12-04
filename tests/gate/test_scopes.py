@@ -1,10 +1,10 @@
-"""Scopes (``docs/gate.md``, SCOPE-1 to SCOPE-3)."""
+"""Scopes (``docs/gate.md``, SCOPE-1 to SCOPE-4)."""
 
 from __future__ import annotations
 
 import pytest
 
-from tinderbox.gate import NotAScope, Scope, Scopes
+from tinderbox.gate import OWN, NotAScope, Refused, Scope, Scopes
 
 
 def test_scope_1_a_scope_is_a_noun_and_a_verb() -> None:
@@ -42,6 +42,25 @@ def test_scope_3_a_star_is_every_noun_or_both_verbs() -> None:
     owner = Scopes(["Order:*"])
     assert owner.allows("read", "Order") and owner.allows("write", "Order") and not owner.allows("read", "Customer")
     assert Scopes(["*:*"]).allows("write", "Customer")
+
+
+def test_scope_4_a_noun_with_a_dot_is_somebodys_own_and_only_a_scope_that_names_it_allows_it() -> None:
+    assert OWN == "."
+    # A `*` for the noun is every entity type, and does not reach a noun that is somebody's own.
+    everything = Scopes(["*:*", "*:read", "Order:read"])
+    assert everything.allows("read", "Order") and not everything.allows("read", "runtime.parked") and not everything.allows("write", "gate.grants")
+    # A scope that names it does, by its verb or by both; and it is of that noun alone.
+    held = Scopes(["runtime.parked:read", "gate.grants:*"])
+    assert held.allows("read", "runtime.parked") and not held.allows("write", "runtime.parked") and held.allows("write", "gate.grants")
+    assert not held.allows("read", "runtime.consumers") and not held.allows("read", "parked") and not held.allows("read", "Order")
+    assert Scope.parse("runtime.parked:read") == Scope("runtime.parked", "read") and str(Scope("runtime.parked", "read")) == "runtime.parked:read"
+    # What is needed and is not held is refused, in one form of words for whoever asks.
+    held.need("read", "runtime.parked")
+    with pytest.raises(Refused, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write") as refused:
+        held.need("write", "runtime.parked")
+    assert (refused.value.verb, refused.value.noun) == ("write", "runtime.parked") and issubclass(Refused, PermissionError)
+    with pytest.raises(Refused, match="it takes Customer:read"):
+        Scopes(["Order:read"]).need("read", "Customer")
 
 
 def test_scopes_are_a_set() -> None:

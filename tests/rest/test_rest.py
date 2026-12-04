@@ -111,7 +111,7 @@ def test_rest_8_each_request_is_answered_through_the_scopes_of_its_role_as_they_
     refused = client.put("/entities/Order/O-9", json={"price": "1.00"}, headers=desk)
     assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller write Order: it takes Order:write"}
     assert client.post("/batch", json=[{"op": "delete", "type": "Order", "id": "O-1"}], headers=desk).status_code == 403
-    assert client.get("/grants", headers=desk).json()["why"] == "no scope lets a caller read grants: it takes grants:read"
+    assert client.get("/grants", headers=desk).json()["why"] == "no scope lets a caller read gate.grants: it takes gate.grants:read"
     assert client.post("/principals", json={"name": "x"}, headers=desk).status_code == 403
     # A grant that is taken is gone from the next request, with the same token.
     assert client.request("DELETE", "/grants", json={"role": "Refund/support", "scope": "Order:read"}, headers=owner).status_code == 204
@@ -132,7 +132,7 @@ def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_
     me = app.get("/me", headers=header).json()
     assert (me["principal"], me["role"]) == ("owner", "owner") and sorted(me) == ["expires", "principal", "role"]
     # What the role may do to the knowledge base is asked of the knowledge routes.
-    assert app.get("/scopes", headers=header).json() == ["*:*", "grants:*", "ontology:*", "principals:*"]
+    assert app.get("/scopes", headers=header).json() == ["*:*", "gate.grants:*", "identity.principals:*", "knowledge.ontology:*"]
     # A wrong key and a name that there is not: 401 in the same words, with the header that OAuth2 asks for.
     for name, wrong in (("owner", "not the key"), ("nobody", owner_key)):
         refused = app.post("/token", data={"username": name, "password": wrong})
@@ -221,7 +221,7 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     for name in ("Entity", "Link", "Found", "Ontology", "Put", "Patch", "Grant", "Keyed", "TokenAnswer", "Me", "PrincipalAnswer"):
         assert name in spec["components"]["schemas"], name
     assert spec["paths"]["/entities/{type}/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Entity"}
-    assert "Takes `grants:write`" in spec["paths"]["/grants"]["put"]["description"]
+    assert "Takes `gate.grants:write`" in spec["paths"]["/grants"]["put"]["description"]
 
 
 def test_rest_12_the_service_is_opened_when_the_app_starts_and_closed_when_it_ends(directory: Path, owner_key: str) -> None:
@@ -236,6 +236,8 @@ def test_rest_12_the_service_is_opened_when_the_app_starts_and_closed_when_it_en
     assert made == []
     with TestClient(app) as client:
         assert len(made) == 1 and client.get("/me", headers=signed_in(client, "owner", owner_key)).status_code == 200
+        # The app has the service's identity and its gate, for whatever route asks who is calling and what its role holds.
+        assert app.state.identity is made[0].identity and app.state.gate is made[0].gate
     # Its stores are closed with it.
     try:
         made[0].knowledge.store.refs()

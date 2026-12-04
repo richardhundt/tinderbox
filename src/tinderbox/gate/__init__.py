@@ -23,12 +23,12 @@ This piece imports flint-lang, for the roles of a protocol.  It imports no
 other piece.
 """
 
-from tinderbox.gate.gate import Gate, UnknownNoun, UnknownRole
-from tinderbox.gate.scopes import ANY, READ, VERBS, WRITE, NotAScope, Scope, Scopes
+from tinderbox.gate.gate import GRANTS, Gate, UnknownNoun, UnknownRole
+from tinderbox.gate.scopes import ANY, OWN, READ, VERBS, WRITE, NotAScope, Refused, Scope, Scopes
 from tinderbox.gate.sqlite import NotAGrantStore, SqliteGrantStore
 from tinderbox.gate.store import GrantStore
 
 __all__ = [
-    "ANY", "Gate", "GrantStore", "NotAGrantStore", "NotAScope", "READ", "Scope", "Scopes", "SqliteGrantStore", "UnknownNoun", "UnknownRole", "VERBS",
-    "WRITE",
+    "ANY", "GRANTS", "Gate", "GrantStore", "NotAGrantStore", "NotAScope", "OWN", "READ", "Refused", "Scope", "Scopes", "SqliteGrantStore", "UnknownNoun",
+    "UnknownRole", "VERBS", "WRITE",
 ]

@@ -32,9 +32,11 @@ dependencies = [
 [project.entry-points."tinderbox.plugins"]
 agent = "tinderbox.runtime:AgentRole"
 bridge = "tinderbox.bridge:BridgePlugin"
+cors = "tinderbox.rest:Cors"
 decision = "tinderbox.runtime:DecisionRole"
 event-routes = "tinderbox.rest:EventRoutes"
 function = "tinderbox.runtime:FunctionRole"
+gate = "tinderbox.rest:GateOf"
 identity = "tinderbox.rest:IdentityOf"
 knowledge-routes = "tinderbox.rest:KnowledgeRoutes"
 knowledge-server = "tinderbox.service:KnowledgeServer"
@@ -43,6 +45,7 @@ memory-state = "tinderbox.runtime:StateInMemory"
 rest = "tinderbox.rest:Rest"
 runtime = "tinderbox.runtime:ProtocolRuntime"
 runtime-routes = "tinderbox.rest:RuntimeRoutes"
+session = "tinderbox.rest:SessionRoutes"
 sqlite-log = "tinderbox.runtime:LogFile"
 sqlite-state = "tinderbox.runtime:StateFile"
 webserver = "tinderbox.rest:WebServer"
@@ -68,6 +71,8 @@ namespaces = true
 "tinderbox.fillers" = ["templates/*.jinja"]
 
 [tool.pytest.ini_options]
+# Tinderbox's own tests.  What is under apps/ has its own, and is run by its own command.
+testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

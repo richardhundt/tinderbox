@@ -101,7 +101,7 @@ price=gt.100&status=in.(open,held)&or=(paid.is.false,placed_on.lt.2026-10-01)&or
 
 | Layer | What it does |
 |---|---|
-| `query.py` | The platform's parser (`flint.graph.query`, lines 62 to 388), as it was, with `select=*` added. Query parameters in, a `ParsedQuery` out. |
+| `query.py` | The platform's parser (`flint.graph.query`, lines 62 to 388), as it was, with `select=*` added, and since 2026-12-03 a value in quotes (FIND-9). Query parameters in, a `ParsedQuery` out. |
 | `selection.py` | What a parsed query means for an ontology: each field is a property of the type, and each value a value of that property's type. A `Selection` out, which names no database. |
 | The store | Turns a selection into its own SQL. |
 
@@ -115,6 +115,7 @@ price=gt.100&status=in.(open,held)&or=(paid.is.false,placed_on.lt.2026-10-01)&or
 | FIND-6 | `order` with `asc`, `desc`, `nullsfirst` and `nullslast`; `limit` from 1 to 100, and `offset`; `select` gives some properties. |
 | FIND-7 | A query that the ontology does not bear is refused: a property that the type has not, a value of another type, a pattern asked of a number, a `json` property compared, an aggregate, an alias. |
 | FIND-8 | A query that is not in the syntax is a parse error. |
+| FIND-9 | A value in double quotes is taken as it is written, in the list of an `in` and in a group, where a comma or a parenthesis would otherwise divide: `note=in.("shoes, size 44",Laces)`, `or=(note.eq."shoes, size 44",price.lt.10)`. In it `\"` is a quote and `\\` a backslash. Outside a list and a group nothing divides, and quotes are part of the value. A quote that is not closed is a parse error. |
 
 ## The search
 

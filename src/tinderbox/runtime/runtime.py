@@ -19,15 +19,20 @@ import logging
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import aclosing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import flint.document
+import flint.verifier.verdict
+from flint.ail import Charters
+from flint.document import Document, ProtocolDocument
+from flint.document.types import Verdict
 from flint.model.protocol import Protocol
 
 from tinderbox.fillers import PERMANENT, TRANSIENT
 from tinderbox.host import Asked, Dispatcher, Escalate, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
 from tinderbox.log import Log
-from tinderbox.runtime.acting import Acting, MayNotAct, NotAnOperator, Operating
+from tinderbox.gate import READ, Scopes
+from tinderbox.runtime.acting import LOG, Acting, MayNotAct, Operating
 from tinderbox.runtime.consuming import Consumer, TwoConsumers, UnknownConsumer
 
 logger = logging.getLogger(__name__)
@@ -60,6 +65,44 @@ def protocol_of(path: str | Path) -> Protocol:
     return flint.document.load(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+BUDGET = 3000
+"""How many states each search of the verifier may try, for a verdict on a
+protocol.  A protocol that this does not show safe may be shown by more."""
+
+
+class NoSuchProtocol(LookupError):
+    """A charter has no protocol of that name, or has several and none
+    was named."""
+
+
+class NotShownSafe(ValueError):
+    """The verifier's verdict does not show the protocol safe, within the
+    budget that it was given."""
+
+
+def document_of(charter: str, name: str | None = None, *, budget: int = BUDGET) -> Document:
+    """The protocol document of a protocol of the charter text *charter*,
+    with the verdict of flint-lang's verifier: what ``protocol_of`` and a
+    deployment load.  *name* is the protocol; a charter with one protocol
+    needs none.
+
+    A protocol that the verdict does not show safe is ``NotShownSafe``,
+    with what the verifier found: it is refused now and not when a
+    deployment starts."""
+    documents = Charters().documents(charter)
+    if name is None and len(documents) != 1:
+        raise NoSuchProtocol(f"the charter has {len(documents)} protocols ({', '.join(documents)}): name one")
+    name = name if name is not None else next(iter(documents))
+    if name not in documents:
+        raise NoSuchProtocol(f"the charter has no protocol '{name}': it has {', '.join(documents)}")
+    document = ProtocolDocument.from_json(documents[name])
+    verdict = flint.verifier.verdict.verdict(document.protocol, max_states=budget)
+    if not verdict["safe"]["shown"]:
+        raise NotShownSafe(f"the protocol '{name}' is not shown safe with a budget of {budget}: {verdict['safe']['under_lost']}")
+    # flint-lang's verdict comes as a plain dict, and is of the form that a document takes.
+    return document.with_verdict(cast(Verdict, verdict)).to_json()
+
+
 class Runtime:
     """The protocols of one deployment, running.
 
@@ -74,8 +117,8 @@ class Runtime:
     got since.
 
     From outside, somebody uses the runtime as one role (``acting``) or
-    as an operator (``operating``); *operators* names the roles that may
-    do the second.
+    operates it (``operating``), which takes scopes on the runtime's own
+    nouns.
 
     A role is named by its protocol, ``Refund/support``, as the gate names
     it.  ``fill`` gives a role its filler, and ``run`` asks the fillers as
@@ -100,13 +143,9 @@ class Runtime:
         *,
         state: StateStore | None = None,
         policy: RetryPolicy | None = None,
-        operators: Iterable[str] = (),
         idle: float = IDLE,
     ) -> None:
         self.log = log
-        self.operators = frozenset(operators)
-        """The roles that may see the parked turns and release one.  They
-        are the deployment's to name, and need be no role of a protocol."""
         self.policy = policy if policy is not None else RetryPolicy(transient=TRANSIENT, permanent=PERMANENT)
         self.idle = idle
         self.protocols: dict[str, Protocol] = {}
@@ -156,20 +195,19 @@ class Runtime:
             raise MayNotAct(f"'{role}' is no role of a protocol here, so nobody acts as it")
         return Acting(self, role, *self._roles[role])
 
-    def operating(self, role: str) -> Operating:
-        """The runtime, as an operator uses it.  A role that the deployment
-        does not name as one is ``NotAnOperator``."""
-        if role not in self.operators:
-            raise NotAnOperator(f"'{role}' is not an operator of this deployment")
-        return Operating(self)
+    def operating(self, scopes: Scopes) -> Operating:
+        """The runtime, as whoever holds *scopes* operates it: each thing
+        that it does takes a scope on one of the runtime's own nouns."""
+        return Operating(self, scopes)
 
-    def watching(self, role: str) -> Operating | Acting:
-        """The runtime, as *role* watches its log: an operator sees every
-        entry, and a role of a protocol the entries of its own messages
-        (``shows``).  A role that is both watches as an operator; one
-        that is neither is ``MayNotAct``."""
-        if role in self.operators:
-            return Operating(self)
+    def watching(self, role: str, scopes: Scopes) -> Operating | Acting:
+        """The runtime, as *role* watches its log: with
+        ``runtime.log:read`` among *scopes* every entry, and otherwise as
+        a role of a protocol the entries of its own messages (``shows``).
+        A role that is both sees every entry; one that is neither is
+        ``MayNotAct``."""
+        if scopes.allows(READ, LOG):
+            return Operating(self, scopes)
         return self.acting(role)
 
     # -- who fills a role, and who is told ---------------------------------------------

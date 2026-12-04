@@ -17,22 +17,16 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
 
-from tinderbox.gate import READ, WRITE, Scopes
+from tinderbox.gate import READ, WRITE, Refused, Scopes
 from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref
 
-MARKS = "marks"
-"""The noun of a mark: ``marks:read`` to read one, ``marks:write`` to keep
-one with a batch.  It is the service's own noun, and no entity type: a
-``*`` for the noun does not reach it."""
+MARKS = "knowledge.marks"
+"""The noun of a mark: ``knowledge.marks:read`` to read one,
+``knowledge.marks:write`` to keep one with a batch.  It is the knowledge
+base's own noun, and no entity type: a ``*`` for the noun does not reach
+it (``tinderbox.gate.Scope.allows``)."""
 
-
-class Refused(PermissionError):
-    """The scopes do not let this be done."""
-
-    def __init__(self, verb: str, noun: str) -> None:
-        super().__init__(f"no scope lets a caller {verb} {noun}: it takes {noun}:{verb}")
-        self.verb = verb
-        self.noun = noun
+__all__ = ["GatedKnowledge", "MARKS", "Refused"]
 
 
 class GatedKnowledge:
@@ -60,8 +54,7 @@ class GatedKnowledge:
 
     def need(self, verb: str, noun: str) -> None:
         """``Refused``, unless the scopes let *verb* be done to *noun*."""
-        if not self.scopes.allows(verb, noun):
-            raise Refused(verb, noun)
+        self.scopes.need(verb, noun)
 
     def readable(self) -> list[str]:
         """The entity types that the scopes let be read."""
@@ -112,21 +105,13 @@ class GatedKnowledge:
         for change in changes:
             self.check(change)
         if mark is not None:
-            self.need_named(WRITE, MARKS)
+            self.need(WRITE, MARKS)
         await self.knowledge.apply(changes, mark=mark)
 
     async def mark(self, name: str) -> JsonValue | None:
         """A mark, for who may read marks."""
-        self.need_named(READ, MARKS)
+        self.need(READ, MARKS)
         return await self.knowledge.mark(name)
-
-    def need_named(self, verb: str, noun: str) -> None:
-        """``Refused``, unless a scope names *noun* itself and allows
-        *verb*.  A ``*`` for the noun is every entity type: whoever may
-        write every type may not for that move the place of a writer of
-        facts."""
-        if not any(one.noun == noun and one.allows(verb, noun) for one in self.scopes):
-            raise Refused(verb, noun)
 
     def check(self, change: Change) -> None:
         """What *change* takes.  An entity is written by who may write its

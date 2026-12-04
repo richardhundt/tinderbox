@@ -3,16 +3,18 @@ their grants, and the principals.
 
 ``Administration`` does each thing and asks nobody: it is the operator's,
 who has the files anyway.  ``GatedAdministration`` has the same methods
-behind some scopes, on three nouns that the service keeps for itself:
+behind some scopes, on nouns that are the pieces' own, each by the name of
+its piece:
 
-    ontology:write       replace the ontology
-    grants:read          see the roles, the grants and what is stale
-    grants:write         load and forget a protocol; grant and revoke
-    principals:read      see the principals and their roles
-    principals:write     add, rekey and remove a principal; bind and unbind
+    knowledge.ontology:write       replace the ontology
+    gate.grants:read               see the roles, the grants and what is stale
+    gate.grants:write              load and forget a protocol; grant and revoke
+    identity.principals:read       see the principals and their roles
+    identity.principals:write      add, rekey and remove a principal; bind and unbind
 
 A scope names one of these nouns itself: ``*:write`` is every entity type,
-and none of these.
+and none of these.  The label of an entity type has no dot, so no type
+has the name of one.
 """
 
 from __future__ import annotations
@@ -21,26 +23,27 @@ import flint.document
 
 from tinderbox.gate import READ, WRITE, Gate, Scopes
 from tinderbox.identity import Identity, Principal
-from tinderbox.knowledge import KnowledgeBase, Ontology, Unfit
-from tinderbox.service.gated import MARKS, Refused
+from tinderbox.knowledge import KnowledgeBase, Ontology
 
-ONTOLOGY = "ontology"
-GRANTS = "grants"
-PRINCIPALS = "principals"
-RESERVED = frozenset({ONTOLOGY, GRANTS, PRINCIPALS, MARKS})
-"""The nouns of the service's own administration.  An entity type cannot
-have one of these names."""
+ONTOLOGY = "knowledge.ontology"
+GRANTS = "gate.grants"
+PRINCIPALS = "identity.principals"
+
+OWNED: dict[str, frozenset[str]] = {
+    "knowledge": frozenset({"ontology", "marks"}),
+    "gate": frozenset({"grants"}),
+    "identity": frozenset({"principals"}),
+}
+"""The nouns that are the three pieces' own, by the name of each piece:
+what the administration is behind, and the marks of the knowledge base.
+The gate of a service is told of them, so a scope on another noun of
+one of these pieces is refused when it is granted."""
 
 
 def nouns(ontology: Ontology) -> frozenset[str]:
-    """What a scope of the service can name: each entity type of
-    *ontology*, and the service's own nouns.  ``Unfit`` for an ontology
-    with a type of one of those names."""
-    labels = {one.label for one in ontology.entity_types}
-    taken = sorted(labels & RESERVED)
-    if len(taken) > 0:
-        raise Unfit(f"an entity type cannot be named {', '.join(repr(name) for name in taken)}: the service keeps that name for itself")
-    return frozenset(labels | RESERVED)
+    """The entity types of *ontology*: what a scope of the service can
+    name, besides the pieces' own nouns."""
+    return frozenset(one.label for one in ontology.entity_types)
 
 
 class Administration:
@@ -123,12 +126,11 @@ class GatedAdministration:
         self.scopes = scopes
 
     def need(self, verb: str, noun: str) -> None:
-        """``Refused``, unless a scope names *noun* itself and allows
-        *verb*.  A ``*`` for the noun is every entity type and does not
-        reach here: or whoever may write every type could grant itself
-        the rest."""
-        if not any(one.noun == noun and one.allows(verb, noun) for one in self.scopes):
-            raise Refused(verb, noun)
+        """``Refused``, unless a scope names *noun* and allows *verb*.  A
+        ``*`` for the noun is every entity type and does not reach a
+        piece's own noun: or whoever may write every type could grant
+        itself the rest."""
+        self.scopes.need(verb, noun)
 
     async def replace_ontology(self, ontology: Ontology) -> None:
         self.need(WRITE, ONTOLOGY)

@@ -1,5 +1,5 @@
 """The routes over the runtime: what a role can send now, sending a filled
-template as that role, and an operator's parked turns.
+template as that role, and the parked turns for who operates the deployment.
 
 A caller acts as the role of its token, and as no other: a token for
 ``Refund/support`` reads that role's turns and sends its messages.  The
@@ -145,13 +145,13 @@ async def send(message: Message, caller: Caller, role: AsRole, response: Respons
 @router.get("/parked")
 async def parked(operator: AsOperator) -> list[ParkedAnswer]:
     """The turns that are parked now, in the order in which they were
-    parked.  For an operator of the deployment."""
+    parked.  Takes `runtime.parked:read`."""
     return [ParkedAnswer(**one) for one in operator.parked()]
 
 
 @router.post("/parked/release", status_code=204)
 async def release(given: Release, operator: AsOperator) -> None:
-    """Have a parked turn asked again, at once.  For an operator of the
-    deployment."""
+    """Have a parked turn asked again, at once.  Takes
+    `runtime.parked:write`."""
     if not operator.release(given.role, given.keys):
         raise NotThere(f"no turn of '{given.role}' is parked for {json.dumps(given.keys, ensure_ascii=False)}")

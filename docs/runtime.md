@@ -86,6 +86,16 @@ with runtime.fill("Refund/support", support), runtime.fill("Refund/carrier", car
 
 Under the kernel an open ask has the kernel's grace, ten seconds, and is then cancelled. **A cancelled ask wrote nothing.** The turn is still owed, and the next start asks it again, as a first ask. So a deployment can be stopped at any moment.
 
+## From a charter to a protocol document
+
+A deployment names protocol documents under `protocols`, and flint-lang's loader refuses one unless a verdict in it shows the protocol safe. A document is made from its charter:
+
+```bash
+python -m tinderbox.runtime compile refund.charter       # writes refund.protocol.json beside it
+```
+
+flint-lang compiles the charter and its verifier gives the verdict; the command puts the two together. `--protocol` names the protocol of a charter that has several, `--out` the file, and `--budget` how many states each search of the verifier may try (3000). In Python it is `document_of(text, name=None, budget=3000)`. A protocol that is not shown safe within the budget is `NotShownSafe`, with what the verifier found, and nothing is written.
+
 ## The plugins
 
 | Name | Class | Needs | Provides | Settings |
@@ -93,7 +103,7 @@ Under the kernel an open ask has the kernel's grace, ten seconds, and is then ca
 | `sqlite-log` | `LogFile` | Nothing | `Log` | `file`: made when it is not there |
 | `sqlite-state` | `StateFile` | Nothing | `StateStore` | `file`: made when it is not there, and its rows are then made from the log |
 | `memory-state` | `StateInMemory` | Nothing | `StateStore` | None: the records are kept in the process |
-| `runtime` | `ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`: the documents; `retry`: `attempts`, `delay`, `factor`, `longest`; `operators`: the roles that operate |
+| `runtime` | `ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`: the documents; `retry`: `attempts`, `delay`, `factor`, `longest` |
 | `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | Nothing | None |
 | `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | Nothing | None: the log as a stream, `GET /events` |
 | `function` | `FunctionRole` | `Runtime` | Nothing | `role`; `function`: `module:name` |
@@ -134,13 +144,27 @@ desk = runtime.acting("Refund/support")       # a caller whose token is for that
 desk.turns()                                  # what the role can send now, in each enactment
 desk.submit(transaction, by="alice")          # the engine decides; the entry says who sent it
 
-runtime.operating("operator").release("Refund/support", {"returnId": "R-1"})
-await runtime.operating("operator").consumers()      # how far each consumer of the log has come
+held = await gate.held("operator")            # what the gate says the caller's role holds
+runtime.operating(held).release("Refund/support", {"returnId": "R-1"})     # takes runtime.parked:write
+await runtime.operating(held).consumers()     # how far each consumer of the log has come; takes runtime.consumers:read
 ```
 
 **A role of a protocol is the right to act as it.** Whoever is let in as `Refund/support` reads that role's turns and records and sends its messages, and nothing of another role. No scope is asked. Who is let in as a role is identity's to say: a principal is bound to the role and has a token for it ([identity.md](identity.md)). This is Claude's answer to open point 6 of the founding note, "who may submit as a role", and Richard's to overrule.
 
-**An operator** is a role that the deployment names: `operators` on the `runtime` entry. It need be no role of a protocol. An operator sees the parked turns and has one asked again, while the deployment runs. It also sees how far each consumer of the log has come, and has one retry and rewind ("The consumers of the log" below).
+**To operate a deployment takes scopes** on the runtime's own nouns. Richard, 2026-12-04, of the operator: "Can it also be constrained with scopes against the API?", and of a person at a page: "I'd reached the same conclusion that we'd need both", a role of a protocol that also watches everything. So there is no list of operators: an operator is any role that holds some of these, and it can be a role of a protocol.
+
+| Scope | Lets a role |
+|---|---|
+| `runtime.log:read` | See every entry of the log on the stream, whatever role sent it |
+| `runtime.parked:read` | See the parked turns |
+| `runtime.parked:write` | Have a parked turn asked again |
+| `runtime.consumers:read` | See how far each consumer of the log has come, and what it set aside |
+| `runtime.consumers:write` | Have a consumer retry, and rewind |
+
+- **They are grants in the gate,** like every other: `python -m tinderbox.service grant DIR operator runtime.parked:read`, or `python -m tinderbox.gate grant` for a deployment with no knowledge service ([gate.md](gate.md)). What a role holds is asked at each request, so a grant that is taken is gone from the next.
+- **A noun with a dot is somebody's own,** and only a scope that names it allows it: `*:read` is every entity type and does not reach `runtime.log`.
+- **The runtime refuses, and the gate says what is held.** The surface asks the gate for the scopes of the caller's role and hands them to `runtime.operating(scopes)`. The two services still do not know each other.
+- **From a shell nothing is asked:** `python -m tinderbox.runtime parked` and `release` are for whoever has the files.
 
 | Member | What |
 |---|---|
@@ -149,10 +173,10 @@ await runtime.operating("operator").consumers()      # how far each consumer of 
 | `Acting.opening(seed=None)` | The turn by which the role can begin an enactment, or `None`. |
 | `Acting.record(keys)` | The role's record of one enactment, or `None`. |
 | `Acting.submit(transaction, by=, seed=None)` | Sends a filled template as the role. What the engine says comes back. The entry of an accepted message has `{"by": ...}` as its envelope. A transaction of another protocol is an error. |
-| `runtime.operating(role)` | The runtime as an operator uses it. A role that the deployment does not name is `NotAnOperator`. |
+| `runtime.operating(scopes)` | The runtime as whoever holds those scopes operates it. Each method is the gate's `Refused` unless a scope allows it. |
 | `Operating.parked()`, `Operating.release(role, keys)` | The parked turns, each with its role by the name of its protocol; and the release of one. |
-| `runtime.watching(role)` | The runtime as that role watches its log: an operator, or else a role of a protocol. What is neither is `MayNotAct`. |
-| `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. An operator sees each; a role the entries of the messages that it sent or received. |
+| `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
+| `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
 | `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
 | `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
 
@@ -168,11 +192,11 @@ A role that has a filler can be sent for from outside too. The engine takes the 
 | `GET /opening?seed=` | The turn by which the role can begin an enactment | 200; 404 when it can begin none |
 | `GET /record?keys=` | The role's record of one enactment; `keys` is a JSON object | 200, 404 |
 | `POST /messages` | A filled template, sent as the caller's role: `{"transaction": {...}, "seed": null}` | See below |
-| `GET /parked` | The parked turns; for an operator | 200, 403 |
-| `POST /parked/release` | Have one asked again, at once: `{"role": ..., "keys": {...}}`; for an operator | 204, 404, 403 |
-| `GET /consumers` | Each consumer of the log: its name, the offset that it applies next, the end of the log, and what it set aside; for an operator | 200, 403 |
-| `POST /consumers/{name}/retry` | Have one try what it set aside again, at once. The answer has the offsets that are applied now, and what stays; for an operator | 200, 404, 403 |
-| `POST /consumers/{name}/rewind` | Have one apply the log again from an offset: `{"offset": 0}`; for an operator | 204, 404, 422, 403 |
+| `GET /parked` | The parked turns; takes `runtime.parked:read` | 200, 403 |
+| `POST /parked/release` | Have one asked again, at once: `{"role": ..., "keys": {...}}`; takes `runtime.parked:write` | 204, 404, 403 |
+| `GET /consumers` | Each consumer of the log: its name, the offset that it applies next, the end of the log, and what it set aside; takes `runtime.consumers:read` | 200, 403 |
+| `POST /consumers/{name}/retry` | Have one try what it set aside again, at once. The answer has the offsets that are applied now, and what stays; takes `runtime.consumers:write` | 200, 404, 403 |
+| `POST /consumers/{name}/rewind` | Have one apply the log again from an offset: `{"offset": 0}`; takes `runtime.consumers:write` | 204, 404, 422, 403 |
 
 `event-routes` adds one more, which a deployment names apart:
 
@@ -186,6 +210,22 @@ A role that has a filler can be sent for from outside too. The engine takes the 
 | `duplicate` | 200: the same message again, a second click |
 | `refused`, `conflict` | 409, with the engine's reasons: the second tab |
 | `malformed` | 422 |
+
+**A filled template** is the template of a turn with a value for each name that it supplies. From a turn's template
+
+```json
+{"protocol": "sha256:8ad5…", "message": "Approve", "keys": {"returnId": "R-1"},
+ "in": {"item": "Trail Runner shoes, size 44"}, "supply": ["decision", "label"]}
+```
+
+a page sends
+
+```json
+{"transaction": {"protocol": "sha256:8ad5…", "message": "Approve", "keys": {"returnId": "R-1"},
+                 "out": {"decision": "approved", "label": "RET-1"}}}
+```
+
+`protocol`, `message` and `keys` are as the template has them, `out` has each name of `supply`, and `in` is left out. In Python, flint-lang's `Engine.fill(template, {...})` makes it.
 
 A token for a role that is no role of a protocol here is 403, in the runtime's words. A message that the role does not send, and one of another protocol, is 422. The routes hold no rule of their own: they take the role from the token, ask the runtime, and turn its answer into a status.
 
@@ -220,7 +260,7 @@ id: 41
 | `from` | An offset of the log, `earliest`, or `latest`, which is what a stream with none starts at. |
 | On a reconnect | The `id` of each event is the offset of its entry. A browser that was cut off sends the last one as `Last-Event-ID`, and the stream goes on after it, whatever `from` says. |
 | What comes | The entries that the log has from there, and then each entry as it is added, until the deployment stops. |
-| Who sees what | An operator's token gets each entry. A token for a role of a protocol gets the entries of the messages that the role sent or received, and no parked turn. Any other role is 403. |
+| Who sees what | A token for a role that holds `runtime.log:read` gets each entry. Otherwise a token for a role of a protocol gets the entries of the messages that the role sent or received, and no parked turn. Any other role is 403. |
 | What is wrong | A start that the log does not have is 422, as an error and before any stream. A browser's `EventSource` does not try again after it: the reader was reading another log. |
 
 **The reader keeps its place; the server keeps none.** That is the model of the log: "each store keeps its own offset and the log knows nothing about it".
@@ -290,6 +330,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | RUNTIME-8 | An error of a filler that the policy does not name ends the run and is raised. Nothing is written for it, and the runtime can run again. |
 | RUNTIME-9 | Each ask is one step that a subclass changes. By default a failed ask, an answer that the engine does not accept, and a parked turn are each a line, with the role by its name. |
 | RUNTIME-10 | From a shell, for a deployment that does not run: the parked turns, each with its role by its name, and the release of one. What is not parked, keys that are no object, a role and a log that are not there are said. With the state file of the deployment, the parked turns are read from it and a release is written to it; a state of another log is said. |
+| RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
 | OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
 | ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
 | ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
@@ -303,25 +344,25 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
 | ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
 | ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
-| ACT-4 | Only a role that the deployment names operates. An operator sees the parked turns, each with its role by its name, and releases one while the runtime runs: it is asked at once. What is not parked is `False`, and a role that is not there is `UnknownRole`. |
+| ACT-4 | To see the parked turns takes `runtime.parked:read`, and to release one `runtime.parked:write`; neither is given by the other, by a scope on an entity type or with a `*` for the noun, or by another noun of the runtime. What is not held is the gate's `Refused`. The parked turns are shown each with its role by its name; a release while the runtime runs is asked at once. What is not parked is `False`, and a role that is not there is `UnknownRole`. |
 | ACT-5 | A person and the fillers take part in one enactment: what the person sends is an entry like any other, and the roles that it reaches are asked. |
 | TURN-1 | Over HTTP a caller sees the turns of the role of its token: the role by its name, the hash of the protocol, the enactment, the templates and the record. No token is 401; a token for a role that is no role of a protocol here is 403. |
 | TURN-2 | A filled template is sent as the role, and the engine's word is the status: 201, 200 for the same again, 409 with the reasons, 422. The entry says who sent it. The runtime goes on from it. |
 | TURN-3 | A role begins an enactment through `GET /opening` and `POST /messages`, and reads its record by the keys of the enactment. What is not there is 404; keys that are no JSON object are 422. |
-| TURN-4 | An operator sees the parked turns and releases one while the deployment runs, and the turn is asked at once. Somebody who is no operator is 403; what is not parked, and a role that is not there, is 404. |
+| TURN-4 | Who holds the scopes sees the parked turns and releases one while the deployment runs, and the turn is asked at once. A role of a protocol can hold one. What a role holds is asked of the gate at each request: a grant that is taken is gone from the next. Without the scope it is 403, `Refused`; what is not parked, and a role that is not there, is 404. |
 | TURN-5 | The API says what it is: each route but the sign-in takes the token, each body and answer is a named model, each status of a sent message is in the document. A deployment has the routes of what it names and no other. |
 | TURN-6 | The plugins: the app signs in by the identity of the deployment and its routes are over the runtime that was shared with it, until they are unmounted. The app needs an identity, and the routes the app and the runtime. Two identities are refused; routes without what they are over are said by name. |
 | TURN-7 | An enactment of a protocol with external parameters is begun with its seed: `GET /opening?seed=` gives the turn, and the message is sent with the seed, which its entry keeps. Without the seed it is not accepted. |
 | CONSUMER-1 | A consumer of the log is attached to the runtime by a name, until the block is left; the consumers are in the order in which they were attached. A second one by a name is `TwoConsumers` and takes nothing away; a name that none has is `UnknownConsumer`. The runtime asks nothing of a consumer by itself. |
-| CONSUMER-2 | An operator, and nobody else, sees each consumer: its name, the offset that it applies next, the end of the log, and each entry that it set aside, with the offset, the name of the error and what it said. |
-| CONSUMER-3 | An operator has one consumer retry: the offsets that are applied now, and what stays set aside as it was said this time. And has it rewind to an offset, from the start with none: it applies the log again from there. An offset that the log does not have is the consumer's `ValueError`, and moves nothing. A name that no consumer has is `UnknownConsumer`. |
-| CONSUMER-4 | Over HTTP, an operator sees the bridge of a deployment as a consumer, by the id of its entry. Entries that the knowledge service refused are shown as set aside; a retry applies them when what was wrong is mended, and says so. A rewind while the deployment runs makes again what was deleted, and changes nothing else. Somebody who is no operator is 403, no token 401, a name that no consumer has 404, an offset that the log does not have 422. Each route takes the token, and each body and answer is a named model. |
+| CONSUMER-2 | Who holds `runtime.consumers:read`, and nobody else, sees each consumer: its name, the offset that it applies next, the end of the log, and each entry that it set aside, with the offset, the name of the error and what it said. |
+| CONSUMER-3 | Who holds `runtime.consumers:write` has one consumer retry: the offsets that are applied now, and what stays set aside as it was said this time. And has it rewind to an offset, from the start with none: it applies the log again from there. An offset that the log does not have is the consumer's `ValueError`, and moves nothing. A name that no consumer has is `UnknownConsumer`. Who may only see the consumers does neither, and nothing is done. |
+| CONSUMER-4 | Over HTTP, an operator sees the bridge of a deployment as a consumer, by the id of its entry. Entries that the knowledge service refused are shown as set aside; a retry applies them when what was wrong is mended, and says so. A rewind while the deployment runs makes again what was deleted, and changes nothing else. Without the scope it is 403, no token 401, a name that no consumer has 404, an offset that the log does not have 422. The gate of the knowledge server is the one that is asked, and is told of the runtime's nouns; a scope that is taken is gone from the next request. Each route takes the token, and each body and answer is a named model. |
 | EVENT-1 | A reader starts at an offset of the log, as a number or its digits, at `earliest` or at `latest`; the end of the log is an offset to start at. One that comes back goes on after the last entry that it had. An offset or an entry that the log does not have, and what is no start, is a `ValueError`. |
 | EVENT-2 | Each reader of the feed gets each entry from its own offset, once and in order: what the log has, across batches, and then what comes. A reader that comes back after its last entry misses nothing; one that comes back at the end misses what was added meanwhile. A reader that leaves takes nothing from the others. |
-| EVENT-3 | An operator watches as an operator, also when it is a role of a protocol, and sees each entry. A role of a protocol sees the entries of the messages that it sent or received in its protocol, and no other: nothing of another role, no parked turn. Each entry of a message is seen by exactly one role. What is neither watches nothing. |
+| EVENT-3 | With `runtime.log:read` a role watches every entry, whether or not it is a role of a protocol; no other scope is that one. Without it a role of a protocol sees the entries of the messages that it sent or received in its protocol, and no other: nothing of another role, no parked turn. Each entry of a message is seen by exactly one role. What is neither watches nothing. |
 | EVENT-4 | One task waits for every reader: forty readers at the end take no thread. A stop ends each reader at once, and the run within `idle`. A feed that was stopped gives nothing, and runs again. A reader that began before the feed ran is woken when it runs. |
 | EVENT-5 | Over HTTP the log is a stream of server-sent events from an offset that the reader names: each entry one event, its `id` the offset and its data the entry, what is there and then what comes. With no `from` it starts at the end. `Last-Event-ID` goes on after that entry, whatever `from` says. |
-| EVENT-6 | A role's token gets the entries of its own messages, with the gaps of the others. No token is 401; a role that is neither a role of a protocol here nor an operator is 403; a start that the log does not have is 422, as an error and no stream. The API says what the stream takes and what one event holds. |
+| EVENT-6 | A role's token gets the entries of its own messages, with the gaps of the others. No token is 401; a role that is no role of a protocol here and does not hold `runtime.log:read` is 403; a start that the log does not have is 422, as an error and no stream. The API says what the stream takes and what one event holds. |
 | EVENT-7 | `event-routes` needs the runtime and the app, shares the feed of the runtime's log with the app, and adds the route, until it is unmounted. A deployment that stops ends each open stream at once: the server tells the app before it stops, and does not wait out its grace. |
 
 [tools.md](tools.md) has TOOL-9 and TOOL-10 for the knowledge tools as a plugin and for the example deployment, and [kernel.md](kernel.md) has what changed in the kernel.
@@ -366,7 +407,7 @@ One run of one model. A stop in the middle and a start again were not done by ha
 | **An error that the policy does not name ends the run.** | It is the dispatcher's own rule: such an error is a fault of the program. Under the kernel the deployment then stops, and the error is raised. |
 | **The operator's commands open the log themselves.** | They are for a deployment that does not run. The cost: used on one that runs, a release stops it. Nothing keeps the operator from that but the text of the command. |
 | **A token for a role is the right to act as it; no scope is asked.** | Richard, 2026-12-02, of the gate: "Why can't they just mean the same thing? If agents are principals anyway..." A principal that is bound to a role acts as it. The cost: reading a role's turns and sending its messages cannot be given apart. It answers open point 6 and is his to overrule. |
-| **Operators are named on the `runtime` entry.** | The runtime has no gate, and asking the knowledge server's would tie the two services together. The cost: who operates is in the deployment file, and not a grant that an operator changes while it runs. |
+| **To operate takes scopes, handed to the runtime as data** (2026-12-04; before, operators were named on the `runtime` entry). | The runtime reads the gate's `Scopes` and refuses by them; the surface asks the gate. So the two services still do not know each other, and who operates is a grant that is changed while the deployment runs. The cost: every deployment with the app needs a gate, its own or the knowledge server's. |
 | **The rules of acting and operating are in the service.** | So the HTTP routes decide nothing, as the knowledge routes do not. |
 | **JSON, and no page.** | See the limits. |
 | **The state is a plugin of its own, at Richard's word.** | Claude had sketched it so, then proposed a setting of the `runtime` entry in its place, since nothing but the host needs the store. Richard: "Hey, no I think it should be a plugin ... Please make it one." Another store for the state is another plugin that provides `StateStore`. The cost: one more entry in the file, and a deployment must name one of the two. |
@@ -375,7 +416,7 @@ One run of one model. A stop in the middle and a start again were not done by ha
 | **`POST /consumers/{name}/rewind` must name its offset.** | An empty request should not apply a whole log again. `Operating.rewind` takes 0 when none is given. |
 | **The stream is a plugin of its own, `event-routes`.** | A deployment that wants no stream names none, and one with a feed of its own swaps the step. The cost: one more entry in the file. |
 | **The stream is of the log, and waits for no consumer.** | See "What a nudge does not promise". Richard was shown the other way, `?behind=bridge`, and said "Build it" of this one, 2026-12-03. |
-| **An operator sees each entry, a role its own.** | The runtime's rule for a role is that it sees its own record and nothing of another role; the stream keeps it. The cost: a role's offsets have gaps, which say that other entries exist. |
+| **With `runtime.log:read` a role sees each entry; without it, its own.** | The runtime's rule for a role is that it sees its own record and nothing of another role; the stream keeps it. The cost: a role's offsets have gaps, which say that other entries exist. |
 | **No filter by kind or protocol.** | The reader filters. A role's token narrows already. The cost: an operator's reader that wants one kind is sent all. |
 | **The web server tells the app before it stops.** | A stream is a request that does not end, and uvicorn waits for an open request for its whole grace. `RestApp.closing` names what to call; the feed's `stop` is one. The cost: whoever serves the app in another way calls `RestApp.close()` too. |
 | **The model of an event is written into the OpenAPI document by hand.** | FastAPI names the model of a streamed item only when the item has no `id`. The cost: a few lines in `rest/events.py`, built from the model `EntryEvent`, so that the two cannot differ. |

@@ -19,6 +19,7 @@ from test_runtime import running
 
 from tinderbox.host import RetryPolicy
 from tinderbox.log import Entry, SqliteLog
+from tinderbox.gate import Scopes
 from tinderbox.runtime import Acting, Feed, MayNotAct, Operating, Runtime
 
 
@@ -159,15 +160,20 @@ async def until_the_end(feed: Feed, start: int, end: int) -> AsyncIterator[Entry
 
 
 async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its_own_messages(log: SqliteLog, refund: Protocol) -> None:
-    runtime = Runtime(log, [refund], operators=["operator", "Refund/finance"], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
-    # An operator watches as an operator, also when it is a role of a protocol; a role of a protocol as that role.
-    assert isinstance(runtime.watching("operator"), Operating) and isinstance(runtime.watching("Refund/finance"), Operating)
-    support = runtime.watching("Refund/support")
-    assert isinstance(support, Acting) and support.name == "Refund/support"
-    # What is neither watches nothing.
-    for name in ("support", "Order/buyer", "admin", ""):
-        with pytest.raises(MayNotAct):
-            runtime.watching(name)
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
+    every = Scopes(["runtime.log:read"])
+    # With the scope to read the log a role watches every entry, whether or not it is a role of a protocol.
+    assert isinstance(runtime.watching("operator", every), Operating) and isinstance(runtime.watching("Refund/finance", every), Operating)
+    # Without it a role of a protocol watches as that role.  No other scope is that one: none on an entity type or
+    # with a `*` for the noun, none on another noun of the runtime, and to write the log is not to read it.
+    other = Scopes(["*:read", "*:*", "Order:read", "runtime.parked:read", "runtime.consumers:read", "runtime.log:write"])
+    for held in (Scopes(), other):
+        support = runtime.watching("Refund/support", held)
+        assert isinstance(support, Acting) and support.name == "Refund/support"
+        # What is neither watches nothing.
+        for name in ("support", "Order/buyer", "admin", "operator", ""):
+            with pytest.raises(MayNotAct):
+                runtime.watching(name, held)
 
     # One return runs to its end.  Then two more begin, and the carrier's endpoint is down: its turn is parked.
     def carrier(turn: object) -> object:
@@ -186,8 +192,10 @@ async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its
     assert len(turns) == 1
 
     # An operator sees each entry, the parked turn among them.
-    operator = runtime.watching("operator")
+    operator = runtime.watching("operator", every)
     assert all(operator.shows(one) for one in kept)
+    # Whoever operates without the scope to read the log is shown no entry.
+    assert not any(runtime.operating(other).shows(one) for one in kept)
     # A role sees the entries of the messages that it sent or received, and no other: nothing of another role, no parked turn.
     for name in ("support", "customer", "carrier", "payments", "finance"):
         role = runtime.acting(f"Refund/{name}")

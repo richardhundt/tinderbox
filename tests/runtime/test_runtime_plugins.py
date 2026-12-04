@@ -81,14 +81,12 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
         Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
         Entry(id="state", name="memory-state"),
         # A document is taken from the root of the kernel.
-        Entry(id="runtime", name="runtime", config={"protocols": ["refund.protocol.json"], "retry": {"attempts": 2, "delay": 0.5}, "operators": ["operator"]}),
+        Entry(id="runtime", name="runtime", config={"protocols": ["refund.protocol.json"], "retry": {"attempts": 2, "delay": 0.5}}),
     ]
     log_and_state, runtime_entry = entries[:2], entries[2]
     async with Kernel(plugins(entries), root=tmp_path) as kernel:
         runtime = kernel.get(Runtime)
         assert runtime.roles()[0] == "Refund/carrier" and runtime.log is kernel.get(Log) and kernel.get(Toolsets).runtime is runtime
-        # The roles that operate are the ones of the entry: none, when it names none.
-        assert runtime.operators == frozenset({"operator"}) and Runtime(kernel.get(Log), []).operators == frozenset()
         # Its host keeps its records in the state of the deployment: the state has the host's mark from its start.
         assert kernel.get(StateStore).mark() is not None
         # The errors of the fillers that a model drives, under the numbers of the entry; what the entry leaves out is ``RetryPolicy``'s.

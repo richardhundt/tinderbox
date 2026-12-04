@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tinderbox.gate import Gate
 from tinderbox.identity import Identity
 from tinderbox.kernel import Context, Plugin, PluginConfig
 from tinderbox.service.service import KnowledgeService
@@ -26,13 +27,16 @@ class KnowledgeServerConfig(PluginConfig):
 
 
 class KnowledgeServer(Plugin[KnowledgeServerConfig]):
-    """Provides the knowledge service of a directory, and its identity:
-    the principals of that directory and the tokens that it signs.  So
-    whatever else the deployment has signs its callers in the same way."""
+    """Provides the knowledge service of a directory, with its identity
+    and its gate: the principals of that directory and the tokens that it
+    signs, and the scopes of each role.  So whatever else the deployment
+    has signs its callers in the same way, and asks the same gate what
+    each may do."""
 
-    provides = (KnowledgeService, Identity)
+    provides = (KnowledgeService, Identity, Gate)
 
     async def mount(self, ctx: Context) -> None:
         service = await ctx.enter(KnowledgeService.open(ctx.root / self.config.directory))
         ctx.provide(KnowledgeService, service)
         ctx.provide(Identity, service.identity)
+        ctx.provide(Gate, service.gate)

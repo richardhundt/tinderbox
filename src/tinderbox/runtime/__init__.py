@@ -57,14 +57,14 @@ from tinderbox.runtime.plugin import (
     StateFileConfig,
     StateInMemory,
 )
-from tinderbox.runtime.acting import Acting, MayNotAct, NotAnOperator, Operating, ParkedTurn
+from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Operating, ParkedTurn
 from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retried, SetAside, TwoConsumers, UnknownConsumer
 from tinderbox.runtime.feed import Feed
-from tinderbox.runtime.runtime import IDLE, Running, Runtime, SameName, TwoFillers, UnknownRole, protocol_of
+from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
-    "Acting", "AgentConfig", "AgentRole", "Aside", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LogFile", "LogFileConfig", "MayNotAct",
-    "ModelConfig", "NotAnOperator", "Operating", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
-    "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "protocol_of",
+    "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
+    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
+    "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
 ]

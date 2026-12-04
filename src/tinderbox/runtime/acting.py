@@ -5,13 +5,22 @@ operator.
     desk.turns()                                  # what the role can send now, in each enactment
     desk.submit(transaction, by="alice")          # the engine decides; the entry says who sent it
 
-    runtime.operating("operator").release("Refund/support", {"returnId": "R-1"})
-    await runtime.operating("operator").consumers()      # how far each consumer of the log has come
+    held = Scopes(["runtime.parked:write", "runtime.consumers:read"])     # what the gate says the caller's role holds
+    runtime.operating(held).release("Refund/support", {"returnId": "R-1"})
+    await runtime.operating(held).consumers()            # how far each consumer of the log has come
 
 A role of a protocol is the right to act as it: whoever is let in as
 ``Refund/support`` reads that role's turns and sends its messages, and
 nothing of another role.  Who is let in as a role is not asked here: a
 surface has the role from a token (``tinderbox.identity``).
+
+To operate a deployment takes scopes on the runtime's own nouns, each by
+its name: ``runtime.log:read`` to see every entry of the log,
+``runtime.parked:read`` and ``:write`` to see the parked turns and to
+release one, ``runtime.consumers:read`` and ``:write`` to see the
+consumers and to have one retry or rewind.  An operator is any role that
+holds some; there is no list of operators.  Which scopes a role holds is
+the gate's to say (``tinderbox.gate``): they are handed in.
 
 The rules are here, in the service, so that a surface has none of its own:
 it hands on the role that its caller has, and answers with what this says.
@@ -25,6 +34,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from flint.engine.types import Record
 from flint.model.protocol import Protocol
 
+from tinderbox.gate import READ, WRITE, Scopes
 from tinderbox.host import Parked, Submitted, Turn
 from tinderbox.log import Entry
 from tinderbox.runtime.consuming import Consuming, Retried, set_aside
@@ -38,8 +48,15 @@ class MayNotAct(PermissionError):
     as it here."""
 
 
-class NotAnOperator(PermissionError):
-    """The role is not one that the deployment names as an operator."""
+OWNER = "runtime"
+"""Whose the nouns below are: each is written with this before a dot."""
+
+NOUNS = frozenset({"log", "parked", "consumers"})
+"""The runtime's own nouns, as the gate is told of them."""
+
+LOG = f"{OWNER}.log"
+PARKED = f"{OWNER}.parked"
+CONSUMERS = f"{OWNER}.consumers"
 
 
 class ParkedTurn(TypedDict):
@@ -114,19 +131,27 @@ class Acting:
 
 
 class Operating:
-    """The runtime, as an operator of the deployment uses it."""
+    """The runtime, as whoever holds *scopes* operates it: the same
+    methods for everyone, each ``Refused`` (the gate's) unless a scope
+    allows it.
 
-    def __init__(self, runtime: Runtime) -> None:
+    The scopes are the ones it was made with.  Make one for each request,
+    so that a grant that is taken away is gone from the next.
+    """
+
+    def __init__(self, runtime: Runtime, scopes: Scopes) -> None:
         self.runtime = runtime
+        self.scopes = scopes
 
     def shows(self, kept: Entry) -> bool:
-        """Whether an operator sees the entry *kept* of the log: it sees
-        each one."""
-        return True
+        """Whether the entry *kept* of the log is seen: each one, with
+        ``runtime.log:read``, and none without."""
+        return self.scopes.allows(READ, LOG)
 
     def parked(self) -> list[ParkedTurn]:
         """The turns that are parked now, in the order in which they were
-        parked."""
+        parked.  Takes ``runtime.parked:read``."""
+        self.scopes.need(READ, PARKED)
         return [self.shown(parked) for parked in self.runtime.parked()]
 
     def shown(self, parked: Parked) -> ParkedTurn:
@@ -145,13 +170,16 @@ class Operating:
         """Have the parked turn of *role* in the enactment that *keys*
         names asked again; while the runtime runs, at once.  ``False``
         when no such turn is parked.  A role that the runtime does not
-        have is ``UnknownRole``."""
+        have is ``UnknownRole``.  Takes ``runtime.parked:write``."""
+        self.scopes.need(WRITE, PARKED)
         return self.runtime.release(role, keys)
 
     async def consumers(self) -> list[Consuming]:
         """Each consumer of the log, in the order in which they were
         attached: the offset of the entry that it applies next, the end
-        of the log, and what it has set aside."""
+        of the log, and what it has set aside.  Takes
+        ``runtime.consumers:read``."""
+        self.scopes.need(READ, CONSUMERS)
         places = [(name, await consumer.position()) for name, consumer in self.runtime.consumers().items()]
         # The end is read last, so that no consumer is shown beyond it.
         end = self.runtime.log.end()
@@ -160,7 +188,9 @@ class Operating:
     async def retry(self, name: str) -> Retried:
         """Have the consumer *name* try what it set aside again: the
         offsets that are applied now, and what stays set aside.  A name
-        that no consumer has is ``UnknownConsumer``."""
+        that no consumer has is ``UnknownConsumer``.  Takes
+        ``runtime.consumers:write``."""
+        self.scopes.need(WRITE, CONSUMERS)
         consumer = self.runtime.consumer(name)
         applied = await consumer.retry()
         return {"applied": applied, "set_aside": set_aside(await consumer.position())}
@@ -169,5 +199,6 @@ class Operating:
         """Have the consumer *name* apply the log again from *offset*.
         Nothing that it made is taken away: what the entries make is made
         again.  An offset that the log does not have is the consumer's
-        ``ValueError``."""
+        ``ValueError``.  Takes ``runtime.consumers:write``."""
+        self.scopes.need(WRITE, CONSUMERS)
         await self.runtime.consumer(name).rewind(offset)

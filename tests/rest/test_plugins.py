@@ -99,8 +99,8 @@ async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_u
 def test_plugin_3_the_plan_of_the_example(example: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["plan", str(example)]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService, Identity",
-        "rest: Rest, needs Identity, provides RestApp",
+        "knowledge: KnowledgeServer, needs nothing, provides KnowledgeService, Identity, Gate",
+        "rest: Rest, needs Identity, Gate, provides RestApp",
         "knowledge-routes: KnowledgeRoutes, needs KnowledgeService, RestApp, provides nothing",
         "about: About, needs RestApp, provides nothing",
         "webserver: WebServer, needs RestApp, provides nothing",

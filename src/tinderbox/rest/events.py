@@ -11,8 +11,8 @@ browser that was cut off sends the last one back as ``Last-Event-ID``:
 the stream then goes on after it.
 
 Nothing is decided here.  The runtime says which entries the caller sees
-(``Runtime.watching``): an operator each one, a role of a protocol the
-entries of its own messages.  The feed does the reading and the waiting
+(``Runtime.watching``): each one with ``runtime.log:read``, and otherwise
+a role of a protocol the entries of its own messages.  The feed does the reading and the waiting
 (``tinderbox.runtime.Feed``), and FastAPI the format and a comment every
 15 seconds on a stream with nothing to send.
 """
@@ -66,8 +66,8 @@ def start(
 @router.get("/events", response_class=EventSourceResponse, responses={200: {"description": "The entries, each as one event, until the deployment stops.", "content": {"text/event-stream": {"itemSchema": EVENT}}}})
 async def events(watcher: Watcher, feed: TheFeed, offset: Annotated[int, Depends(start)]) -> AsyncIterable[ServerSentEvent]:
     """The entries of the log that the caller's role sees, from an offset
-    on: what the log has, and then each entry as it is added.  An operator
-    sees each entry; a role of a protocol sees the entries of the messages
-    that it sent or received."""
+    on: what the log has, and then each entry as it is added.  A role
+    with `runtime.log:read` sees each entry; otherwise a role of a
+    protocol sees the entries of the messages that it sent or received."""
     async for kept in feed.follow(offset, watcher.shows):
         yield ServerSentEvent(id=str(kept.offset), data=EntryEvent(offset=kept.offset, entry=kept.value))

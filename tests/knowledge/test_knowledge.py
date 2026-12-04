@@ -27,9 +27,11 @@ from tinderbox.knowledge import (
     QueryValidationError,
     Ref,
     Unfit,
+    compiled,
     fold,
     parse_query_params,
 )
+from tinderbox.knowledge.query import parse_in_list
 
 
 def changed(**changes: Any) -> dict[str, Any]:
@@ -342,6 +344,29 @@ async def test_find_5_conditions_are_joined_by_and_and_by_or_and_groups_nest(sho
     assert await ids(shop, **{"or": "(price.lt.10,and(paid.is.true,items.gte.2))"}) == ["O-3", "O-4"]
     assert await ids(shop, **{"not.or": "(price.lt.10,paid.is.true)"}) == ["O-2"]
     assert await ids(shop, **{"and": "(price.gt.50,price.lt.500)"}) == ["O-1", "O-3"]
+
+
+async def test_find_9_a_value_in_quotes_is_taken_as_it_is_written_in_a_list_and_in_a_group(shop: KnowledgeBase) -> None:
+    runner = "Trail Runner shoes, size 44"
+    # In a list a comma divides the values, so a value with one is in quotes; a value with none needs none, and may have them.
+    assert await ids(shop, note=f'in.("{runner}",Laces)') == ["O-1", "O-4"] and await ids(shop, note=f"in.({runner},Laces)") == ["O-4"]
+    assert await ids(shop, order_id='in.("O-2","O-9")') == ["O-2"] and await ids(shop, order_id='in.( "O-2" , O-4 )') == ["O-2", "O-4"]
+    assert await ids(shop, order_id='not.in.("O-2","O-4")') == ["O-1", "O-3"]
+    # In a group a comma divides the conditions, and a parenthesis closes it: the same quotes.
+    assert await ids(shop, **{"or": f'(note.eq."{runner}",price.lt.10)'}) == ["O-1", "O-4"]
+    assert await ids(shop, **{"or": f'(price.gt.500,and(note.in.("{runner}","Laces"),items.eq.1))'}) == ["O-1", "O-2", "O-4"]
+    assert await ids(shop, **{"and": '(note.like."*shoes, size*",paid.is.true)'}) == ["O-1"]
+    # A quote in a quoted value is written with a backslash before it, and so is a backslash.
+    await shop.put("Order", {"order_id": "O-5", "price": "1.00", "note": 'The "(big)" one, with a \\ in it'})
+    assert await ids(shop, note='in.("The \\"(big)\\" one, with a \\\\ in it")') == ["O-5"]
+    assert await ids(shop, **{"or": '(note.eq."The \\"(big)\\" one, with a \\\\ in it",price.gt.500)'}) == ["O-2", "O-5"]
+    assert parse_in_list('("a\\"b","c\\\\","d\\e",f)') == ['a"b', "c\\", "d\\e", "f"]
+    # Outside a list and a group nothing divides, and a value is as it is written: quotes are part of it.
+    assert await ids(shop, note=f"eq.{runner}") == ["O-1"] and await ids(shop, note=f'eq."{runner}"') == []
+    # A quote that is not closed, and text after one that is, are not in the syntax.
+    for query in ({"note": 'in.("Laces)'}, {"note": 'in.("Laces"x,y)'}, {"or": '(note.eq."Laces,price.lt.10)'}, {"or": '(note.eq."Laces"x,price.lt.10)'}):
+        with pytest.raises(QueryParseError):
+            compiled(Ontology.model_validate(SHOP), "Order", parse_query_params(query))
 
 
 async def test_find_6_order_limit_offset_and_select(shop: KnowledgeBase) -> None:

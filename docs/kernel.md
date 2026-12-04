@@ -99,7 +99,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | Member of an entry | |
 |---|---|
 | `id` | The name of the entry. A patch finds an entry by it, and a plugin has it as `ctx.id`. |
-| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
+| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `session`, `cors`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
 | `config` | The plugin's settings. |
 | `disabled` | `true`: the entry is not mounted. |
 
@@ -121,17 +121,20 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 
 | Name | Class | Needs | Provides | Settings |
 |---|---|---|---|---|
-| `knowledge-server` | `tinderbox.service.KnowledgeServer` | Nothing | `KnowledgeService`, `Identity` | `directory`: a deployment that `python -m tinderbox.service create` made |
+| `knowledge-server` | `tinderbox.service.KnowledgeServer` | Nothing | `KnowledgeService`, `Identity`, `Gate` | `directory`: a deployment that `python -m tinderbox.service create` made |
 | `identity` | `tinderbox.rest.IdentityOf` | Nothing | `Identity` | `directory`: an identity that `python -m tinderbox.identity create` made; for a deployment with no knowledge server |
-| `rest` | `tinderbox.rest.Rest` | `Identity` | `RestApp` | `title`, `summary` |
+| `gate` | `tinderbox.rest.GateOf` | Nothing | `Gate` | `directory`: a gate that `python -m tinderbox.gate create` made; for a deployment with no knowledge server |
+| `rest` | `tinderbox.rest.Rest` | `Identity`, `Gate` | `RestApp` | `title`, `summary` |
 | `knowledge-routes` | `tinderbox.rest.KnowledgeRoutes` | `KnowledgeService`, `RestApp` | Nothing | None |
 | `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | Nothing | None |
 | `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | Nothing | None |
+| `session` | `tinderbox.rest.SessionRoutes` | `RestApp` | Nothing | `cookie` |
+| `cors` | `tinderbox.rest.Cors` | `RestApp` | Nothing | `origins` |
 | `webserver` | `tinderbox.rest.WebServer` | `RestApp` | Nothing | `host`, `port` |
 
 **Changed on 2026-12-03** (with the routes over the runtime, [runtime.md](runtime.md)): the app does not belong to the knowledge service any more. `rest` provides an app with sign-in and no other route, and needs an `Identity`; the knowledge routes are a plugin of their own, `knowledge-routes`. So a deployment has the routes of what it names.
 
-`RestApp` is how a plugin adds routes: `rest.include(router)` is a context manager, so `await ctx.enter(...)` takes the routes away at unmount. `rest.share(Service, it)` hands the routes the service that they are over. The app is built when it is asked for, with the routes that are there then; `WebServer` asks in its task, which starts when every plugin is mounted. A route of a plugin is behind a token when it takes `Seen`, `Admin` or `Caller` of `tinderbox.rest.deps`.
+`RestApp` is how a plugin adds routes: `rest.include(router)` is a context manager, so `await ctx.enter(...)` takes the routes away at unmount. `rest.share(Service, it)` hands the routes the service that they are over, and `rest.wrap(middleware)` puts a middleware around the app, as `cors` does. The app is built when it is asked for, with the routes that are there then; `WebServer` asks in its task, which starts when every plugin is mounted. A route of a plugin is behind a token when it takes `Seen`, `Admin` or `Caller` of `tinderbox.rest.deps`.
 
 `examples/knowledge-server/` has a deployment with a plugin of its own, `about.py`, which adds one route.
 

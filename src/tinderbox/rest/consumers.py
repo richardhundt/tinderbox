@@ -1,10 +1,11 @@
-"""The routes over the consumers of the runtime's log, for an operator:
-how far each has come, a retry of what one set aside, and a rewind.
+"""The routes over the consumers of the runtime's log, for who operates
+the deployment: how far each has come, a retry of what one set aside, and
+a rewind.
 
 A consumer reads the log and makes something of it; the bridge, which
 writes the facts of each message to the knowledge base, is one.  Nothing
-is decided here: the runtime says who operates (``Runtime.operating``),
-and the consumer does the retry and the rewind.
+is decided here: the runtime says which scope each thing takes
+(``Runtime.operating``), and the consumer does the retry and the rewind.
 """
 
 from fastapi import APIRouter
@@ -59,20 +60,20 @@ class Rewind(BaseModel):
 
 @router.get("/consumers")
 async def consumers(operator: AsOperator) -> list[ConsumerAnswer]:
-    """Each consumer of the log, and how far it has come.  For an operator
-    of the deployment."""
+    """Each consumer of the log, and how far it has come.  Takes
+    `runtime.consumers:read`."""
     return [ConsumerAnswer.model_validate(one) for one in await operator.consumers()]
 
 
 @router.post("/consumers/{name}/retry")
 async def retry(name: str, operator: AsOperator) -> RetriedAnswer:
-    """Have a consumer try what it set aside again, at once.  For an
-    operator of the deployment."""
+    """Have a consumer try what it set aside again, at once.  Takes
+    `runtime.consumers:write`."""
     return RetriedAnswer.model_validate(await operator.retry(name))
 
 
 @router.post("/consumers/{name}/rewind", status_code=204)
 async def rewind(name: str, given: Rewind, operator: AsOperator) -> None:
     """Have a consumer apply the log again from an offset.  Nothing that
-    it made is taken away.  For an operator of the deployment."""
+    it made is taken away.  Takes `runtime.consumers:write`."""
     await operator.rewind(name, given.offset)

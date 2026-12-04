@@ -49,7 +49,7 @@ def owner_key(directory: Path) -> str:
     async def make() -> str:
         with KnowledgeService.open(directory) as service:
             admin = service.administration
-            for scope in ("*:*", "ontology:*", "grants:*", "principals:*"):
+            for scope in ("*:*", "knowledge.ontology:*", "gate.grants:*", "identity.principals:*"):
                 await admin.grant("owner", scope)
             key = await admin.add("owner")
             await admin.bind("owner", "owner")

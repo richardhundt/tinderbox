@@ -96,32 +96,32 @@ KnowledgeService(KnowledgeBase(PostgresStore(...)), Gate(PostgresGrantStore(...)
 | VIEW-6 | A link is written by who may write its source and read its target. |
 | VIEW-7 | A batch with one change that is refused is refused whole, and nothing is written. |
 | VIEW-8 | A view has the scopes that it was made with. |
-| VIEW-9 | A merge takes the scope to write its type. A mark is kept by who has `marks:write` and read by who has `marks:read`, each by its name: a `*` for the noun is every entity type and does not reach the marks. A batch that is refused keeps no mark. |
+| VIEW-9 | A merge takes the scope to write its type. A mark is kept by who has `knowledge.marks:write` and read by who has `knowledge.marks:read`, each by its name: a `*` for the noun is every entity type and does not reach the marks. A batch that is refused keeps no mark. |
 
 ### The administration
 
-Three nouns are the service's own. An entity type cannot have one of these names.
+The administration is behind nouns that are the pieces' own, each with the name of its piece before a dot. The label of an entity type has no dot, so no type can have the name of one, and none is kept back from an ontology.
 
 | Scope | Lets a role |
 |---|---|
-| `ontology:write` | Replace the ontology |
-| `grants:read` | See the roles, the grants, and what is stale |
-| `grants:write` | Load and forget a protocol; grant and revoke |
-| `principals:read` | See the principals and their roles |
-| `principals:write` | Add, rekey and remove a principal; bind and unbind |
-| `marks:read`, `marks:write` | Read and keep a mark: the place of whoever writes facts from somewhere else, the [bridge](bridge.md) for one |
+| `knowledge.ontology:write` | Replace the ontology |
+| `gate.grants:read` | See the roles, the grants, and what is stale |
+| `gate.grants:write` | Load and forget a protocol; grant and revoke |
+| `identity.principals:read` | See the principals and their roles |
+| `identity.principals:write` | Add, rekey and remove a principal; bind and unbind |
+| `knowledge.marks:read`, `knowledge.marks:write` | Read and keep a mark: the place of whoever writes facts from somewhere else, the [bridge](bridge.md) for one |
 
-**A scope names one of these nouns itself.** `*:write` is every entity type and none of these. Otherwise whoever may write every type could grant itself the rest.
+**A scope names one of these nouns itself.** `*:write` is every entity type and none of these: a noun with a dot is allowed only by a scope that names it ([gate.md](gate.md), SCOPE-4). Otherwise whoever may write every type could grant itself the rest. The runtime has such nouns too, for whoever operates a deployment: `runtime.log`, `runtime.parked`, `runtime.consumers` ([runtime.md](runtime.md)).
 
 A protocol is loaded from its document by flint-lang's loader: refused unless a verdict in it shows the protocol safe.
 
 | Rule | |
 |---|---|
-| SERVICE-1 | A deployment is a directory with a file for each store and a secret that only its owner reads. It is opened with nothing handed over. A directory that has things is not made into one. |
+| SERVICE-1 | A deployment is a directory with a file for each store and a secret that only its owner reads. It is opened with nothing handed over. A directory that has things is not made into one. Its gate has the entity types as its nouns and is told of the pieces' own; an entity type can have any name. |
 | SERVICE-2 | A principal signs in and sees the knowledge as its role may. A grant that is taken is gone from the next view, with the same token. |
-| SERVICE-3 | The administration is behind three nouns of its own, each method behind one. |
-| SERVICE-4 | A star is every entity type and none of the service's own nouns; and those nouns say nothing of the knowledge. |
-| SERVICE-5 | The ontology is replaced when what is there fits it, and the nouns of the gate follow. A type with a name of the service's own is refused. |
+| SERVICE-3 | The administration is behind the pieces' own nouns, `knowledge.ontology`, `gate.grants` and `identity.principals`, each method behind one. |
+| SERVICE-4 | A star is every entity type and none of the pieces' own nouns; and those nouns say nothing of the knowledge. |
+| SERVICE-5 | The ontology is replaced when what is there fits it, and the nouns of the gate follow. |
 | SERVICE-6 | A protocol is loaded with its verdict. A principal is bound to a role that the gate has. A token whose role is gone is read, and its role is `RoleGone`. |
 | SERVICE-7 | A service is made from the pieces, whatever their stores are; then it does not close them. |
 | SERVICE-8 | The operator's commands do the same from a shell. |
@@ -167,17 +167,17 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 | `GET`, `PUT`, `DELETE /links` | Links by `type`, `source_type` and `source_id`, `target_type` and `target_id` | As the table above |
 | `GET /search?q=` | The search, with `type`, `limit` and `least` | A token; answers of what may be read |
 | `POST /batch` | A list of changes, whole or not at all: `put`, `patch`, `merge`, `delete`, `link`, `unlink` | What each change takes |
-| `PUT /ontology` | Replace the ontology | `ontology:write` |
-| `GET /roles`, `POST /protocols`, `DELETE /protocols/{name}` | The roles; load and forget a protocol | `grants:read`, `grants:write` |
-| `GET /grants`, `GET /grants/stale`, `PUT`, `DELETE /grants` | The grants | `grants:read`, `grants:write` |
-| `GET`, `POST /principals`, `DELETE /principals/{name}` | The principals. The key comes back once, in the answer to `POST`. | `principals:read`, `principals:write` |
-| `POST /principals/{name}/key` | Another key | `principals:write` |
-| `PUT`, `DELETE /principals/{name}/roles` | Bind and unbind | `principals:write` |
+| `PUT /ontology` | Replace the ontology | `knowledge.ontology:write` |
+| `GET /roles`, `POST /protocols`, `DELETE /protocols/{name}` | The roles; load and forget a protocol | `gate.grants:read`, `gate.grants:write` |
+| `GET /grants`, `GET /grants/stale`, `PUT`, `DELETE /grants` | The grants | `gate.grants:read`, `gate.grants:write` |
+| `GET`, `POST /principals`, `DELETE /principals/{name}` | The principals. The key comes back once, in the answer to `POST`. | `identity.principals:read`, `identity.principals:write` |
+| `POST /principals/{name}/key` | Another key | `identity.principals:write` |
+| `PUT`, `DELETE /principals/{name}/roles` | Bind and unbind | `identity.principals:write` |
 
 | Status | When | The error |
 |---|---|---|
 | 401, with `WWW-Authenticate: Bearer` | No token, no good token, a wrong name or key | `BadToken`, `BadCredentials` |
-| 403 | The scopes do not allow it; the principal may not act in the role; the role is gone | `Refused`, `NotBound`, `RoleGone` |
+| 403 | The scopes do not allow it; the principal may not act in the role; the role is gone; a write by cookie from a page that is not trusted | `Refused`, `NotBound`, `RoleGone`, `CrossSite` |
 | 404 | No such entity, role or principal | `NotFound`, `UnknownRole`, `UnknownPrincipal` |
 | 409 | The name of a principal is taken | `NameTaken` |
 | 400 | A list's query is not in the syntax or the ontology does not bear it; a role must be named | `QueryParseError`, `QueryValidationError`, `RoleNeeded` |
@@ -200,18 +200,71 @@ The body of each is `{"error": the name, "why": what it says}`.
 | REST-11 | The API says what it is: every body and answer is a named model, and no route but the sign-in is open. |
 | REST-12 | The service is opened when the app starts and closed when it ends. |
 
+## For a page in a browser
+
+Richard, 2026-12-03, of an application with no backend of its own between the page and this API: "a CORS plugin and session handling starts making sense because the browser will be talking directly to the REST surface." And before: "it's not too hard to have a JWT token in a cookie which a browser can then use."
+
+Two plugins, each named by a deployment that wants it ([kernel.md](kernel.md)):
+
+```yaml
+- id: session
+  name: session                        # POST /session, DELETE /session, and the cookie
+- id: cors
+  name: cors
+  config:
+    origins: ["http://localhost:5173"] # the pages of other origins that may call the app
+```
+
+```js
+// a page at http://localhost:5173, the app at http://localhost:8765
+await fetch(api + "/session", { method: "POST", credentials: "include", body: new URLSearchParams({ username, password }) });
+const events = new EventSource(api + "/events", { withCredentials: true });   // the browser sends the cookie
+```
+
+| Route | | Takes |
+|---|---|---|
+| `POST /session` | Sign in to a cookie: the form of `POST /token`. Answers who signed in, as `GET /me` does, and not the token. | The key |
+| `DELETE /session` | The browser drops the cookie | Nothing |
+
+- **The cookie holds the token of `POST /token`.** A page cannot read it (`HttpOnly`), a page of another site does not send it (`SameSite=Strict`), and it ends when the token does. It is held back to HTTPS when it was set over HTTPS.
+- **A request with an `Authorization` header is signed by the header.** With no header, and in a deployment with `session`, it is signed by the cookie. One dependency reads the token for every route (`deps.Bearer`), so an `EventSource`, which can send no header, opens `GET /events`.
+- **A write by cookie is taken from a page that the deployment trusts:** one of the app's own origin, or of an origin of `cors`. A browser sends a cookie whoever wrote the page, and `SameSite` holds back another site only: a page at another port of the same host is the same site. The browser says where a page is from in `Sec-Fetch-Site`, an older one in `Origin`, which is held against `Host`. A request with neither was not sent by a browser. What is refused is 403, `CrossSite`.
+- **`cors` is Starlette's own middleware,** for the origins of its settings: any method, any header, and the cookie. There is no `*`.
+- **`RestApp.wrap(middleware)`** is how a plugin puts something around the app, until it is unmounted.
+
+**One refusal is the surface's.** Every other refusal is a service's or a piece's ([PRINCIPLES.md](../PRINCIPLES.md), tripwire 2). `CrossSite` is about a header of HTTP that no service sees, as the 401 for a request with no token is.
+
+| Rule | |
+|---|---|
+| SESSION-1 | `POST /session` takes the form of `POST /token` and answers who signed in. The token is in a cookie and not in the answer: a page cannot read it, another site's page does not send it, it is for each path, it ends when the token does, and it is held back to HTTPS when it came over HTTPS. A wrong key is 401 and no cookie. |
+| SESSION-2 | The cookie signs a request that has no `Authorization` header, on each route, the stream of events too; a header signs before the cookie. `DELETE /session` has the browser drop it. A cookie with no good token is 401. |
+| SESSION-3 | A write by cookie is taken from a page of the app's own origin or of an origin of `cors`, and from what is no browser; otherwise it is 403, `CrossSite`, and nothing is written. Signing in and out are held to the same. A read is not asked, and neither is a write that a header signs. |
+| SESSION-4 | `session` needs the app, shares the sessions with it by the name of its cookie and adds the two routes, until it is unmounted. Without it a cookie signs nothing. A subclass changes what reads and writes the cookie. |
+| CORS-1 | A page of an origin that the deployment names may call the app: the browser's question before a request is answered, and each answer to that origin says that the page may read it with the cookie, an error's too. No other origin is told so. |
+| CORS-2 | `cors` needs the app, shares its origins with it and puts the middleware around it, until it is unmounted. What is put around the app has each answer after the routes; the first that is put is the outermost. An origin is a scheme, a host and a port: a `*`, a path and no origin at all are refused when the deployment is read. |
+
+**Two traps of a browser, which are not ours to change:**
+
+- **`localhost` and `127.0.0.1` are two sites.** A page at `http://localhost:5173` that calls `http://127.0.0.1:8765` is another site's page, so the cookie is neither kept nor sent. Name the same host for both.
+- **Cookies are kept by host and not by port.** Two deployments on one host with sessions take two names for the cookie (`cookie:` in the settings of `session`).
+
 ## Choices that Claude made
 
 | Choice | Why, and what it costs |
 |---|---|
 | The secret that signs tokens is a file in the directory, mode 0600, made at `create`. | Nothing to configure, and it survives a restart. It is in no store, so a store can move to another database. The cost: whoever reads the directory can make tokens. FastAPI's guide keeps it in configuration; `KnowledgeService(…, Identity(store, Tokens(secret)))` takes it from wherever a deployment keeps it. |
-| The administration's nouns must be named; `*` does not reach them. | So "may write every type" is not "may grant itself anything". |
+| The administration's nouns must be named; `*` does not reach them. | So "may write every type" is not "may grant itself anything". Since 2026-12-04 the form says it: such a noun has its owner before a dot, and a `*` is every entity type. |
 | The operator's commands ask for no token. | Somebody makes the first principal. Whoever can write the files could change them anyway. |
 | `load` takes a protocol's document and asks flint-lang's loader, which wants a verdict. | The founding note: a protocol is loaded only with a safe verdict. The gate itself only needs the names of the roles. |
 | `GatedAdministration` is a second class with the same methods, as `GatedKnowledge` is. | Every refusal is in the service, so a second surface is held to the same rules. The cost: each method is written twice. |
 | A role that is gone is 403, `RoleGone`, and the token is still read. | The token says truly who is asking. What changed is the gate. |
 | The token request is the OAuth2 form, with the role in `scope`. | It is what `OAuth2PasswordBearer` and the documentation page expect. The cost: `scope` carries a role, where OAuth2 means a permission by it. |
 | A plain `ValueError` is 422. | Each refusal of the pieces for what was sent is a `ValueError` with a name. The cost: a fault of ours that raises one is answered 422 and not 500. |
+| A write by cookie is checked by where its page is from, and no token is handed to the page for it. | The browser says it (`Sec-Fetch-Site`), so there is nothing for a page to keep and send back. The cost: a browser too old to send it is held to `Origin` against `Host`, which a proxy that rewrites `Host` breaks. |
+| The cookie is taken on every route, a write too. | A page that was loaded again has the cookie and nothing else: were the cookie for reads only, it could not write until its person signed in again. |
+| Signing in to a cookie is a route of its own, `POST /session`. | `POST /token` answers as OAuth2 says, with the token in the body; a page that wants no token in its hands asks the other. |
+| The cookie is `Secure` when the request came over HTTPS, and there is no setting for it. | A deployment on this machine has no HTTPS, and one behind a proxy is told by the proxy. The cost: behind a proxy that does not say, the cookie is not held back. |
+| `cors` allows every method and every header to an origin that it names. | The origin is what is trusted; a list of headers beside it is one more thing to keep in step with the routes. |
 | The routes of the knowledge base moved here as they were. | They were written against the `Knowledge` interface. The knowledge piece has no HTTP now. |
 
 ## Known limits
@@ -219,6 +272,9 @@ The body of each is `{"error": the name, "why": what it says}`.
 - **No access to one's own data.** A scope is for a whole type. Parked by Richard.
 - **The host does not use any of this.** Who may submit as a role is still the host's own question.
 - **One process.** The gate's nouns are set in the process that replaced the ontology; another process over the same directory has the old ones until it starts again.
+- **A session is for one role.** A person with two roles signs in again, with the key, to change. Nothing changes the role of a session.
+- **The OpenAPI document does not say that a cookie signs a request.** It names the bearer token only.
+- **Nothing that connects other than by HTTP is signed by the cookie:** a WebSocket would be, by any site's page, and there is none.
 - **HTTP, not HTTPS.** A key and a token travel as they are; what encrypts the connection stands in front.
 - **No list of what happened:** who read what, who granted what. The knowledge base has no history either.
 - **SQLite only is built.** The service is made from pieces over any store; no second store exists.

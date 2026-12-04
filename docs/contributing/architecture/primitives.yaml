@@ -51,7 +51,9 @@ primitives:
       The knowledge service and the runtime over HTTP. OAuth2's password form
       to sign in, a bearer token on every other route, Pydantic models in and
       out. A deployment has the routes of what it names, among them the
-      runtime's log as a stream of server-sent events. It decides nothing.
+      runtime's log as a stream of server-sent events. For a page in a browser:
+      a session in a cookie, and CORS for the origins that a deployment names.
+      It decides nothing but where a write by cookie may come from.
     code:
       - src/tinderbox/rest/
     docs:
@@ -121,7 +123,9 @@ primitives:
     summary:
       The roles of the protocols that were loaded, and the scopes (noun:verb)
       granted to each. It knows no principal and nothing of what its scopes
-      guard.
+      guard. A noun is an entity type, or somebody's own with its owner before
+      a dot (runtime.parked, gate.grants), which a star does not reach.
+      Operating a deployment takes scopes on the runtime's own nouns.
     code:
       - src/tinderbox/gate/
     docs:

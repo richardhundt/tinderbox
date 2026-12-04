@@ -99,4 +99,4 @@ class QuickRuntime(ProtocolRuntime):
     while it waits leaves a thread that waits that long."""
 
     def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
-        return Runtime(log, protocols, state=state, policy=self.policy(), operators=self.config.operators, idle=0.05)
+        return Runtime(log, protocols, state=state, policy=self.policy(), idle=0.05)

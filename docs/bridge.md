@@ -96,8 +96,8 @@ As a plugin the bridge writes through the gate of the knowledge service, as the 
 ```bash
 python -m tinderbox.service grant kb bridge Return:write     # to make and add to a return
 python -m tinderbox.service grant kb bridge Order:read       # to link a return to its order
-python -m tinderbox.service grant kb bridge marks:read
-python -m tinderbox.service grant kb bridge marks:write      # to keep its place
+python -m tinderbox.service grant kb bridge knowledge.marks:read
+python -m tinderbox.service grant kb bridge knowledge.marks:write      # to keep its place
 ```
 
 A role that lacks one is the service's refusal when the plugin is mounted, and nothing starts. The scopes are asked for each batch, so a grant that is taken is gone from the next write, and the entry is set aside.

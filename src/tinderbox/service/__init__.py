@@ -25,9 +25,9 @@ operator's commands.  ``docs/server.md`` has the rules, the choices and
 the limits.
 """
 
-from tinderbox.service.admin import GRANTS, ONTOLOGY, PRINCIPALS, RESERVED, Administration, GatedAdministration, nouns
+from tinderbox.service.admin import GRANTS, ONTOLOGY, OWNED, PRINCIPALS, Administration, GatedAdministration, nouns
 from tinderbox.service.gated import MARKS, GatedKnowledge, Refused
 from tinderbox.service.plugin import KnowledgeServer, KnowledgeServerConfig
 from tinderbox.service.service import KnowledgeService, RoleGone
 
-__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "PRINCIPALS", "RESERVED", "Refused", "RoleGone", "nouns"]
+__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "OWNED", "PRINCIPALS", "Refused", "RoleGone", "nouns"]

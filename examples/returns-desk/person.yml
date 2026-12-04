@@ -5,14 +5,18 @@
 #   python -m tinderbox.identity bind who alice Refund/support
 #   python -m tinderbox.identity add who olga
 #   python -m tinderbox.identity bind who olga operator
+#   python -m tinderbox.gate create scopes
+#   python -m tinderbox.gate grant scopes operator runtime.parked:read
+#   python -m tinderbox.gate grant scopes operator runtime.parked:write
 #   python -m tinderbox.kernel run tinderbox.yml --patch person.yml  # then http://127.0.0.1:8765/docs
 #
 # On that page, "Authorize" signs alice in.  GET /turns shows what support can send now, and
-# POST /messages sends a filled template as support.  olga, an operator, sees the parked turns
-# with GET /parked and has one asked again with POST /parked/release, while the deployment runs.
+# POST /messages sends a filled template as support.  olga's role holds the two scopes on the
+# parked turns: she sees them with GET /parked and has one asked again with POST /parked/release,
+# while the deployment runs.
 #
-# The knowledge server of tinderbox.yml is left out here, and so its identity: this deployment
-# has an identity of its own.
+# The knowledge server of tinderbox.yml is left out here, and so its identity and its gate: this
+# deployment has an identity and a gate of its own.
 
 - id: support
   disabled: true            # no agent at support: a person acts as it
@@ -28,9 +32,10 @@
   config:
     directory: who
 
-- id: runtime
+- id: gate
+  name: gate
   config:
-    operators: [operator]
+    directory: scopes
 
 - id: rest
   name: rest

@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from bridge_data import DESK, DOCUMENT, FACTS, until, whole
 from flint.engine import Engine
 from test_bridge_plugin import shop
 
 from tinderbox.bridge import Bridge
+from tinderbox.gate import Gate, UnknownNoun
 from tinderbox.kernel import Entry, Kernel, plugins
 from tinderbox.log import Log
 from tinderbox.rest import RestApp
@@ -29,7 +31,7 @@ def desk() -> list[Entry]:
     return [
         Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
         Entry(id="state", name="memory-state"),
-        Entry(id="runtime", name="runtime", config={"protocols": [str(DOCUMENT)], "operators": ["operator"]}),
+        Entry(id="runtime", name="runtime", config={"protocols": [str(DOCUMENT)]}),
         Entry(id="knowledge", name="knowledge-server", config={"directory": "kb"}),
         *(Entry(id=role, name="function", config={"role": f"Refund/{role}", "function": f"bridge_data:{role}"}) for role in ("customer", "support", "carrier", "payments", "finance")),
         Entry(id="returns-to-shop", name="bridge", config={"facts": FACTS}),
@@ -45,6 +47,9 @@ async def principals(directory: Path) -> dict[str, str]:
         keys = {name: await service.identity.add(name) for name in ("olga", "alice")}
         await service.identity.bind("olga", "operator")
         await service.identity.bind("alice", "Refund/support")
+        # The operator sees the consumers of the log and has one retry and rewind: the two scopes on that noun of the runtime.
+        for scope in ("runtime.consumers:read", "runtime.consumers:write"):
+            await service.administration.grant("operator", scope)
     return keys
 
 
@@ -74,11 +79,20 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
 
             # The bridge is a consumer of the log, by the id of its entry in the deployment file.  Nothing is there yet.
             assert await consumers() == [{"name": "returns-to-shop", "offset": 0, "end": 0, "set_aside": []}]
-            # Only an operator of the deployment, and nobody without a token.
-            for method, path, sent in (("GET", "/consumers", None), ("POST", "/consumers/returns-to-shop/retry", None), ("POST", "/consumers/returns-to-shop/rewind", {"offset": 0})):
+            # Only who holds the scope, and nobody without a token.
+            for method, path, sent, takes in (
+                ("GET", "/consumers", None, "runtime.consumers:read"),
+                ("POST", "/consumers/returns-to-shop/retry", None, "runtime.consumers:write"),
+                ("POST", "/consumers/returns-to-shop/rewind", {"offset": 0}, "runtime.consumers:write"),
+            ):
                 refused = await client.request(method, path, headers=alice, json=sent)
-                assert refused.status_code == 403 and refused.json()["error"] == "NotAnOperator", (method, path)
+                assert refused.status_code == 403 and refused.json()["error"] == "Refused" and refused.json()["why"].endswith(f"it takes {takes}"), (method, path)
                 assert (await client.request(method, path, json=sent)).status_code == 401, (method, path)
+            # The gate of the knowledge server is the one that is asked, and it is told of the runtime's nouns: a
+            # grant on a noun that the runtime has not is refused, over HTTP too.
+            assert kernel.get(Gate) is service.gate and service.gate.owned["runtime"] == {"log", "parked", "consumers"}
+            with pytest.raises(UnknownNoun, match="'runtime.parkd' of 'runtime.parkd:read' is not a noun of 'runtime': it has consumers, log, parked"):
+                await service.administration.grant("operator", "runtime.parkd:read")
 
             # Two returns run to their end: the bridge has come to the end of the log, and nothing is set aside.
             DESK.begin(runtime.host, protocol, 2)
@@ -123,6 +137,11 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
             for path, sent in (("/consumers/bridge/retry", None), ("/consumers/bridge/rewind", {"offset": 0})):
                 missing = await client.post(path, headers=olga, json=sent)
                 assert missing.status_code == 404 and missing.json() == {"error": "UnknownConsumer", "why": "there is no consumer 'bridge': the consumers are returns-to-shop"}
+
+            # What a role holds is asked at each request.  With the scope to write taken, the operator still sees and no longer rewinds.
+            await service.administration.revoke("operator", "runtime.consumers:write")
+            assert (await client.post("/consumers/returns-to-shop/rewind", headers=olga, json={"offset": 0})).status_code == 403
+            assert (await client.post("/consumers/returns-to-shop/retry", headers=olga)).status_code == 403 and (await consumers())[0]["offset"] == log.end()
 
             # The API says what the routes are: each takes the token, and each body and answer is a named model.
             spec = (await client.get("/openapi.json")).json()

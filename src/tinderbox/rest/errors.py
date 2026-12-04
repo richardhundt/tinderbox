@@ -22,7 +22,7 @@ class NotThere(LookupError):
 
 STATUS: list[tuple[type[Exception], int]] = [
     (NotSignedIn, 401),  # no good key, no good token
-    (PermissionError, 403),  # the scopes do not allow it; the principal may not act in the role; the role is gone, or is no role or no operator here
+    (PermissionError, 403),  # the scopes do not allow it; the principal may not act in the role; the role is gone, or is no role of a protocol here
     (NotFound, 404),
     (NotThere, 404),
     (NoSuchRole, 404),  # an operator named a role that the runtime does not have

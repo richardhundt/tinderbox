@@ -14,7 +14,8 @@ from test_runtime import running
 
 from tinderbox.host import RetryPolicy, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import Acting, MayNotAct, NotAnOperator, Runtime, UnknownRole
+from tinderbox.gate import Refused, Scopes
+from tinderbox.runtime import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Runtime, UnknownRole
 
 R1 = {"returnId": "R-1"}
 
@@ -24,7 +25,7 @@ def named(turn: Turn, message: str) -> Any:
 
 
 def test_act_1_a_role_of_a_protocol_acts_and_nothing_else_does(log: SqliteLog, refund: Protocol) -> None:
-    runtime = Runtime(log, [refund], operators=["operator"])
+    runtime = Runtime(log, [refund])
     support = runtime.acting("Refund/support")
     assert isinstance(support, Acting) and (support.name, support.role, support.protocol) == ("Refund/support", "support", refund)
     # A role that is no role of a protocol here: also an operator's, and a role by its bare name.
@@ -89,14 +90,20 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
             raise Flaky("the endpoint is down")
         return FILLERS["support"](turn)
 
-    runtime = Runtime(log, [refund], operators=["operator", "Refund/finance"], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
-    # Only a role that the deployment names operates; a role of a protocol can be one.
-    for name in ("Refund/support", "admin", ""):
-        with pytest.raises(NotAnOperator, match="is not an operator of this deployment"):
-            runtime.operating(name)
-    assert issubclass(NotAnOperator, PermissionError)
-    operator = runtime.operating("operator")
-    assert operator.parked() == [] and runtime.operating("Refund/finance").parked() == []
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
+    # The nouns are the runtime's own, each with its owner before a dot.
+    assert (OWNER, NOUNS) == ("runtime", {"log", "parked", "consumers"}) and (LOG, PARKED, CONSUMERS) == ("runtime.log", "runtime.parked", "runtime.consumers")
+    # To see the parked turns takes the scope to read them.  No other does: none on an entity type, none with a `*` for
+    # the noun, none on another noun of the runtime, and to write is not to read.
+    for held in (Scopes(), Scopes(["Order:read", "*:read", "*:*", "runtime.consumers:read", "runtime.log:read", "runtime.parked:write"])):
+        with pytest.raises(Refused, match="no scope lets a caller read runtime.parked: it takes runtime.parked:read"):
+            runtime.operating(held).parked()
+    # To release one takes the scope to write them, and to read them does not give it.
+    with pytest.raises(Refused, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write"):
+        runtime.operating(Scopes(["runtime.parked:read", "*:write"])).release("Refund/support", R1)
+    assert issubclass(Refused, PermissionError)
+    operator = runtime.operating(Scopes(["runtime.parked:read", "runtime.parked:write"]))
+    assert operator.parked() == [] and runtime.operating(Scopes(["runtime.parked:*"])).parked() == [] and operator.scopes == Scopes(["runtime.parked:read", "runtime.parked:write"])
 
     DESK.begin(runtime.host, refund, 2)
     with filled(runtime, {**FILLERS, "support": support}):

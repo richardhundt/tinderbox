@@ -152,7 +152,7 @@ async def shop(directory: Path, returns: int) -> KnowledgeService:
         await service.administration.grant("Refund/support", scope)
     # The bridge of tinderbox.yml writes the returns, as a role of its own: to write a return, to read the order
     # that it links it to, and to keep its mark.
-    for scope in ("Return:write", "Order:read", "marks:read", "marks:write"):
+    for scope in ("Return:write", "Order:read", "knowledge.marks:read", "knowledge.marks:write"):
         await service.administration.grant("bridge", scope)
     return service
 

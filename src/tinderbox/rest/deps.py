@@ -2,11 +2,13 @@
 is over, as that caller may use it.
 
 Each is a dependency of FastAPI's.  A route declares the one it needs, and
-is then behind a bearer token: there is no route that reads or writes
-without one.
+is then behind a token: there is no route that reads or writes without
+one.  The token is in the ``Authorization`` header, or, in a deployment
+with sessions, in the cookie of one (``browser``).
 
-Who is asking is identity's to say, whatever the route is over.  What the
-caller may do is the service's: the knowledge service for ``Seen`` and
+Who is asking is identity's to say, whatever the route is over, and which
+scopes its role holds is the gate's.  What the caller may do is the
+service's: the knowledge service for ``Seen`` and
 ``Admin``, the runtime for ``AsRole``, ``AsOperator`` and ``Watcher``.  A plugin shares
 its service with the app, and a route of an app that was not given the
 service is a fault of the deployment.
@@ -20,15 +22,33 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
+from starlette.requests import HTTPConnection
 
+from tinderbox.gate import Gate, Scopes
 from tinderbox.identity import Claims, Identity
 from tinderbox.knowledge import Knowledge
+from tinderbox.rest.browser import Sessions
 from tinderbox.runtime import Acting, Feed, Operating, Runtime
 from tinderbox.service import GatedAdministration, KnowledgeService
 
-bearer = OAuth2PasswordBearer(tokenUrl="token", description="A token from `POST /token`, for one role of a principal.")
-"""The token of a request, from its ``Authorization`` header.  A request
-without one is answered 401 here, before any route."""
+class Bearer(OAuth2PasswordBearer):
+    """The token of a request: from its ``Authorization`` header, and with
+    no header from the cookie of a session, when the app has sessions."""
+
+    async def __call__(self, request: HTTPConnection) -> str | None:
+        # A cookie signs a request of HTTP and nothing else that connects.
+        if isinstance(request, Request) and "Authorization" not in request.headers:
+            sessions = request.app.state.services.get(Sessions)
+            if sessions is not None:
+                kept = sessions.token(request)
+                if kept is not None:
+                    return kept
+        return await super().__call__(request)
+
+
+bearer = Bearer(tokenUrl="token", scheme_name="OAuth2PasswordBearer", description="A token from `POST /token`, for one role of a principal.")
+"""The token of a request.  A request without one is answered 401 here,
+before any route."""
 
 
 class NotShared(RuntimeError):
@@ -50,6 +70,23 @@ async def claims(token: Annotated[str, Depends(bearer)], identity: Signed) -> Cl
 
 
 Caller = Annotated[Claims, Depends(claims)]
+
+
+def the_gate(request: Request) -> Gate:
+    """The gate of this app."""
+    return request.app.state.gate
+
+
+TheGate = Annotated[Gate, Depends(the_gate)]
+
+
+async def held(caller: Caller, gate: TheGate) -> Scopes:
+    """The scopes that the caller's role holds now: none, for a role that
+    the gate does not have."""
+    return await gate.held(caller.role)
+
+
+Held = Annotated[Scopes, Depends(held)]
 
 
 def shared[T](kind: type[T]) -> Callable[[Request], T]:
@@ -98,9 +135,10 @@ def acting(caller: Caller, runtime: TheRuntime) -> Acting:
 AsRole = Annotated[Acting, Depends(acting)]
 
 
-def operating(caller: Caller, runtime: TheRuntime) -> Operating:
-    """The runtime, as the caller's role operates it."""
-    return runtime.operating(caller.role)
+def operating(held: Held, runtime: TheRuntime) -> Operating:
+    """The runtime, as the scopes of the caller's role let it be
+    operated."""
+    return runtime.operating(held)
 
 
 AsOperator = Annotated[Operating, Depends(operating)]
@@ -110,9 +148,10 @@ AsOperator = Annotated[Operating, Depends(operating)]
 TheFeed = Annotated[Feed, Depends(shared(Feed))]
 
 
-def watching(caller: Caller, feed: TheFeed) -> Operating | Acting:
-    """The runtime, as the caller's role watches its log."""
-    return feed.runtime.watching(caller.role)
+def watching(caller: Caller, held: Held, feed: TheFeed) -> Operating | Acting:
+    """The runtime, as the caller's role watches its log, with the scopes
+    that it holds."""
+    return feed.runtime.watching(caller.role, held)
 
 
 Watcher = Annotated[Operating | Acting, Depends(watching)]

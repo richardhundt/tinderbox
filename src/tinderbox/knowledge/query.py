@@ -133,13 +133,52 @@ def parse_filter_value(raw: str) -> tuple[bool, Operator, str]:
     return negated, op, value
 
 
+def parse_quoted(raw: str, at: int = 0) -> tuple[str, int]:
+    """The value in double quotes that begins at ``raw[at]``, and the index
+    after its closing quote.  As PostgREST reads one: what is between the
+    quotes is the value as it is written, a comma and a parenthesis too;
+    ``\\"`` is a quote in it and ``\\\\`` a backslash."""
+    value: list[str] = []
+    i = at + 1
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw) and raw[i + 1] in '"\\':
+            value.append(raw[i + 1])
+            i += 2
+        elif ch == '"':
+            return "".join(value), i + 1
+        else:
+            value.append(ch)
+            i += 1
+    raise QueryParseError(f"A quoted value is not closed: {raw!r}")
+
+
 def parse_in_list(raw: str) -> list[str]:
     if not (raw.startswith("(") and raw.endswith(")")):
         raise QueryParseError(f"in operator requires parenthesised list: {raw!r}")
     inner = raw[1:-1]
     if not inner:
         raise QueryParseError("in operator list is empty")
-    return [v.strip() for v in inner.split(",")]
+    values: list[str] = []
+    i = 0
+    while True:
+        while i < len(inner) and inner[i] == " ":
+            i += 1
+        if i < len(inner) and inner[i] == '"':
+            # A value in quotes is taken as it is written: it may hold a comma.
+            value, i = parse_quoted(inner, i)
+            while i < len(inner) and inner[i] == " ":
+                i += 1
+            if i < len(inner) and inner[i] != ",":
+                raise QueryParseError(f"in operator: text after a quoted value: {raw!r}")
+        else:
+            end = inner.find(",", i)
+            end = len(inner) if end == -1 else end
+            value, i = inner[i:end].strip(), end
+        values.append(value)
+        if i >= len(inner):
+            return values
+        i += 1
 
 
 def parse_is_value(raw: str) -> str:
@@ -154,7 +193,13 @@ def _split_top_level(s: str) -> list[str]:
     parts: list[str] = []
     depth = 0
     start = 0
-    for i, ch in enumerate(s):
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == '"':
+            # A comma and a parenthesis in a quoted value divide nothing.
+            _, i = parse_quoted(s, i)
+            continue
         if ch == "(":
             depth += 1
         elif ch == ")":
@@ -162,6 +207,7 @@ def _split_top_level(s: str) -> list[str]:
         elif ch == "," and depth == 0:
             parts.append(s[start:i])
             start = i + 1
+        i += 1
     parts.append(s[start:])
     return parts
 
@@ -215,6 +261,12 @@ def parse_logical_group(
             field_name = part[:dot1]
             rest = part[dot1 + 1:]
             neg, op, val = parse_filter_value(rest)
+            if val.startswith('"'):
+                # In a group a comma divides the conditions, so a value with one is in quotes.
+                written = val
+                val, end = parse_quoted(written)
+                if end != len(written):
+                    raise QueryParseError(f"Text after a quoted value: {part!r}")
             _validate_field_name(field_name)
             children.append(Filter(field=field_name, op=op, value=val, negated=neg))
 

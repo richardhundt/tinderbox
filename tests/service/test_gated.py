@@ -166,16 +166,16 @@ async def test_view_9_a_merge_takes_the_scope_to_write_its_type_and_a_mark_the_s
         await writer.apply([Merge(type="Customer", properties={"customer_id": "C-1", "name": "Hans"})])
 
     # A mark is kept and read by who has the scope of marks.  Whoever may write every type has not: ``*`` is every entity type.
-    for scopes in (("Order:write",), ("*:*",), ("marks:read",)):
-        with pytest.raises(Refused, match="marks:write"):
+    for scopes in (("Order:write",), ("*:*",), ("knowledge.marks:read",)):
+        with pytest.raises(Refused, match="knowledge.marks:write"):
             await seen(shop, *scopes).apply([], mark=("host-log", {"offset": 1}))
-    for scopes in (("Order:read",), ("*:*",), ("marks:write",)):
-        with pytest.raises(Refused, match="marks:read"):
+    for scopes in (("Order:read",), ("*:*",), ("knowledge.marks:write",)):
+        with pytest.raises(Refused, match="knowledge.marks:read"):
             await seen(shop, *scopes).mark("host-log")
     assert await shop.mark("host-log") is None
-    bridge = seen(shop, "Order:write", "marks:write", "marks:read")
+    bridge = seen(shop, "Order:write", "knowledge.marks:write", "knowledge.marks:read")
     await bridge.apply([Merge(type="Order", properties={"order_id": "O-1", "note": "with a mark"})], mark=("host-log", {"offset": 1}))
-    assert await bridge.mark("host-log") == {"offset": 1} and await seen(shop, "marks:*").mark("host-log") == {"offset": 1}
+    assert await bridge.mark("host-log") == {"offset": 1} and await seen(shop, "knowledge.marks:*").mark("host-log") == {"offset": 1}
     # A batch that is refused keeps no mark.
     with pytest.raises(Refused, match="Customer:write"):
         await bridge.apply([Delete(type="Customer", id="C-1")], mark=("host-log", {"offset": 2}))

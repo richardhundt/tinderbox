@@ -43,7 +43,7 @@ import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
     "service": ({"knowledge", "gate", "identity", "kernel"}, {"flint", "pydantic"}),
-    "runtime": ({"log", "host", "fillers", "kernel"}, {"flint", "pydantic_ai"}),
+    "runtime": ({"log", "host", "fillers", "kernel", "gate"}, {"flint", "pydantic_ai"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
@@ -96,7 +96,7 @@ def test_only_the_commands_of_a_package_import_typer() -> None:
         assert [where for where, name in found if name.split(".")[0] in COMMANDS and not where.endswith("/__main__.py")] == [], package
         assert [where for where, name in found if name.endswith(".__main__") and not where.endswith("/__main__.py")] == [], package
     with_commands = sorted(package for package in (*PIECES, *SERVICES, *SURFACES) if (PACKAGES / package / "__main__.py").is_file())
-    assert with_commands == ["identity", "kernel", "log", "rest", "runtime", "service"]
+    assert with_commands == ["gate", "identity", "kernel", "log", "rest", "runtime", "service"]
     for package in with_commands:
         assert any(name == "typer" for where, name in imports(package) if where.endswith("/__main__.py")), f"the commands of {package} are Typer's"
 

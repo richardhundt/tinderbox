@@ -13,10 +13,10 @@ import pytest
 from service_data import SHOP
 from flint.model.models import RuleBroken
 
-from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownRole
+from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownNoun, UnknownRole
 from tinderbox.identity import BadCredentials, BadToken, Identity, NotBound, SqlitePrincipalStore, Tokens
 from tinderbox.knowledge import KnowledgeBase, Ontology, SqliteStore, Unfit
-from tinderbox.service import KnowledgeService, Refused, RoleGone
+from tinderbox.service import OWNED, KnowledgeService, Refused, RoleGone
 from tinderbox.service.__main__ import main
 
 
@@ -33,15 +33,26 @@ async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_
     with KnowledgeService.open(where) as again:
         # Nothing is handed over: the ontology is the store's, and the secret is the directory's.
         assert again.knowledge.ontology == ontology and (await again.claims(token.text)).principal == "loader"
-        assert "Order" in again.gate.nouns and "grants" in again.gate.nouns
+        # The gate has the entity types as its nouns, and is told of the nouns that are the three pieces' own.
+        assert again.gate.nouns == {"Customer", "Order", "Ticket"} and again.gate.owned == OWNED
+        assert OWNED == {"knowledge": {"ontology", "marks"}, "gate": {"grants"}, "identity": {"principals"}}
     with pytest.raises(FileExistsError, match="is not empty"):
         KnowledgeService.create(where, ontology)
     with pytest.raises(FileNotFoundError, match="is no deployment"):
         KnowledgeService.open(tmp_path)
-    taken = {"entity_types": [{"label": "grants", "properties": [{"name": "id", "identity": True}]}]}
-    with pytest.raises(Unfit, match="an entity type cannot be named 'grants'"):
-        KnowledgeService.create(tmp_path / "other", Ontology.model_validate(taken))
-    assert not (tmp_path / "other").exists()
+    # An entity type can have any name: a piece's own noun has its piece before a dot, and the label of a type has no dot.
+    same = {"entity_types": [{"label": "grants", "properties": [{"name": "id", "identity": True}]}]}
+    with KnowledgeService.create(tmp_path / "other", Ontology.model_validate(same)) as other:
+        await other.administration.grant("loader", "grants:read")
+        assert (await other.scopes("loader")).allows("read", "grants") and not (await other.scopes("loader")).allows("read", "gate.grants")
+        await other.administration.grant("loader", "gate.grants:read")
+        assert (await other.scopes("loader")).allows("read", "gate.grants")
+        # A noun of a piece that the gate was told of is one that the piece has; of another owner it is not checked.
+        with pytest.raises(UnknownNoun, match="'gate.grant' of 'gate.grant:read' is not a noun of 'gate': it has grants"):
+            await other.administration.grant("loader", "gate.grant:read")
+        with pytest.raises(UnknownNoun, match="'knowledge.mark' of 'knowledge.mark:write' is not a noun of 'knowledge': it has marks, ontology"):
+            await other.administration.grant("loader", "knowledge.mark:write")
+        await other.administration.grant("loader", "elsewhere.thing:read")
 
 
 async def test_service_2_a_principal_signs_in_and_sees_the_knowledge_as_its_role_may(service: KnowledgeService) -> None:
@@ -71,7 +82,7 @@ async def test_service_2_a_principal_signs_in_and_sees_the_knowledge_as_its_role
 
 async def test_service_3_the_administration_is_behind_three_nouns_of_its_own(service: KnowledgeService, document: Any) -> None:
     admin = service.administration
-    for role, scopes in (("auditor", ["grants:read", "principals:read"]), ("registrar", ["principals:write"]), ("warden", ["grants:*", "ontology:write"])):
+    for role, scopes in (("auditor", ["gate.grants:read", "identity.principals:read"]), ("registrar", ["identity.principals:write"]), ("warden", ["gate.grants:*", "knowledge.ontology:write"])):
         for scope in scopes:
             await admin.grant(role, scope)
     auditor, registrar, warden = await service.administer("auditor"), await service.administer("registrar"), await service.administer("warden")
@@ -79,20 +90,20 @@ async def test_service_3_the_administration_is_behind_three_nouns_of_its_own(ser
     assert "Refund/support" in await auditor.roles() and "auditor" in await auditor.grants() and await auditor.stale() == []
     assert await auditor.principals() == []
     for asked, takes in (
-        (auditor.grant("auditor", "Order:read"), "grants:write"),
-        (auditor.revoke("auditor", "grants:read"), "grants:write"),
-        (auditor.load(document), "grants:write"),
-        (auditor.forget("Refund"), "grants:write"),
-        (auditor.add("x"), "principals:write"),
-        (auditor.rekey("x"), "principals:write"),
-        (auditor.remove("x"), "principals:write"),
-        (auditor.bind("x", "auditor"), "principals:write"),
-        (auditor.unbind("x", "auditor"), "principals:write"),
-        (auditor.replace_ontology(service.knowledge.ontology), "ontology:write"),
-        (registrar.principals(), "principals:read"),
-        (registrar.roles(), "grants:read"),
-        (registrar.grants(), "grants:read"),
-        (registrar.stale(), "grants:read"),
+        (auditor.grant("auditor", "Order:read"), "gate.grants:write"),
+        (auditor.revoke("auditor", "gate.grants:read"), "gate.grants:write"),
+        (auditor.load(document), "gate.grants:write"),
+        (auditor.forget("Refund"), "gate.grants:write"),
+        (auditor.add("x"), "identity.principals:write"),
+        (auditor.rekey("x"), "identity.principals:write"),
+        (auditor.remove("x"), "identity.principals:write"),
+        (auditor.bind("x", "auditor"), "identity.principals:write"),
+        (auditor.unbind("x", "auditor"), "identity.principals:write"),
+        (auditor.replace_ontology(service.knowledge.ontology), "knowledge.ontology:write"),
+        (registrar.principals(), "identity.principals:read"),
+        (registrar.roles(), "gate.grants:read"),
+        (registrar.grants(), "gate.grants:read"),
+        (registrar.stale(), "gate.grants:read"),
     ):
         with pytest.raises(Refused, match=f"it takes {takes}"):
             await asked
@@ -115,15 +126,15 @@ async def test_service_4_a_star_is_every_entity_type_and_none_of_the_services_ow
     await admin.grant("loader", "*:*")
     loader = await service.administer("loader")
     # Whoever may write every type may not grant itself the rest.
-    for asked in (loader.grant("loader", "grants:write"), loader.add("x"), loader.replace_ontology(service.knowledge.ontology), loader.roles(), loader.principals()):
+    for asked in (loader.grant("loader", "gate.grants:write"), loader.add("x"), loader.replace_ontology(service.knowledge.ontology), loader.roles(), loader.principals()):
         with pytest.raises(Refused):
             await asked
     assert (await (await service.seen("loader")).get("Order", "O-1")).id == "O-1"
     # And the service's own nouns say nothing of the knowledge.
-    await admin.grant("warden", "grants:*")
+    await admin.grant("warden", "gate.grants:*")
     with pytest.raises(Refused, match="Order:read"):
         await (await service.seen("warden")).get("Order", "O-1")
-    assert await service.scopes("warden") == Scopes(["grants:*"])
+    assert await service.scopes("warden") == Scopes(["gate.grants:*"])
 
 
 async def test_service_5_the_ontology_is_replaced_and_the_nouns_of_the_gate_follow(service: KnowledgeService) -> None:
@@ -136,11 +147,6 @@ async def test_service_5_the_ontology_is_replaced_and_the_nouns_of_the_gate_foll
     await admin.replace_ontology(Ontology.model_validate(wider))
     await admin.grant("Refund/support", "Return:read")
     assert (await service.seen("Refund/support")).ontology == Ontology.model_validate(wider)
-    # A name of the service's own is refused, and nothing changes.
-    taken = copy.deepcopy(wider)
-    taken["entity_types"].append({"label": "principals", "properties": [{"name": "id", "identity": True}]})
-    with pytest.raises(Unfit, match="cannot be named 'principals'"):
-        await admin.replace_ontology(Ontology.model_validate(taken))
     # What is there has to fit: a ticket is there, so its type stays.
     gone = copy.deepcopy(wider)
     gone["entity_types"] = [one for one in gone["entity_types"] if one["label"] != "Ticket"]

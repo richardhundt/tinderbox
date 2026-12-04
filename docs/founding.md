@@ -586,6 +586,81 @@ Richard, of building an application on this stack as he had on the platform (`~/
 
 **Not built:** an event held back until a consumer has passed its entry; a session for a browser; a filter by kind; a paged read of the log; `tinderbox.sdk` and `tb`.
 
+## A session and CORS for a page, and Kindling begun (2026-12-03)
+
+Richard, of a demonstration application in this repository, as knap was on the platform: "What's not clear is how much will be done with plugins and how much will be outside of it like a BFF as with `knap`. How would you delineate this?" Claude's answer drew the line at the token: a plugin is what the deployment trusts and runs without one; what is outside holds a token for a role. By that line most of knap's backend goes away. Richard: "Okay, so if the BFF goes away, then a CORS plugin and session handling starts making sense because the browser will be talking directly to the REST surface." Of the build: "I'd like to hand that off to an Opus 5.5 sub-agent", which is to "report any friction and be able to either stop and make feature requests if it finds something awkward, or record it for a second iteration." And: "Let's build the software factory, and I think 'kindling' is a nicer name for it."
+
+**What is there in Tinderbox.** In the HTTP surface: `browser.py` (`Sessions`, `Origins`, `CrossSite`), the two routes of `session.py`, the plugins `session` and `cors`, `RestApp.wrap` for a middleware, and one dependency that reads the token of a request from its header or, in a deployment with sessions, from the cookie (`deps.Bearer`). CORS is Starlette's own middleware. [server.md](server.md), "For a page in a browser", has the rules SESSION-1 to 4 and CORS-1 to 2.
+
+**What differs from the sketch.** The sketch had the cookie taken on reads only. That does not outlast a page that is loaded again, which has the cookie and no token in its hands, so the cookie is taken on every route and a write by cookie is asked where its page is from. That check is by `Sec-Fetch-Site`, which a browser sets itself, and by `Origin` against `Host` for one that does not; a request with neither is not a browser's.
+
+**It touches tripwire 2,** "put a refusal in a surface": `CrossSite` is refused in `tinderbox.rest`. Claude's argument for leaving it there: it is about a header of HTTP that no service sees, as the 401 for a request with no token is. The principles are Richard's to accept, and so is this.
+
+**Run.** 375 tests in all, about 36 seconds; pyright finds nothing. Seven are new; one is over the real web server, for the stream by cookie. Of 58 deliberate breaks, 57 failed a test at once; the one that passed got an assertion, and then failed. By hand in a real browser (the app's own pane), with a page at `http://localhost:5188` and the app at `http://localhost:8765`: sign-in 200 with no token in the answer, the cookie not readable by the page, `GET /me` by cookie, a write by cookie 201, the entry arriving through an `EventSource` with the cookie, sign-out, then 401. The same page from `http://127.0.0.1:5188`, which the deployment did not name, could not call the app at all.
+
+**Lines.** Source: 338 added, 13 removed; `browser.py` is 134 of them and `session.py` 46. Tests: 333 added, 1 removed. Documents of Tinderbox: 84 added, 5 removed, this section among them.
+
+**Kindling** is `apps/kindling/`: a project of its own that depends on Tinderbox, which does not import it. It has no code yet: a README with what Richard said and the line between a plugin and the outside, the brief for whoever builds it, the form of a friction note, and the first iteration as Claude proposes it. Nobody has been set to build it.
+
+**Not built:** a way to change the role of a session; the cookie in the OpenAPI document; a plugin that serves a page's files; a plugin for an MCP server's tools.
+
+## Kindling's first iteration, and three of its findings answered (2026-12-03)
+
+Richard: "Start it", for an Opus sub-agent on `apps/kindling/docs/iteration-1.md`, and after its report "Fix them", for the three findings that need no decision of his.
+
+**What the sub-agent built,** under `apps/kindling/` only: the protocol `Work` (assign, up to three passes of patch and review, one outcome), a function at the worker, the deployment file with Tinderbox's plugins alone, and a page on Lit and Web Awesome that talks to the HTTP surface with a session cookie. Kindling needed no plugin of its own. It stopped at no blocker and wrote six notes ([apps/kindling/docs/friction/](../apps/kindling/docs/friction/README.md)).
+
+**Checked by Claude.** Its 6 tests and pyright pass when run again; no file outside `apps/kindling/` was changed; the page has the four packages that the brief names. The story was walked by hand in the app's browser pane, one person after another: the lead added a project and a task and assigned it, the first patch came with no reload, the reviewer sent it back and took the second, and the operator's page showed no parked turn and the bridge level with the log. Not seen: two people at once, and a task that depends on another, in a browser.
+
+**The six notes, as Claude reads them.**
+
+| Note | What it is | State |
+|---|---|---|
+| 001: no way from a charter to a document | A missing command | Built: `python -m tinderbox.runtime compile` (first named `document`; Richard: "Please call it `compile`"), RUNTIME-11 |
+| 002: the form of a filled template is not written | A gap in the documents | An example in [runtime.md](runtime.md), "Over HTTP" |
+| 006: a quoted value in a list finds nothing | A defect of the parser that came from the platform | Built: FIND-9 in [knowledge.md](knowledge.md) |
+| 004: the engine takes the assignment of a blocked task | By design (principle 6). The rule is the application's | Nothing in Tinderbox |
+| 005: a person signs in with a made key | A small missing feature: the shell commands take no key | Open, Richard's |
+| 003: a person's page follows only its role's messages | A real choice: what tells a page that the knowledge base changed | Open, Richard's |
+
+**What is there for the three.** `document_of(charter, name=None, budget=3000)` in the runtime service, with `NoSuchProtocol` and `NotShownSafe`, and the command over it; it makes the example's `refund.protocol.json` to the byte. `parse_quoted` in the knowledge piece's query parser, used by the list of an `in` and by a group. `testpaths` in the root's `pyproject.toml`, so that Tinderbox's suite does not run what is under `apps/`.
+
+**One thing for flint-lang, not changed from here:** `flint.verifier.verdict.verdict` gives a plain `dict` where `ProtocolDocument.with_verdict` asks for a `Verdict`, so whoever puts the two together casts.
+
+**Run.** 377 tests of Tinderbox, about 36 seconds, and Kindling's 6; pyright finds nothing. Two are new, FIND-9 and RUNTIME-11. Of 24 deliberate breaks each failed a test; two pieces of code that no test could reach were removed before the run (a second ask of the loader, and a condition that was always true).
+
+**Lines for the three.** Source: 128 added, 13 removed. Tests: 80 added, 1 removed. Documents: 29 added, 1 removed, without this section.
+
+## To operate takes scopes, and the pieces' own nouns have their owner before a dot (2026-12-04)
+
+Richard, of the people at a page: "I thought an operator would be viewing the UI and the agents are just workers within it." A role can be a role of a protocol and operate as well, which he had concluded too: "we'd need both, so good to see tinderbox can already do it." Then: "the `Operator` is a separate class in tinderbox. Can it also be constrained with scopes against the API?" It could not: a role named under `operators:` on the runtime did everything. He asked for the shape, and of the nouns that it would add to the gate's flat list: "let's use prefixes to keep the namespaces clean." He had missed that the gate has a store of its own: "Our architecture has surprised me twice with being in the right shape already."
+
+**What is there.**
+
+- **In the gate:** a noun with a dot is somebody's own (`runtime.parked`, `gate.grants`), and a `*` for the noun does not reach it (`Scope.allows`). `Refused` and `Scopes.need` are here now, one refusal for whoever asks. An owner tells the gate which nouns it has (`own`); `held(role)` is what a role holds, none for a role that the gate has not. A gate has a directory and commands of its own, `python -m tinderbox.gate`, for a deployment with no knowledge service. [gate.md](gate.md): SCOPE-4, GATE-8 to 10.
+- **In the knowledge service:** its four nouns are `knowledge.ontology`, `knowledge.marks`, `gate.grants` and `identity.principals`. The list of reserved words is gone, and an entity type can have any name.
+- **In the runtime:** `Operating(runtime, scopes)` refuses by scopes on `runtime.log`, `runtime.parked` and `runtime.consumers`; `runtime.operating(scopes)` and `runtime.watching(role, scopes)`. The `operators` list, its setting and `NotAnOperator` are gone. The runtime reads the gate's `Scopes` type and nothing else of it.
+- **In the HTTP surface:** the app has the gate as it has the identity (`RestApp(identity, gate)`, `Held`), the `rest` plugin needs one and tells it the runtime's nouns, the knowledge server provides its own, and the plugin `gate` provides one from a directory.
+
+**Choices that Claude made, to overrule.**
+
+| Choice | Why |
+|---|---|
+| The app needs a gate, always. | One dependency says what a caller holds, for the runtime's routes and for any plugin's. The cost: a deployment with no knowledge server names the plugin `gate` and makes its directory. |
+| A noun of an owner that the gate was not told of is not checked. | The service's shell commands do not know the runtime. A running deployment tells its gate, so a grant over HTTP is checked and `stale()` finds a wrong one. |
+| No `*` within an owner (`runtime.*:read`). | Nobody asked, and each noun named is what the refusal says. |
+| The four nouns were renamed with no way back. | No compatibility branch: every grant on them is made again. |
+
+**It reverses a choice of 2026-12-03,** "operators are named on the `runtime` entry", which was made so that the runtime would not ask the knowledge server's gate. The two services still do not know each other: the surface asks the gate, and the runtime is handed the scopes.
+
+**It touches principle 7,** which keeps three questions apart: what a role may read in the knowledge base, who may submit as a role, and what a role knows. Operating is a fourth, answered now by the gate; and `runtime.log:read` gives a role more than its protocol does, which the `operators` list did too, less visibly.
+
+**Run.** 382 tests of Tinderbox in about 35 seconds, and Kindling's 6; pyright finds nothing. New: SCOPE-4, GATE-8 to 10, and the operator's rules rewritten for scopes (ACT-4, TURN-4, CONSUMER-2 to 4, EVENT-3). Of 36 deliberate breaks, 35 failed a test at once; the one that passed showed a sort that the store had done already, which was removed.
+
+**Lines, about.** Source: 450 added, 165 removed; the gate's commands are 101 of them. Tests: 300 added, 105 removed. The count is not exact: some of the files hold the session and CORS work too, which is not committed either. Claude's guess beforehand was 300 of source.
+
+**Not built:** a `*` within an owner; the cookie and the scopes in the OpenAPI document; who may submit as a role is still the host's own question.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

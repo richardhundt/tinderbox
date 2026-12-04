@@ -19,7 +19,7 @@ from tinderbox.log import Log
 from tinderbox.runtime import Runtime
 from tinderbox.service import KnowledgeService, Refused
 
-SCOPES = ("Return:write", "Order:read", "marks:read", "marks:write")
+SCOPES = ("Return:write", "Order:read", "knowledge.marks:read", "knowledge.marks:write")
 """What the facts of the returns desk take: to write a return, to read the
 order that it is linked to, and to keep the mark."""
 
@@ -119,7 +119,7 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
     # Whoever may write every type may not for that keep a mark.
     (tmp_path / "star").mkdir()
     await shop(tmp_path / "star" / "kb", scopes=("*:*",))
-    with pytest.raises(Refused, match="marks:read"):
+    with pytest.raises(Refused, match="knowledge.marks:read"):
         await Kernel(plugins(desk()), root=tmp_path / "star").start()
 
     # The role is the one that the entry names.
@@ -141,7 +141,7 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
 
     # Each scope is asked for what takes it: facts with no link take the scope to write the entity all the same.
     (tmp_path / "entity").mkdir()
-    await shop(tmp_path / "entity" / "kb", scopes=("Order:read", "marks:read", "marks:write"))
+    await shop(tmp_path / "entity" / "kb", scopes=("Order:read", "knowledge.marks:read", "knowledge.marks:write"))
     only_entities = {"Refund": {"RequestReturn": [{"entity": "Return", "id": "returnId", "set": {"item": "item"}}]}}
     with pytest.raises(Refused, match="Return:write"):
         await Kernel(plugins(desk(facts=only_entities)), root=tmp_path / "entity").start()

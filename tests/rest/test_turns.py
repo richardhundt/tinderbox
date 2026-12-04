@@ -22,12 +22,16 @@ from flint.ail import Charters
 from flint.document import ProtocolDocument
 from rest_data import request
 
+from tinderbox.gate import Gate, SqliteGrantStore, UnknownNoun
 from tinderbox.identity import Identity
-from tinderbox.kernel import Clash, Entry, Kernel, NotProvided, Unmet, plugins
+from tinderbox.kernel import BadEntry, Clash, Entry, Kernel, NotProvided, Unmet, plugins
 from tinderbox.log import Log, SqliteLog
-from tinderbox.rest import RestApp, app_over, consumers, turns
+from tinderbox.rest import GateOf, RestApp, app_over, consumers, turns
 from tinderbox.rest.deps import NotShared
-from tinderbox.runtime import Runtime
+from tinderbox.runtime import Runtime, protocol_of
+
+OPERATES = ("runtime.log:read", "runtime.parked:read", "runtime.parked:write", "runtime.consumers:read", "runtime.consumers:write")
+"""What the role `operator` of the tests holds: each scope of the runtime's own nouns."""
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT = ROOT / "examples" / "returns-desk" / "refund.protocol.json"
@@ -35,14 +39,15 @@ R1 = {"returnId": "R-1"}
 
 
 def desk(*more: Entry) -> list[Entry]:
-    """The returns desk with a person at support: an identity of its own,
-    the app with the routes over the runtime, and functions at the
-    customer and the carrier."""
+    """The returns desk with a person at support: an identity and a gate
+    of its own, the app with the routes over the runtime, and functions
+    at the customer and the carrier."""
     return [
         Entry(id="identity", name="identity", config={"directory": "who"}),
+        Entry(id="gate", name="gate", config={"directory": "scopes"}),
         Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
         Entry(id="state", name="sqlite-state", config={"file": "desk.state"}),
-        Entry(id="runtime", name="rest_data:QuickRuntime", config={"protocols": [str(DOCUMENT)], "operators": ["operator"], "retry": {"attempts": 1}}),
+        Entry(id="runtime", name="rest_data:QuickRuntime", config={"protocols": [str(DOCUMENT)], "retry": {"attempts": 1}}),
         Entry(id="rest", name="rest", config={"title": "The returns desk"}),
         Entry(id="turns", name="runtime-routes"),
         Entry(id="customer", name="function", config={"role": "Refund/customer", "function": "rest_data:shipping_customer"}),
@@ -53,8 +58,11 @@ def desk(*more: Entry) -> list[Entry]:
 
 @pytest.fixture
 def keys(tmp_path: Path) -> dict[str, str]:
-    """An identity in a directory of its own, as its operator made it from
-    a shell: a principal for each role that a test acts as, and its key."""
+    """An identity and a gate, each in a directory of its own, as their
+    operator made them from a shell: a principal for each role that a test
+    acts as, and its key; and what each role holds.  The role `operator`
+    operates the deployment.  Finance, a role of the protocol, may see the
+    parked turns and no more."""
     made: dict[str, str] = {}
 
     async def make() -> None:
@@ -63,6 +71,11 @@ def keys(tmp_path: Path) -> dict[str, str]:
                 made[name] = await identity.add(name)
                 await identity.bind(name, role)
             await identity.bind("alice", "Refund/finance")
+        with Gate.create(tmp_path / "scopes") as gate:
+            await gate.load(protocol_of(DOCUMENT))
+            for scope in OPERATES:
+                await gate.grant("operator", scope)
+            await gate.grant("Refund/finance", "runtime.parked:read")
 
     asyncio.run(make())
     rest_data.MENDED.clear()
@@ -202,11 +215,21 @@ async def test_turn_4_an_operator_releases_a_parked_turn_while_the_deployment_ru
         # The customer ships; the carrier's endpoint is down, and its turn is parked at the first ask.
         await until(lambda: len(runtime.parked()) == 1)
 
-        # Only an operator of the deployment sees the parked turns.
+        # Only who holds the scope to read the parked turns sees them: the gate says what the role of the token holds.
         for name in ("alice", "carl", "eve"):
             refused = await client.get("/parked", headers=headers[name])
-            assert refused.status_code == 403 and refused.json()["error"] == "NotAnOperator"
+            assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller read runtime.parked: it takes runtime.parked:read"}
         assert (await client.get("/parked")).status_code == 401
+        # A role of a protocol can hold one too.  Finance may see the parked turns, and may not release one.
+        signed = await client.post("/token", data={"username": "alice", "password": keys["alice"], "scope": "Refund/finance"})
+        finance = {"Authorization": f"Bearer {signed.json()['access_token']}"}
+        assert len((await client.get("/parked", headers=finance)).json()) == 1
+        kept = await client.post("/parked/release", headers=finance, json={"role": "Refund/carrier", "keys": R1})
+        assert kept.status_code == 403 and kept.json()["why"] == "no scope lets a caller write runtime.parked: it takes runtime.parked:write" and len(runtime.parked()) == 1
+        # What a role holds is asked at each request: a grant that is taken is gone from the next, with the same token.
+        gate = kernel.get(Gate)
+        await gate.revoke("Refund/finance", "runtime.parked:read")
+        assert (await client.get("/parked", headers=finance)).status_code == 403
         parked = (await client.get("/parked", headers=headers["olga"])).json()
         assert [(one["role"], one["keys"], one["error"], one["reason"], one["attempts"]) for one in parked] == [("Refund/carrier", R1, "NoMessage", "exhausted", 1)]
 
@@ -247,18 +270,27 @@ async def test_turn_5_the_api_says_what_it_is_and_has_the_routes_of_what_the_dep
 
 async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str, str]) -> None:
     kernel = Kernel(plugins(desk()), root=tmp_path)
-    assert kernel.order() == ["identity", "log", "state", "runtime", "rest", "turns", "customer", "carrier"]
+    assert kernel.order() == ["identity", "gate", "log", "state", "runtime", "rest", "turns", "customer", "carrier"]
     async with kernel:
-        rest, identity = kernel.get(RestApp), kernel.get(Identity)
-        # The identity of a directory under the root; the app signs in by it, and its routes are over the runtime that was shared with it.
-        assert rest.identity is identity and rest.services == {Runtime: kernel.get(Runtime)} and rest.routers == [turns.router, consumers.router]
+        rest, identity, gate = kernel.get(RestApp), kernel.get(Identity), kernel.get(Gate)
+        # The identity and the gate, each of a directory under the root: the app signs in by the one and asks the other what
+        # a role holds, and its routes are over the runtime that was shared with it.
+        assert rest.identity is identity and rest.gate is gate and rest.services == {Runtime: kernel.get(Runtime)} and rest.routers == [turns.router, consumers.router]
+        assert type(kernel.plugins["gate"]) is GateOf and rest.build().state.gate is gate
+        # The app can carry the runtime, so the gate is told of the runtime's own nouns for as long as the app is mounted.
+        assert gate.owned == {"runtime": {"log", "parked", "consumers"}}
+        with pytest.raises(UnknownNoun, match="is not a noun of 'runtime': it has consumers, log, parked"):
+            await gate.grant("operator", "runtime.turns:read")
         assert [one.name for one in await identity.principals()] == ["alice", "carl", "eve", "olga"]
         # One service of a kind.
         with pytest.raises(ValueError, match="the app has a Runtime already"):
             with rest.share(Runtime, kernel.get(Runtime)):
                 pass
-    # Unmounted: the routes and the service are taken away, and the identity is closed.
-    assert rest.routers == [] and rest.services == {}
+    # Unmounted: the routes and the service are taken away, the gate is not told of the runtime's nouns any more, and
+    # the identity and the gate are closed.
+    assert rest.routers == [] and rest.services == {} and gate.owned == {}
+    with pytest.raises(Exception, match="closed"):
+        await gate.grants()
     with pytest.raises(NotProvided):
         kernel.get(Identity)
     with pytest.raises(Exception, match="closed"):
@@ -268,17 +300,26 @@ async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str,
     without = [entry for entry in desk() if entry.id != "identity"]
     with pytest.raises(Unmet, match="'rest' needs Identity"):
         await Kernel(plugins(without), root=tmp_path).start()
+    # And a gate: what a caller's role holds is asked of it.
+    with pytest.raises(Unmet, match="'rest' needs Gate"):
+        await Kernel(plugins([entry for entry in desk() if entry.id != "gate"]), root=tmp_path).start()
+    # There is no list of operators in the runtime's settings any more: who operates is who holds the scopes.
+    with pytest.raises(BadEntry, match="operators"):
+        plugins([Entry(id="runtime", name="runtime", config={"protocols": [str(DOCUMENT)], "operators": ["operator"]})])
     with pytest.raises(Unmet, match="'turns' needs Runtime"):
-        await Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "rest", "turns")]), root=tmp_path).start()
+        await Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "gate", "rest", "turns")]), root=tmp_path).start()
     # An identity that is not there is said when the plugin is mounted.
     with pytest.raises(FileNotFoundError, match="has no identity"):
         await Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "nowhere"})]), root=tmp_path).start()
+    # And so is a gate that is not there.
+    with pytest.raises(FileNotFoundError):
+        await Kernel(plugins([Entry(id="gate", name="gate", config={"directory": "nowhere"})]), root=tmp_path).start()
     # Two plugins that each provide an identity: refused before anything is mounted.
     twice = [*desk(), Entry(id="knowledge", name="knowledge-server", config={"directory": "kb"})]
     with pytest.raises(Clash, match="both provide Identity"):
         await Kernel(plugins(twice), root=tmp_path).start()
     # Routes without what they are over: a fault of the deployment, said by its name at the first request.
-    async with Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "rest")]), root=tmp_path) as kernel:
+    async with Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "gate", "rest")]), root=tmp_path) as kernel:
         rest = kernel.get(RestApp)
         with rest.include(turns.router):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=rest.build()), base_url="http://desk") as client:
@@ -310,7 +351,7 @@ async def test_turn_7_an_enactment_with_a_seed_is_begun_with_it(tmp_path: Path, 
     seed = {"orderId": "O-1", "budget": "100.00"}
     with SqliteLog.create(tmp_path / "orders.sqlite") as log, Identity.open(tmp_path / "who") as identity:
         runtime = Runtime(log, [order])
-        app = app_over(identity, {Runtime: runtime}, [turns.router])
+        app = app_over(identity, Gate(SqliteGrantStore.create(tmp_path / "none.sqlite")), {Runtime: runtime}, [turns.router])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orders") as client:
             token = (await client.post("/token", data={"username": "eve", "password": keys["eve"]})).json()["access_token"]
             eve = {"Authorization": f"Bearer {token}"}

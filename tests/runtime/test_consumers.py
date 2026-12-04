@@ -16,7 +16,8 @@ from flint.model.protocol import Protocol
 from runtime_data import DESK
 
 from tinderbox.log import Log, SqliteLog
-from tinderbox.runtime import NotAnOperator, Runtime, TwoConsumers, UnknownConsumer
+from tinderbox.gate import Refused, Scopes
+from tinderbox.runtime import Runtime, TwoConsumers, UnknownConsumer
 
 
 @dataclass(frozen=True)
@@ -98,13 +99,14 @@ def test_consumer_1_a_consumer_is_attached_by_a_name_until_the_block_is_left(log
 
 
 async def test_consumer_2_an_operator_sees_how_far_each_consumer_has_come(log: SqliteLog, refund: Protocol) -> None:
-    runtime = Runtime(log, [refund], operators=["operator"])
+    runtime = Runtime(log, [refund])
     ahead, behind = Tally(log), Tally(log)
     with runtime.attach("ahead", ahead), runtime.attach("behind", behind):
-        # Only an operator of the deployment.
-        with pytest.raises(NotAnOperator):
-            runtime.operating("Refund/support")
-        operator = runtime.operating("operator")
+        # Only who holds the scope to read the consumers: to write them is another, and so is every entity type.
+        for held in (Scopes(), Scopes(["runtime.consumers:write", "runtime.parked:read", "*:read"])):
+            with pytest.raises(Refused, match="no scope lets a caller read runtime.consumers: it takes runtime.consumers:read"):
+                await runtime.operating(held).consumers()
+        operator = runtime.operating(Scopes(["runtime.consumers:read"]))
         assert await operator.consumers() == [{"name": "ahead", "offset": 0, "end": 0, "set_aside": []}, {"name": "behind", "offset": 0, "end": 0, "set_aside": []}]
 
         # Two returns are two entries each.  One consumer applies them; the other has not looked yet.
@@ -119,17 +121,23 @@ async def test_consumer_2_an_operator_sees_how_far_each_consumer_has_come(log: S
         assert (shown["name"], shown["offset"], shown["end"]) == ("behind", 4, 4)
         assert shown["set_aside"] == [{"offset": offset, "error": "Broken", "why": "the tally is broken"} for offset in range(4)]
         assert json.dumps(await operator.consumers())  # what an operator is shown is JSON
-    assert await runtime.operating("operator").consumers() == []
+    assert await runtime.operating(Scopes(["runtime.consumers:read"])).consumers() == []
 
 
 async def test_consumer_3_an_operator_has_a_consumer_retry_and_rewind(log: SqliteLog, refund: Protocol) -> None:
-    runtime = Runtime(log, [refund], operators=["operator"])
+    runtime = Runtime(log, [refund])
     tally, other = Tally(log), Tally(log)
     DESK.begin(runtime.host, refund, 2)
     with runtime.attach("tally", tally), runtime.attach("other", other):
-        operator = runtime.operating("operator")
+        operator = runtime.operating(Scopes(["runtime.consumers:write", "runtime.consumers:read"]))
         tally.broken = True
         tally.take()
+        # A retry and a rewind take the scope to write the consumers; who may only see them does neither, and nothing is done.
+        looking = runtime.operating(Scopes(["runtime.consumers:read", "runtime.parked:write"]))
+        for refused in (looking.retry("tally"), looking.rewind("tally", 0)):
+            with pytest.raises(Refused, match="no scope lets a caller write runtime.consumers: it takes runtime.consumers:write"):
+                await refused
+        assert len(tally.at.set_aside) == 4 and tally.applied == []
         # A retry while what was wrong is still wrong: nothing is applied, and what stays is shown as it was said this time.
         again = await operator.retry("tally")
         assert again["applied"] == [] and [(one["offset"], one["why"]) for one in again["set_aside"]] == [(offset, "the tally is still broken") for offset in range(4)]

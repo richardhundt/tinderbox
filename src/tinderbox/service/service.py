@@ -23,7 +23,7 @@ from typing import Self
 from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownRole
 from tinderbox.identity import Claims, Identity, SqlitePrincipalStore, Token, Tokens
 from tinderbox.knowledge import Knowledge, KnowledgeBase, Ontology, SqliteStore
-from tinderbox.service.admin import Administration, GatedAdministration, nouns
+from tinderbox.service.admin import OWNED, Administration, GatedAdministration, nouns
 from tinderbox.service.gated import GatedKnowledge
 
 KNOWLEDGE = "knowledge.sqlite"
@@ -57,8 +57,9 @@ class KnowledgeService:
         self.gate = gate
         self.identity = identity
         self.administration = Administration(knowledge, gate, identity)
-        # What a scope can name follows the ontology, here and at each replace.
+        # What a scope can name follows the ontology, here and at each replace; and the pieces' own nouns are these.
         gate.nouns = nouns(knowledge.ontology)
+        gate.owned.update(OWNED)
         self._closing = closing
 
     # -- a deployment in a directory ---------------------------------------------------
@@ -69,7 +70,6 @@ class KnowledgeService:
         store for each piece, the ontology in the knowledge store, and a
         new secret that only its owner can read."""
         where = Path(directory)
-        nouns(ontology)
         where.mkdir(parents=True, exist_ok=True)
         if any(where.iterdir()):
             raise FileExistsError(f"{where} is not empty")

@@ -24,7 +24,7 @@ from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, done, filled, se
 from tinderbox.fillers import PERMANENT, TRANSIENT, TurnContext
 from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import IDLE, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, protocol_of
+from tinderbox.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.__main__ import main
 
 R1 = {"returnId": "R-1"}
@@ -431,3 +431,57 @@ async def test_offer_1_tools_are_offered_to_roles_until_the_block_is_left(log: S
     assert toolsets.of("Refund/support") == [] and toolsets.of("Refund/finance") == []
     with pytest.raises(UnknownRole):
         toolsets.of("Refund/nobody")
+
+
+TWO = """roleType User
+protocol First {
+  roles { asker: Agent; answerer: Agent; }
+  bindings { id: String @key; answer: String; }
+  messages { asker -> answerer.Ask { out id; } answerer -> asker.Answer { in id; out answer; } }
+}
+protocol Second {
+  roles { asker: Agent; answerer: Agent; }
+  bindings { id: String @key; answer: String; }
+  messages { asker -> answerer.Ask { out id; } answerer -> asker.Answer { in id; out answer; } }
+}
+"""
+
+
+def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_verdict(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    charter = tmp_path / "refund.charter"
+    charter.write_text((DOCUMENT.parent / "refund.charter").read_text(encoding="utf-8"), encoding="utf-8")
+    # The document is written beside the charter, by the charter's name: what the example has, to the byte.
+    assert main(["compile", str(charter)]) == 0
+    made = tmp_path / "refund.protocol.json"
+    assert made.read_bytes() == DOCUMENT.read_bytes()
+    assert capsys.readouterr().out == f"wrote {made}: Refund, {json.loads(made.read_text())['head']['hash']}\n"
+    # It is what a deployment loads: the verdict in it shows the protocol safe, with the budget that the search had.
+    verdict, = json.loads(made.read_text())["head"]["verdicts"]
+    assert protocol_of(made).name == "Refund" and verdict["safe"]["shown"] is True and verdict["budget"] == BUDGET == 3000
+    # Somewhere else, and with the protocol named.
+    assert main(["compile", str(charter), "--out", str(tmp_path / "other.json"), "--protocol", "Refund", "--budget", "4000"]) == 0
+    assert json.loads((tmp_path / "other.json").read_text())["head"]["verdicts"][0]["budget"] == 4000 and (tmp_path / "other.json").read_text().endswith("}\n")
+
+    # A charter with two protocols gives the one that is named, and none when none is.
+    both = tmp_path / "two.charter"
+    both.write_text(TWO, encoding="utf-8")
+    capsys.readouterr()
+    assert main(["compile", str(both)]) == 1 and capsys.readouterr().err == "NoSuchProtocol: the charter has 2 protocols (First, Second): name one\n"
+    assert main(["compile", str(both), "--protocol", "Third"]) == 1 and capsys.readouterr().err == "NoSuchProtocol: the charter has no protocol 'Third': it has First, Second\n"
+    assert main(["compile", str(both), "--protocol", "Second"]) == 0 and protocol_of(tmp_path / "two.protocol.json").name == "Second"
+    assert document_of(TWO, "First")["body"]["name"] == "First"
+    with pytest.raises(NoSuchProtocol):
+        document_of(TWO)
+
+    # A protocol that the verifier does not show safe within its budget is refused, with what it found, and nothing is written.
+    capsys.readouterr()
+    assert main(["compile", str(charter), "--out", str(tmp_path / "unsafe.json"), "--budget", "1"]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("NotShownSafe: the protocol 'Refund' is not shown safe with a budget of 1: Safety: ") and "budget of 1" in said and not (tmp_path / "unsafe.json").exists()
+    with pytest.raises(NotShownSafe):
+        document_of(charter.read_text(encoding="utf-8"), budget=1)
+    # What is no charter is said in the compiler's words, with the rule; and a file that is not there.
+    (tmp_path / "bad.charter").write_text("hello", encoding="utf-8")
+    assert main(["compile", str(tmp_path / "bad.charter")]) == 1 and capsys.readouterr().err.startswith("CharterError: CHA-1 at line 1, column 1")
+    assert main(["compile", str(tmp_path / "nowhere.charter")]) == 1 and "FileNotFoundError" in capsys.readouterr().err
+    assert not (tmp_path / "bad.protocol.json").exists()

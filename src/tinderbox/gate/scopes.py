@@ -26,6 +26,21 @@ class NotAScope(ValueError):
     """The text is not a scope: ``noun:verb``, with a verb that there is."""
 
 
+OWN = "."
+"""What is in a noun that is no entity type: the name of whose it is, a
+dot, and its name there, as ``runtime.parked`` and ``gate.grants``.  The
+label of an entity type has no dot, so the two are never the same."""
+
+
+class Refused(PermissionError):
+    """The scopes do not let this be done."""
+
+    def __init__(self, verb: str, noun: str) -> None:
+        super().__init__(f"no scope lets a caller {verb} {noun}: it takes {noun}:{verb}")
+        self.verb = verb
+        self.noun = noun
+
+
 @dataclass(frozen=True, order=True)
 class Scope:
     """One scope: a noun and a verb, either of which can be ``*``."""
@@ -48,7 +63,13 @@ class Scope:
         return cls(noun, verb)
 
     def allows(self, verb: str, noun: str) -> bool:
-        return self.noun in (ANY, noun) and self.verb in (ANY, verb)
+        """Whether this scope lets *verb* be done to *noun*.  A ``*`` for
+        the noun is every entity type.  A noun with a dot is somebody's
+        own (``runtime.parked``) and is allowed by a scope that names it:
+        or whoever may read every type could read whatever else there
+        is."""
+        named = self.noun == noun or (self.noun == ANY and OWN not in noun)
+        return named and self.verb in (ANY, verb)
 
     def __str__(self) -> str:
         return f"{self.noun}:{self.verb}"
@@ -66,6 +87,12 @@ class Scopes:
         if verb not in VERBS:
             raise ValueError(f"'{verb}' is not a verb: {', '.join(VERBS)}")
         return any(one.allows(verb, noun) for one in self._scopes)
+
+    def need(self, verb: str, noun: str) -> None:
+        """``Refused``, unless one of the scopes lets *verb* be done to
+        *noun*."""
+        if not self.allows(verb, noun):
+            raise Refused(verb, noun)
 
     def __iter__(self) -> Iterator[Scope]:
         return iter(sorted(self._scopes))

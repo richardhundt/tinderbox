@@ -37,7 +37,7 @@ Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a s
  the kernel, a piece, is imported by each service and surface for its plugin, and by no piece
 ```
 
-There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, and one identity signs every caller in. `tinderbox.bridge` follows the runtime's log and writes the facts of its messages to the knowledge service, through the gate ([bridge.md](../bridge.md)).
+There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, one identity signs every caller in, and one gate says what each caller's role holds. To operate the runtime takes scopes on its own nouns; the surface asks the gate and hands them to the runtime, which refuses by them. `tinderbox.bridge` follows the runtime's log and writes the facts of its messages to the knowledge service, through the gate ([bridge.md](../bridge.md)).
 
 ## Plugins
 
@@ -55,7 +55,9 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
                                       about (a deployment's own) ──adds a route to──▶ RestApp
                                       webserver ──serves──▶ RestApp, once all are mounted
                    (since 2026-12-03: rest needs Identity, which knowledge-server or identity provides;
-                    knowledge-routes, runtime-routes and event-routes each add their routes to RestApp)
+                    since 2026-12-04 it needs a Gate too, which knowledge-server or gate provides;
+                    knowledge-routes, runtime-routes and event-routes each add their routes to RestApp;
+                    session adds a sign-in to a cookie, and cors puts its middleware around RestApp)
 
                                       sqlite-log ──provides──▶ Log
                                       sqlite-state ──provides──▶ StateStore

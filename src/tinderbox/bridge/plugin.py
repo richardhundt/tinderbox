@@ -16,7 +16,7 @@ service.  It is attached to the runtime as a consumer of the log, by the
 id of its entry: an operator sees how far it has come, and has it retry
 and rewind (``Operating.consumers``, ``GET /consumers``).  It writes through the gate, as the role that its entry names:
 the operator grants that role the scopes that its facts take, and
-``marks:read`` and ``marks:write``.  A role that lacks one is the
+``knowledge.marks:read`` and ``knowledge.marks:write``.  A role that lacks one is the
 service's refusal when the plugin is mounted, and nothing starts; so are
 facts that do not fit the protocols or the ontology.
 """
@@ -56,8 +56,8 @@ class GatedBridge(Bridge):
         its mark: else the service's ``Refused``."""
         await super().check()
         view = GatedKnowledge(self.service.knowledge, await self.service.scopes(self.role))
-        view.need_named(READ, MARKS)
-        view.need_named(WRITE, MARKS)
+        view.need(READ, MARKS)
+        view.need(WRITE, MARKS)
         for by_message in self.facts.by_protocol.values():
             for facts in by_message.values():
                 for fact in facts:
