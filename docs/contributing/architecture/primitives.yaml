@@ -327,9 +327,13 @@ primitives:
       it does. A deployment is a YAML list of entries with patches over it by
       id.
     code:
-      - firebox/src/firebox/
+      - src/tinderbox/service/plugin.py
+      - src/tinderbox/rest/plugin.py
+      - src/tinderbox/runtime/plugin.py
+      - src/tinderbox/tools/plugin.py
+      - src/tinderbox/bridge/plugin.py
     docs:
-      - firebox/docs/kernel.md
+      - docs/plugins.md
     adrs: []
 
   - id: package-kinds

@@ -1,4 +1,4 @@
-"""The knowledge server as plugins (``docs/kernel.md``, PLUGIN-1 to
+"""The knowledge server as plugins (``docs/plugins.md``, PLUGIN-1 to
 PLUGIN-4): the example deployment under ``examples/knowledge-server``, over
 a knowledge base in a temporary directory."""
 

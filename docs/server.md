@@ -22,7 +22,7 @@ A knowledge base for agents: entities and relationships held to an ontology, beh
 | Service | `tinderbox.service` | The three together: what a read and a write take, who administers | The pieces | None |
 | Surface | `tinderbox.rest` | HTTP in, HTTP out | The service; the pieces' data and errors | None |
 
-The service and the surface each have a plugin beside them, so that a [kernel](../firebox/docs/kernel.md) can mount them from a deployment file and another plugin can add to them.
+The service and the surface each have a plugin beside them, so that a [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md) can mount them from a deployment file and another plugin can add to them.
 
 Nothing imports upward, and `tests/test_pieces.py` holds each row.
 
@@ -151,7 +151,7 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 ```
 
 - **`lifespan` does the wiring.** The service is made when the app starts and closed when it ends. Nothing is opened at import.
-- **Or a kernel does.** As plugins, `knowledge-server` opens the service and provides its identity, `rest` provides the app with its sign-in, `knowledge-routes` adds these routes, another plugin adds routes of its own, and `webserver` serves it: [kernel.md](../firebox/docs/kernel.md). Then the app is `app_over(identity, services, routers)`, over a service that its plugin closes.
+- **Or a kernel does.** As plugins, `knowledge-server` opens the service and provides its identity, `rest` provides the app with its sign-in, `knowledge-routes` adds these routes, another plugin adds routes of its own, and `webserver` serves it: [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). Then the app is `app_over(identity, services, routers)`, over a service that its plugin closes.
 - **A route gets what it needs from FastAPI's dependencies:** `Service`, `Caller` (the claims of the token), `Seen` (the knowledge as the caller's role may see it), `Admin`. Each of the last three is behind `OAuth2PasswordBearer`, so a request with no token is 401 before any route.
 - **It decides nothing.** A route hands over what was sent and returns what came back. `errors.py` says which status each named error is.
 - **Signing in is OAuth2's password form** (`OAuth2PasswordRequestForm`): `username` is the principal, `password` its key, and `scope` names the one role. The "Authorize" button of the documentation page works for a principal with one role.
@@ -228,7 +228,7 @@ The body of each is `{"error": the name, "why": what it says}`.
 
 Richard, 2026-12-03, of an application with no backend of its own between the page and this API: "a CORS plugin and session handling starts making sense because the browser will be talking directly to the REST surface." And before: "it's not too hard to have a JWT token in a cookie which a browser can then use."
 
-Two plugins, each named by a deployment that wants it ([kernel.md](../firebox/docs/kernel.md)):
+Two plugins, each named by a deployment that wants it ([plugins.md](plugins.md)):
 
 ```yaml
 - id: session
@@ -274,7 +274,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 
 ## An app under a path of another
 
-A group of a deployment ([kernel.md](../firebox/docs/kernel.md), "Groups") can have an app of its own, with its own sign-in, and the app above serves it under a path. Richard, 2026-12-04: "The effect is the same: prefix or path mount still ends up describing prefixed routes. I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace."
+A group of a deployment ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups") can have an app of its own, with its own sign-in, and the app above serves it under a path. Richard, 2026-12-04: "The effect is the same: prefix or path mount still ends up describing prefixed routes. I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace."
 
 ```yaml
 - {id: identity, name: identity, config: {directory: who}}

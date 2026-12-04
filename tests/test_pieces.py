@@ -13,8 +13,8 @@ Nothing imports upward: no piece imports a service or a surface, and no
 service a surface.  Beside that, a package imports the standard library,
 itself, and what is named for it here.
 
-The kernel that mounts all of them as plugins is firebox, a project of its
-own (``firebox/``).  A piece does not import it: a package is made
+The kernel that mounts all of them as plugins is firebox, a package of its
+own (PyPI, ``firebox``).  A piece does not import it: a package is made
 mountable by a plugin beside it, in a service or a surface, and only
 those name firebox.  A new package, and a new thing
 that one may import, is added here on purpose.

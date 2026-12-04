@@ -85,7 +85,7 @@ What a caller awaits is a coroutine. A store is not one: its calls are short, an
 
 - The core has what hosting a protocol usefully needs: [project-intent.md](project-intent.md) has the list. What is beyond that is an extension, and the core gets the seam for it, not the extension.
 - A seam is built so that an extension needs no edit of the core: a port, a filler, a surface, a method that a subclass replaces, a service that a plugin adds to.
-- An extension is a plugin that the [kernel](../../firebox/docs/kernel.md) mounts from a deployment file. No piece imports the kernel: a package is made mountable by a plugin beside it.
+- An extension is a plugin that the [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md) mounts from a deployment file. No piece imports the kernel: a package is made mountable by a plugin beside it.
 - Prefer leaving out to adding (principle 10). A thing is built for what Tinderbox does with it, not to be general. The kernel is the one part that is to be general: its question is whether a deployment could build what it wants with no change to Tinderbox.
 - When a general system exists for a job, a deployment that needs the general case uses that system, and Tinderbox has the seam for it.
 - A convenience is allowed, "so that you don't *have to* run another auth system", and stays small.

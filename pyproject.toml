@@ -12,14 +12,13 @@ description = "Tinderbox: a host with a durable log, role fillers and a knowledg
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
 # tokens and pwdlib (Argon2) for keys.  The HTTP surface is on FastAPI, with
 # python-multipart for OAuth2's form and uvicorn to serve.  The kernel that
-# mounts all of it as plugins is firebox, a project of its own in this
-# checkout (firebox/), installed from there as flint-lang is from its own:
-#   _venv/bin/pip install -e firebox --no-deps && _venv/bin/pip install -e . --no-deps
+# mounts all of it as plugins is firebox, a package of its own on PyPI
+# (github.com/richardhundt/firebox).
 # flint-lang is installed from its checkout (README.md) and is not named here yet.
 dependencies = [
   "ag-ui-protocol>=1.0",
   "fastapi>=0.115",
-  "firebox",
+  "firebox>=0.1",
   "jinja2>=3.1",
   "pwdlib[argon2]>=0.4",
   "pydantic>=2.10",
@@ -30,7 +29,7 @@ dependencies = [
   "uvicorn>=0.30",
 ]
 
-# What a deployment file names by a short name (firebox/docs/kernel.md).  A plugin of
+# What a deployment file names by a short name (docs/plugins.md).  A plugin of
 # another package is named the same way, in that package's own entry points.
 [project.entry-points."firebox.plugins"]
 agent = "tinderbox.runtime:AgentRole"
