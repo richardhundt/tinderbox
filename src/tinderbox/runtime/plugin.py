@@ -26,7 +26,8 @@ them in the process).  ``ProtocolRuntime`` makes the host on both,
 provides ``Runtime`` and ``Toolsets``, and runs the dispatcher as its
 task.  A filler is a plugin that gives one role its filler:
 ``FunctionRole``, ``AgentRole`` and ``DecisionRole``, each a
-``RoleFiller``, which is the base for another kind.
+``RoleFiller``, which is the base for another kind.  ``TrajectoryFile``
+keeps what the agents did in each turn, beside the log.
 
 A filler is made when every plugin is mounted (``Context.ready``), so an
 agent has the tools that each plugin offered to its role, whatever the
@@ -39,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -58,6 +60,8 @@ from tinderbox.kernel import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime.runtime import Runtime, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
+from tinderbox.runtime.trajectory import Recorder
+from tinderbox.trajectory import SqliteTrajectories, Trajectories
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +299,7 @@ class AgentRole(RoleFiller[AgentConfig]):
             limits=config.limits,
             attempts=config.attempts,
             settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,
+            observe=ctx.get(Runtime).observed,
         )
 
     def model(self) -> Model | str:
@@ -352,3 +357,70 @@ class DecisionRole(RoleFiller[DecisionConfig]):
     def prompts(self, root: Path) -> Prompts:
         """The texts that the model is shown."""
         return Prompts(directory=root / self.config.prompts if self.config.prompts is not None else None)
+
+
+# -- what the agents did -----------------------------------------------------------
+
+
+class RetentionConfig(PluginConfig):
+    """How long a run is kept after it ended."""
+
+    days: float | None = None
+    """With none, for ever: nothing is removed."""
+
+
+class TrajectoryConfig(PluginConfig):
+    file: Path
+    """The SQLite file of the trajectories.  It is made when it is not
+    there.  A path that does not start at the root is taken from the
+    directory of the deployment file."""
+    roles: list[str] | None = None
+    """The roles whose turns are kept, each by the name of its protocol:
+    ``Refund/support``.  With none, every role that an agent fills."""
+    longest: int | None = None
+    """The most characters that are kept of what a tool gave.  With none,
+    all of it."""
+    retention: RetentionConfig = RetentionConfig()
+
+
+class TrajectoryFile(Plugin[TrajectoryConfig]):
+    """Keeps what the agents of the runtime did in each turn: one SQLite
+    file beside the log, which the log does not need and cannot make
+    again (decision 0002).  It provides the ``Recorder``.
+
+    A run that a process left open when it stopped is ended as cut off
+    when the plugin is mounted.  The file can be deleted while the
+    deployment does not run.
+
+    A subclass can change a step: ``store`` opens the file, and
+    ``recorder`` makes what keeps and reads.
+    """
+
+    needs = (Runtime,)
+    provides = (Recorder,)
+
+    async def mount(self, ctx: Context) -> None:
+        runtime = ctx.get(Runtime)
+        store = self.store(ctx.root / self.config.file)
+        ctx.defer(store.close)
+        recorder = self.recorder(runtime, store)
+        left = store.cut()
+        if left > 0:
+            logger.warning("%s runs were open when the deployment last stopped: each is ended as cut off", left)
+        recorder.prune()
+        ctx.provide(Recorder, recorder)
+        await ctx.enter(runtime.observe(recorder))
+
+    def store(self, path: Path) -> Trajectories:
+        """The trajectories in the file at *path*, which is made when it
+        is not there."""
+        if path.exists():
+            return SqliteTrajectories.open(path)
+        logger.info("made the trajectories %s", path)
+        return SqliteTrajectories.create(path)
+
+    def recorder(self, runtime: Runtime, store: Trajectories) -> Recorder:
+        """What keeps the events of this deployment's agents, and reads
+        them."""
+        days = self.config.retention.days
+        return Recorder(runtime, store, roles=self.config.roles, longest=self.config.longest, keep=None if days is None else timedelta(days=days))

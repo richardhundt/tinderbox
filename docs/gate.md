@@ -54,6 +54,7 @@ The verb is `read` or `write`. There is no scope that takes away, so the answer 
 | `gate` | `grants` | The roles and the grants |
 | `identity` | `principals` | The principals and their roles |
 | `runtime` | `log`, `parked`, `consumers` | Operating a deployment ([runtime.md](runtime.md)) |
+| `trajectory` | `events` | Reading what the agents did in each turn ([trajectory.md](trajectory.md)) |
 
 | Rule | |
 |---|---|

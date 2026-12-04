@@ -1,0 +1,220 @@
+"""Trajectories in one SQLite file."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from types import TracebackType
+from typing import Any, Self
+
+from ag_ui.core import BaseEvent, RunErrorEvent, RunFinishedEvent, RunStartedEvent
+
+from tinderbox.trajectory.port import CUT, Kept, Run, TurnName
+
+APPLICATION_ID = 0x54524A59
+"""What marks a SQLite file as trajectories of this package: the letters
+TRJY."""
+
+FORM = 1
+"""The form of the file, kept as its ``user_version``."""
+
+_SCHEMA = (
+    # AUTOINCREMENT: a number is never given twice, so a place and a run stay what they named after a prune.
+    "CREATE TABLE run (run INTEGER PRIMARY KEY AUTOINCREMENT, protocol TEXT NOT NULL, role TEXT NOT NULL, enactment TEXT NOT NULL, "
+    "began REAL NOT NULL, ended REAL, outcome TEXT) STRICT",
+    "CREATE INDEX run_of_turn ON run (protocol, role, enactment, run)",
+    "CREATE UNIQUE INDEX open_run ON run (protocol, role, enactment) WHERE ended IS NULL",
+    "CREATE INDEX run_by_end ON run (ended) WHERE ended IS NOT NULL",
+    "CREATE TABLE event (place INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL REFERENCES run (run), at REAL NOT NULL, value TEXT NOT NULL) STRICT",
+    "CREATE INDEX event_of_run ON event (run, place)",
+    f"PRAGMA application_id = {APPLICATION_ID}",
+    f"PRAGMA user_version = {FORM}",
+)
+
+_EVENTS = "SELECT event.place, event.run, event.at, run.protocol, run.role, run.enactment, event.value FROM event JOIN run ON run.run = event.run"
+
+
+class NotTrajectories(Exception):
+    """The file is not trajectories of this package, or it has another
+    form."""
+
+
+def _json(event: BaseEvent) -> dict[str, Any]:
+    return event.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+class SqliteTrajectories:
+    """Trajectories in one SQLite file.  ``create`` makes the file and
+    ``open`` opens one that is there.  One process writes it."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        self._connection = connection
+        self._lock = threading.Lock()
+        self.path = path
+
+    @classmethod
+    def create(cls, path: str | os.PathLike[str]) -> Self:
+        """New, empty trajectories at *path*.  A file that is there is a
+        ``FileExistsError``."""
+        where = Path(path)
+        with open(where, "x"):
+            pass
+        connection = sqlite3.connect(f"{where.resolve().as_uri()}?mode=rw", uri=True, timeout=30.0, isolation_level=None, check_same_thread=False)
+        connection.execute("PRAGMA journal_mode = WAL")
+        cls._set(connection)
+        connection.execute("BEGIN")
+        for statement in _SCHEMA:
+            connection.execute(statement)
+        connection.execute("COMMIT")
+        return cls(connection, where)
+
+    @classmethod
+    def open(cls, path: str | os.PathLike[str]) -> Self:
+        """The trajectories at *path*.  No file there is a
+        ``FileNotFoundError``; a file that is something else is
+        ``NotTrajectories``."""
+        where = Path(path)
+        if not where.is_file():
+            raise FileNotFoundError(f"no trajectories at {where}")
+        connection = sqlite3.connect(f"{where.resolve().as_uri()}?mode=rw", uri=True, timeout=30.0, isolation_level=None, check_same_thread=False)
+        try:
+            (application,) = connection.execute("PRAGMA application_id").fetchone()
+            (form,) = connection.execute("PRAGMA user_version").fetchone()
+            cls._set(connection)
+        except sqlite3.DatabaseError as error:
+            connection.close()
+            raise NotTrajectories(f"{where} is not trajectories: {error}") from error
+        if application != APPLICATION_ID or form != FORM:
+            connection.close()
+            raise NotTrajectories(f"{where} is not trajectories of form {FORM}")
+        return cls(connection, where)
+
+    @staticmethod
+    def _set(connection: sqlite3.Connection) -> None:
+        # A commit is not synced to the disk each time: what a crash loses here is how a message came to be, never the message.
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA foreign_keys = ON")
+
+    # -- writing -----------------------------------------------------------------------
+
+    def add(self, turn: TurnName, event: Mapping[str, Any], *, at: float | None = None) -> Kept:
+        now = time.time() if at is None else at
+        with self._lock, self._written() as connection:
+            run = self._open(connection, turn)
+            if run is None:
+                run = connection.execute("INSERT INTO run (protocol, role, enactment, began) VALUES (?, ?, ?, ?)", (turn.protocol, turn.role, turn.enactment, now)).lastrowid
+                assert run is not None
+                self._keep(connection, run, now, _json(RunStartedEvent(thread_id=turn.thread, run_id=str(run))))
+            return Kept(self._keep(connection, run, now, dict(event)), run, now, turn, dict(event))
+
+    def finish(self, turn: TurnName, outcome: Mapping[str, Any], *, at: float | None = None) -> Kept | None:
+        now = time.time() if at is None else at
+        with self._lock, self._written() as connection:
+            run = self._open(connection, turn)
+            if run is None:
+                return None
+            return self._ended(connection, run, turn, dict(outcome), now)
+
+    def cut(self, *, at: float | None = None) -> int:
+        now = time.time() if at is None else at
+        with self._lock, self._written() as connection:
+            left = connection.execute("SELECT run, protocol, role, enactment FROM run WHERE ended IS NULL ORDER BY run").fetchall()
+            for run, protocol, role, enactment in left:
+                self._ended(connection, run, TurnName(protocol, role, json.loads(enactment)), {"error": CUT, "why": "the deployment stopped while the agent worked"}, now)
+        return len(left)
+
+    def prune(self, before: float) -> int:
+        with self._lock, self._written() as connection:
+            connection.execute("DELETE FROM event WHERE run IN (SELECT run FROM run WHERE ended < ?)", (before,))
+            # A run that is open has no end, and no end is before any time: it stays.
+            return connection.execute("DELETE FROM run WHERE ended < ?", (before,)).rowcount
+
+    def _open(self, connection: sqlite3.Connection, turn: TurnName) -> int | None:
+        found = connection.execute("SELECT run FROM run WHERE protocol = ? AND role = ? AND enactment = ? AND ended IS NULL", (turn.protocol, turn.role, turn.enactment)).fetchone()
+        return None if found is None else found[0]
+
+    def _ended(self, connection: sqlite3.Connection, run: int, turn: TurnName, outcome: dict[str, Any], now: float) -> Kept:
+        if outcome.get("error") is not None:
+            rest = {name: value for name, value in outcome.items() if name not in ("error", "why")}
+            event = _json(RunErrorEvent(message=str(outcome.get("why", "")), code=str(outcome["error"]), metadata=rest or None))
+        else:
+            event = _json(RunFinishedEvent(thread_id=turn.thread, run_id=str(run), result=outcome))
+        place = self._keep(connection, run, now, event)
+        connection.execute("UPDATE run SET ended = ?, outcome = ? WHERE run = ?", (now, json.dumps(outcome, ensure_ascii=False), run))
+        return Kept(place, run, now, turn, event)
+
+    def _keep(self, connection: sqlite3.Connection, run: int, now: float, event: dict[str, Any]) -> int:
+        place = connection.execute("INSERT INTO event (run, at, value) VALUES (?, ?, ?)", (run, now, json.dumps(event, ensure_ascii=False))).lastrowid
+        assert place is not None
+        return place
+
+    def _written(self) -> _Written:
+        return _Written(self._connection)
+
+    # -- reading -----------------------------------------------------------------------
+
+    def runs(self, turn: TurnName) -> list[Run]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT run, began, ended, outcome FROM run WHERE protocol = ? AND role = ? AND enactment = ? ORDER BY run", (turn.protocol, turn.role, turn.enactment)
+            ).fetchall()
+            events = self._connection.execute(_EVENTS + " WHERE run.protocol = ? AND run.role = ? AND run.enactment = ? ORDER BY event.place", (turn.protocol, turn.role, turn.enactment)).fetchall()
+        kept = [self._kept(row) for row in events]
+        return [Run(run, turn, began, ended, None if outcome is None else json.loads(outcome), [one for one in kept if one.run == run]) for run, began, ended, outcome in rows]
+
+    def read(self, start: int, limit: int, turn: TurnName | None = None) -> list[Kept]:
+        if start < 0 or limit < 1:
+            raise ValueError(f"a read is from a place that is 0 or more, of 1 event or more: not from {start}, of {limit}")
+        with self._lock:
+            if turn is None:
+                rows = self._connection.execute(_EVENTS + " WHERE event.place >= ? ORDER BY event.place LIMIT ?", (start, limit)).fetchall()
+            else:
+                rows = self._connection.execute(
+                    _EVENTS + " WHERE event.place >= ? AND run.protocol = ? AND run.role = ? AND run.enactment = ? ORDER BY event.place LIMIT ?",
+                    (start, turn.protocol, turn.role, turn.enactment, limit),
+                ).fetchall()
+        return [self._kept(row) for row in rows]
+
+    def end(self) -> int:
+        with self._lock:
+            # What SQLite keeps for AUTOINCREMENT: the largest place that was ever given, pruned or not.
+            found = self._connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'event'").fetchone()
+        return 1 if found is None else found[0] + 1
+
+    @staticmethod
+    def _kept(row: tuple[int, int, float, str, str, str, str]) -> Kept:
+        place, run, at, protocol, role, enactment, value = row
+        return Kept(place, run, at, TurnName(protocol, role, json.loads(enactment)), json.loads(value))
+
+    # -- the file ----------------------------------------------------------------------
+
+    def close(self) -> None:
+        """Close the file.  The store is of no use after."""
+        with self._lock:
+            self._connection.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        self.close()
+
+
+class _Written:
+    """One transaction: what is written in the block is kept whole, or
+    not at all."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._connection.execute("BEGIN IMMEDIATE")
+        return self._connection
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        self._connection.execute("COMMIT" if kind is None else "ROLLBACK")

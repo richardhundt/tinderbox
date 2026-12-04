@@ -46,6 +46,7 @@ from tinderbox.rest.plugin import (
     RuntimeRoutes,
     SessionConfig,
     SessionRoutes,
+    TrajectoryRoutes,
     WebServer,
     WebServerConfig,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "SessionConfig",
     "SessionRoutes",
     "Sessions",
+    "TrajectoryRoutes",
     "WebServer",
     "WebServerConfig",
     "app_over",

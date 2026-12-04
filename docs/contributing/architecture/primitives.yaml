@@ -249,6 +249,26 @@ primitives:
       - docs/fillers.md
     adrs: []
 
+  - id: trajectories
+    group: runtime
+    name: Trajectories of the agents
+    summary: >-
+      What an agent did inside a turn, kept beside the log under the name of
+      the turn, as events of AG-UI: telemetry, from which nothing is decided.
+      A filler tells an observer of the runtime; the recorder keeps it in a
+      store of its own, ends each run with what came of the ask, and lets it
+      be read and followed over HTTP.
+    code:
+      - src/tinderbox/trajectory/
+      - src/tinderbox/runtime/trajectory.py
+      - src/tinderbox/runtime/observing.py
+      - src/tinderbox/fillers/observing.py
+      - src/tinderbox/rest/trajectories.py
+    docs:
+      - docs/trajectory.md
+    adrs:
+      - docs/contributing/decisions/0002-a-trajectory-is-not-in-the-log.md
+
   - id: decision-filler
     group: runtime
     name: Decision filler
@@ -272,7 +292,8 @@ primitives:
       - src/tinderbox/log/
     docs:
       - docs/log.md
-    adrs: []
+    adrs:
+      - docs/contributing/decisions/0002-a-trajectory-is-not-in-the-log.md
 
   - id: stores
     group: storage

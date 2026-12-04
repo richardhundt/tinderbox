@@ -106,6 +106,8 @@ flint-lang compiles the charter and its verifier gives the verdict; the command 
 | `runtime` | `ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`: the documents; `retry`: `attempts`, `delay`, `factor`, `longest` |
 | `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | Nothing | None |
 | `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | Nothing | None: the log as a stream, `GET /events` |
+| `trajectory` | `TrajectoryFile` | `Runtime` | `Recorder` | `file`, `roles`, `longest`, `retention`: what the agents did in each turn, kept beside the log ([trajectory.md](trajectory.md)) |
+| `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | Nothing | None: `GET /trajectories`, `GET /trajectories/events` |
 | `function` | `FunctionRole` | `Runtime` | Nothing | `role`; `function`: `module:name` |
 | `agent` | `AgentRole` | `Runtime`, `Toolsets` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `limits`, `attempts`, `settings` |
 | `decision` | `DecisionRole` | `Runtime` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
@@ -178,6 +180,7 @@ await runtime.operating(held).consumers()     # how far each consumer of the log
 | `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
 | `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
 | `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
+| `runtime.observe(observer)` | Names who is told what the agents do in a turn and what came of each ask, until the block is left: the recorder of trajectories, for one. An observer that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). `runtime.observed` is what the filler of an agent is handed. |
 | `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
 
 A role that has a filler can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.

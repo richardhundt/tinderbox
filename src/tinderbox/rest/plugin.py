@@ -8,6 +8,8 @@
       name: knowledge-routes        # the routes over the knowledge service
     - id: events
       name: event-routes            # the runtime's log as a stream of server-sent events
+    - id: trajectories
+      name: trajectory-routes       # what the agents did in each turn, and a stream of it
     - id: session
       name: session                 # signing in to a cookie, for a page in a browser
     - id: cors
@@ -48,10 +50,11 @@ from starlette.middleware.cors import CORSMiddleware
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
 from tinderbox.kernel import Context, Plugin, PluginConfig
-from tinderbox.rest import consumers, events, session, turns
+from tinderbox.rest import consumers, events, session, trajectories, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
 from tinderbox.rest.browser import COOKIE, Origins, Sessions, origin
-from tinderbox.runtime import NOUNS, OWNER, Feed, Runtime
+from tinderbox.runtime import NOUNS, OWNER, Feed, Recorder, Runtime
+from tinderbox.runtime import trajectory as kept
 from tinderbox.service import KnowledgeService
 
 
@@ -201,6 +204,23 @@ class EventRoutes(Plugin):
     def feed(self, runtime: Runtime) -> Feed:
         """The feed of this deployment's log."""
         return Feed(runtime)
+
+
+class TrajectoryRoutes(Plugin):
+    """Adds what the agents did to the app: ``GET /trajectories``, the
+    runs of one turn, and ``GET /trajectories/events``, every event as
+    server-sent events.  It tells the gate of the noun that the routes
+    take, ``trajectory.events``, and each open stream is ended when the
+    app is about to stop being served."""
+
+    needs = (Recorder, RestApp)
+
+    async def mount(self, ctx: Context) -> None:
+        rest, recorder = ctx.get(RestApp), ctx.get(Recorder)
+        await ctx.enter(rest.gate.own(kept.OWNER, kept.NOUNS))
+        await ctx.enter(rest.share(Recorder, recorder))
+        await ctx.enter(rest.include(trajectories.router))
+        await ctx.enter(rest.closing(recorder.stop))
 
 
 class SessionConfig(PluginConfig):

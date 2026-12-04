@@ -33,15 +33,18 @@ from typing import Any
 from flint.engine.types import Transaction
 from flint.model.protocol import Protocol
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, capture_run_messages
+from ag_ui.core import BaseEvent
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart
 from pydantic_ai.models import Model
+from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from tinderbox.fillers.model import ModelFiller, NoMessage, TurnContext
+from tinderbox.fillers.observing import AgUi, Observe, as_json
 from tinderbox.fillers.prompts import Prompts
 from tinderbox.fillers.turns import Turn, checked, template_of
 
@@ -71,10 +74,12 @@ class AgentFiller(ModelFiller):
     anything is Pydantic AI's ``UsageLimitExceeded``.  With a limit of 0
     requests it decides at once.
     *attempts* is how often the model can answer the decision.  *settings*
-    go with each request.
+    go with each request.  *observe* is told of each thing that the model
+    is sent and answers, as *events* makes them: AG-UI's (``observing``).
 
     A subclass can change a step: ``context`` (of ``ModelFiller``),
-    ``work``, ``decide``, ``output`` and ``accept`` are each one thing.
+    ``work``, ``decide``, ``output`` and ``accept`` are each one thing, and
+    ``ran`` is one run of an agent of Pydantic AI with what it did told.
     """
 
     def __init__(
@@ -90,6 +95,8 @@ class AgentFiller(ModelFiller):
         limits: UsageLimits | None = None,
         attempts: int = 3,
         settings: ModelSettings | None = None,
+        observe: Observe | None = None,
+        events: AgUi | None = None,
     ) -> None:
         if attempts < 1:
             raise ValueError("the model answers the decision once or more")
@@ -98,6 +105,8 @@ class AgentFiller(ModelFiller):
         self.limits = limits if limits is not None else UsageLimits(request_limit=8)
         self.attempts = attempts
         self.settings = settings
+        self.observe = observe
+        self.events = events if events is not None else AgUi()
         self.has_tools = len(tools) > 0 or len(toolsets) > 0
         self.toolset: AbstractToolset[TurnContext] = CombinedToolset([FunctionToolset(list(tools)), *toolsets])
         self.worker: Agent[TurnContext, str] = Agent(
@@ -120,6 +129,35 @@ class AgentFiller(ModelFiller):
     def _instructions(self, ctx: RunContext[TurnContext]) -> str:
         return self.prompts.instructions(ctx.deps)
 
+    # -- a run, with what it did told ----------------------------------------------------
+
+    async def ran(self, agent: Agent[TurnContext, Any], context: TurnContext, step: str, prompt: str, **given: Any) -> AgentRunResult[Any]:
+        """One run of *agent* for the step *step* of the turn: what
+        ``agent.run`` gives.  The run is gone through node by node, as
+        ``run`` goes through it, and who observes is told what the model is
+        told in the step and what each node shows: what the model is sent,
+        and what it answered.  The model is
+        asked as it was, and not as a stream."""
+        self.told(context, self.events.started(step, self.prompts.instructions(context)))
+        try:
+            async with agent.iter(prompt, deps=context, **given) as run:
+                async for node in run:
+                    if Agent.is_model_request_node(node):
+                        self.told(context, self.events.asked(node.request))
+                    elif Agent.is_call_tools_node(node):
+                        self.told(context, self.events.answered(node.model_response))
+            if run.result is None:
+                raise UnexpectedModelBehavior("the run ended with no result")
+            return run.result
+        finally:
+            self.told(context, self.events.finished(step))
+
+    def told(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
+        """Tell who observes of *events*, in order."""
+        if self.observe is not None:
+            for event in events:
+                self.observe(context.turn, as_json(event))
+
     # -- work --------------------------------------------------------------------------
 
     async def work(self, context: TurnContext) -> list[ModelMessage]:
@@ -129,7 +167,7 @@ class AgentFiller(ModelFiller):
             return []
         with capture_run_messages() as messages:
             try:
-                await self.worker.run(self.prompts.turn(context) + "\n\n" + self.prompts.work(context), deps=context, usage_limits=self.limits)
+                await self.ran(self.worker, context, "work", self.prompts.turn(context) + "\n\n" + self.prompts.work(context), usage_limits=self.limits)
             except UsageLimitExceeded:
                 # The model decides on what it has.  When it has read and said nothing, there is
                 # nothing to decide on: the turn failed, and another ask can go well.
@@ -159,7 +197,7 @@ class AgentFiller(ModelFiller):
         prompt = self.prompts.decide(context)
         if len(history) == 0:
             prompt = self.prompts.turn(context) + "\n\n" + prompt
-        result = await self.decider(context).run(prompt, message_history=list(history), deps=context)
+        result = await self.ran(self.decider(context), context, "decide", prompt, message_history=list(history))
         return result.output
 
     def decider(self, context: TurnContext) -> Agent[TurnContext, Transaction]:

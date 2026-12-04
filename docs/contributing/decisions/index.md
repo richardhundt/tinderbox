@@ -51,6 +51,7 @@ The decisions of the first days are in [the founding note](../../founding.md), w
 | Number | Decision | Status | Date |
 |---|---|---|---|
 | [0001](0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md) | The dispatcher does not wait for the knowledge base. It states the consistency model, and the strengthening that was left out. | accepted | 2026-12-03 |
+| [0002](0002-a-trajectory-is-not-in-the-log.md) | A trajectory is not in the log. What an agent did inside a turn is kept beside the log, by a plugin, under the name of the turn. | accepted | 2026-12-04 |
 
 ## The primitives
 

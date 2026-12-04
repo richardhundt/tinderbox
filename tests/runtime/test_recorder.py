@@ -1,0 +1,244 @@
+"""What the agents of a runtime did, kept by turn (``docs/trajectory.md``,
+TRAJ-7 to TRAJ-11).  No test reaches a model: the agent of a deployment
+has the model of ``runtime_data``, and a filler of a test tells the
+runtime of what it does as an agent's would."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+from collections.abc import Iterator, Mapping
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import runtime_data
+from flint.model.protocol import Protocol
+from runtime_data import DESK, FILLERS, QUICK, Flaky, Support, done, filled, until
+
+from tinderbox.host import Asked, RetryPolicy, Turn
+from tinderbox.kernel import Entry, Kernel, plugins
+from tinderbox.log import Log, SqliteLog
+from tinderbox.runtime import Recorder, Runtime, UnknownRole
+from tinderbox.trajectory import SqliteTrajectories, TurnName
+
+R1 = {"returnId": "R-1"}
+ROLES = ("customer", "carrier", "payments", "finance")
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[SqliteTrajectories]:
+    with SqliteTrajectories.create(tmp_path / "trajectories.sqlite") as made:
+        yield made
+
+
+def kinds(events: list[Any]) -> list[str]:
+    return [kept.event["type"] for kept in events]
+
+
+def custom(name: str, value: Any = None) -> dict[str, Any]:
+    return {"type": "CUSTOM", "name": name, "value": value}
+
+
+def telling(runtime: Runtime, filler: Any, *events: Mapping[str, Any]) -> Any:
+    """*filler*, which tells the runtime of *events* first, as the filler
+    of an agent does."""
+
+    def told(turn: Turn) -> Any:
+        for event in events:
+            runtime.observed(turn, event)
+        return filler(turn)
+
+    return told
+
+
+def deployment(*more: Entry, trajectory: dict[str, Any] | None = None) -> list[Entry]:
+    """The returns desk with an agent at support, a tool for it, and the
+    trajectories in a file."""
+    return [
+        Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": "desk.state"}),
+        Entry(id="runtime", name="runtime_data:QuickRuntime", config={"protocols": [str(runtime_data.DOCUMENT)]}),
+        *(Entry(id=role, name="function", config={"role": f"Refund/{role}", "function": f"runtime_data:{role}"}) for role in ROLES),
+        Entry(id="support", name="runtime_data:ScriptedSupport", config={"role": "Refund/support", "model": {"name": "scripted"}}),
+        Entry(id="stock", name="runtime_data:Offers", config={"roles": ["Refund/support"]}),
+        Entry(id="trajectory", name="trajectory", config={"file": "desk.trajectories", **(trajectory or {})}),
+        *more,
+    ]
+
+
+async def test_traj_7_what_an_agent_did_is_kept_under_its_turn_and_joined_to_the_log(tmp_path: Path) -> None:
+    runtime_data.SUPPORT = Support()
+    begin = Entry(id="begin", name="runtime_data:Begin", config={"returns": 1})
+    async with Kernel(plugins(deployment(begin)), root=tmp_path) as kernel:
+        log, runtime, recorder = kernel.get(Log), kernel.get(Runtime), kernel.get(Recorder)
+        protocol = runtime.role("Refund/support")[0]
+        await until(lambda: done(protocol, log) == ["R-1"])
+        # Support was asked twice in the return: it approved, and later it refunded.  Each ask is a run of the one turn.
+        approve, refund = recorder.runs("Refund/support", R1)
+        assert approve.turn == TurnName(protocol.content_hash, "support", R1) and approve.ended is not None
+        assert [kept.event["stepName"] for kept in approve.events if kept.event["type"] == "STEP_STARTED"] == ["work", "decide"]
+        assert kinds(approve.events)[0] == "RUN_STARTED" and kinds(approve.events)[-1] == "RUN_FINISHED"
+        # What the tool gave is there, as the agent read it.
+        [result] = [kept.event for kept in approve.events if kept.event["type"] == "TOOL_CALL_RESULT"]
+        assert result["content"] == "7 pairs"
+        # The run ends with what the log has of the ask: the entry that caused it, which ask it was, and where its message is.
+        entries = {kept.offset: kept.value for kept in log.read(0, 1000)}
+        for run, message in ((approve, "Approve"), (refund, "Refund")):
+            outcome = run.outcome
+            assert outcome is not None and outcome["attempt"] == 1 and outcome["message"] == message
+            sent = entries[outcome["offset"]]
+            assert (sent["kind"], sent["role"], sent["message"]["message"]) == ("sent", "support", message)
+            # The envelope of the message names the same cause; a turn that was there when the deployment began has none.
+            assert sent["envelope"] == ({} if outcome["cause"] is None else {"cause": outcome["cause"]})
+            assert run.events[-1].event == {"type": "RUN_FINISHED", "threadId": run.turn.thread, "runId": str(run.run), "result": outcome}
+        assert refund.outcome is not None and entries[refund.outcome["cause"]]["kind"] == "received"
+        # A function at a role tells of nothing, and has no run; a role that the runtime does not have is refused.
+        assert recorder.runs("Refund/carrier", R1) == [] and recorder.runs("Refund/support", {"returnId": "R-9"}) == []
+        with pytest.raises(UnknownRole):
+            recorder.runs("Refund/nobody", R1)
+    # The plugin closed its file when it was unmounted.
+    with pytest.raises(sqlite3.ProgrammingError):
+        recorder.store.end()
+    # The file stays when the deployment has stopped, with nothing left open.
+    with SqliteTrajectories.open(tmp_path / "desk.trajectories") as kept:
+        assert [run.ended is not None for run in kept.runs(TurnName(protocol.content_hash, "support", R1))] == [True, True] and kept.cut() == 0
+
+
+async def test_traj_8_an_ask_that_failed_ends_its_run_as_an_error_and_the_next_ask_is_a_new_run(tmp_path: Path, refund: Protocol, store: SqliteTrajectories) -> None:
+    mended = False
+
+    def support(turn: Turn) -> Any:
+        if not mended:
+            raise Flaky("the endpoint is down")
+        return FILLERS["support"](turn)
+
+    with SqliteLog.create(tmp_path / "desk.sqlite") as log:
+        runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01))
+        recorder = Recorder(runtime, store)
+        DESK.begin(runtime.host, refund, 1)
+        with filled(runtime, {**FILLERS, "support": telling(runtime, support, custom("tried"))}), runtime.observe(recorder):
+            task = asyncio.create_task(runtime.run())
+            await until(lambda: len(runtime.parked()) == 1)
+            # Two asks, two runs: the first is asked again, and the second is parked.
+            first, second = recorder.runs("Refund/support", R1)
+            assert first.outcome is not None and first.outcome == {"cause": first.outcome["cause"], "attempt": 1, "error": "Flaky", "why": "the endpoint is down", "again": 0.01}
+            assert second.outcome is not None and (second.outcome["attempt"], second.outcome["again"]) == (2, None)
+            assert kinds(first.events) == ["RUN_STARTED", "CUSTOM", "RUN_ERROR"]
+            assert second.events[-1].event == {"type": "RUN_ERROR", "message": "the endpoint is down", "code": "Flaky", "metadata": {"cause": second.outcome["cause"], "attempt": 2, "again": None}}
+            assert first.outcome["cause"] == runtime.parked()[0]["cause"]
+            # The operator releases the turn, and the ask goes well: a third run, which ends with the message.
+            mended = True
+            assert runtime.release("Refund/support", R1)
+            await until(lambda: len(recorder.runs("Refund/support", R1)) >= 3 and recorder.runs("Refund/support", R1)[2].ended is not None)
+            third = recorder.runs("Refund/support", R1)[2]
+            assert third.outcome is not None and third.outcome["message"] == "Approve" and third.outcome["attempt"] == 1 and third.outcome["cause"] is None
+            runtime.stop()
+            async with asyncio.timeout(5):
+                await task
+
+
+async def test_traj_9_an_observer_that_fails_fails_no_turn(tmp_path: Path, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
+    class Broken:
+        def __init__(self) -> None:
+            self.asks: list[Asked] = []
+
+        def event(self, turn: Turn, event: Mapping[str, Any]) -> None:
+            raise OSError("the disk is full")
+
+        def ended(self, asked: Asked) -> None:
+            self.asks.append(asked)
+            raise OSError("the disk is full")
+
+    heard: list[Mapping[str, Any]] = []
+
+    class Hears:
+        def event(self, turn: Turn, event: Mapping[str, Any]) -> None:
+            heard.append(event)
+
+        def ended(self, asked: Asked) -> None:
+            pass
+
+    with SqliteLog.create(tmp_path / "desk.sqlite") as log, caplog.at_level(logging.ERROR, logger="tinderbox.runtime.runtime"):
+        runtime = Runtime(log, [refund], idle=QUICK)
+        broken = Broken()
+        DESK.begin(runtime.host, refund, 1)
+        with filled(runtime, {**FILLERS, "support": telling(runtime, FILLERS["support"], custom("tried"))}), runtime.observe(broken), runtime.observe(Hears()):
+            task = asyncio.create_task(runtime.run())
+            await until(lambda: done(refund, log) == ["R-1"])
+            runtime.stop()
+            async with asyncio.timeout(5):
+                await task
+        # The return ran to its end, the other observer was told, and the program's log has what went wrong.
+        assert runtime.parked() == [] and len(broken.asks) > 0 and heard == [custom("tried"), custom("tried")]
+        assert "an observer could not take an event of Refund/support; the turn goes on" in caplog.text and "the disk is full" in caplog.text
+        # An observer that was taken away is told no more.
+        runtime.observed({"protocol": refund.content_hash, "role": "support", "templates": [], "record": {}}, custom("late"))  # type: ignore[typeddict-item]
+        assert len(heard) == 2
+
+
+async def test_traj_10_which_roles_are_kept_how_much_of_a_result_and_for_how_long(tmp_path: Path, refund: Protocol, store: SqliteTrajectories) -> None:
+    now = [1000.0]
+    result = {"type": "TOOL_CALL_RESULT", "messageId": "m1", "toolCallId": "c1", "content": "0123456789" * 3, "role": "tool"}
+    with SqliteLog.create(tmp_path / "desk.sqlite") as log:
+        runtime = Runtime(log, [refund], idle=QUICK)
+        recorder = Recorder(runtime, store, roles=["Refund/support"], longest=10, keep=timedelta(days=1), clock=lambda: now[0])
+        fillers = {**FILLERS, "support": telling(runtime, FILLERS["support"], result), "carrier": telling(runtime, FILLERS["carrier"], custom("carried"))}
+        DESK.begin(runtime.host, refund, 1)
+        with filled(runtime, fillers), runtime.observe(recorder):
+            task = asyncio.create_task(runtime.run())
+            await until(lambda: done(refund, log) == ["R-1"])
+            runtime.stop()
+            async with asyncio.timeout(5):
+                await task
+        # Only the turns of support are kept, and of what a tool gave only so much, with what was left out.
+        assert recorder.runs("Refund/carrier", R1) == [] and len(recorder.runs("Refund/support", R1)) == 2
+        [kept, _] = [one.event for run in recorder.runs("Refund/support", R1) for one in run.events if one.event["type"] == "TOOL_CALL_RESULT"]
+        assert kept == {**result, "content": "0123456789… (20 more characters are not kept)"}
+        # A run is kept for a day after it ended: at the next end of a run, what is older is removed.
+        assert recorder.prune() == 0
+        now[0] += 86_401.0
+        assert recorder.prune() == 2 and recorder.runs("Refund/support", R1) == []
+        # A reader that waits is woken by an event, and not only by the end of a run.
+        waiting = asyncio.ensure_future(anext(recorder.follow(recorder.start("latest"))))
+        await asyncio.sleep(0.01)
+        assert not waiting.done()
+        turn: Any = {"protocol": refund.content_hash, "role": "support", "templates": [], "record": {"seed": {}, "entry": {"returnId": "R-7"}}}
+        recorder.event(turn, custom("working"))
+        async with asyncio.timeout(5):
+            first = await waiting
+        assert first.event["type"] == "RUN_STARTED" and first.turn == TurnName(refund.content_hash, "support", {"returnId": "R-7"})
+        # With no time given, everything is kept.
+        assert Recorder(runtime, store).prune() == 0
+        # What cannot be: a role that the runtime does not have, nothing of a result, and no time at all.
+        with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
+            Recorder(runtime, store, roles=["Refund/nobody"])
+        with pytest.raises(ValueError, match="1 character or more"):
+            Recorder(runtime, store, longest=0)
+        with pytest.raises(ValueError, match="for some time, or for ever"):
+            Recorder(runtime, store, keep=timedelta(0))
+
+
+async def test_traj_11_the_plugin_keeps_a_file_beside_the_log_and_ends_what_a_stopped_deployment_left_open(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # A deployment stopped while an agent worked: its file has a run that nobody ended.
+    turn = TurnName("sha256:another", "support", R1)
+    with SqliteTrajectories.create(tmp_path / "desk.trajectories") as left:
+        left.add(turn, custom("working"), at=1.0)
+    runtime_data.SUPPORT = Support()
+    with caplog.at_level(logging.WARNING, logger="tinderbox.runtime.plugin"):
+        async with Kernel(plugins(deployment(trajectory={"roles": ["Refund/support"], "longest": 3, "retention": {"days": 30}})), root=tmp_path) as kernel:
+            recorder = kernel.get(Recorder)
+            assert (recorder.roles, recorder.longest, recorder.keep) == ({"Refund/support"}, 3, timedelta(days=30))
+            (cut,) = recorder.store.runs(turn)
+            assert cut.outcome is not None and cut.outcome["error"] == "Cut" and "1 runs were open when the deployment last stopped" in caplog.text
+    # With nothing but the file, everything is kept and every role.
+    (tmp_path / "plain").mkdir()
+    async with Kernel(plugins(deployment()), root=tmp_path / "plain") as kernel:
+        recorder = kernel.get(Recorder)
+        assert (recorder.roles, recorder.longest, recorder.keep) == (None, None, None) and (tmp_path / "plain" / "desk.trajectories").is_file()
+    # A role that the runtime does not have starts nothing.
+    (tmp_path / "wrong").mkdir()
+    with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
+        await Kernel(plugins(deployment(trajectory={"roles": ["Refund/nobody"]})), root=tmp_path / "wrong").start()

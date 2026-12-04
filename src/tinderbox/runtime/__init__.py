@@ -18,6 +18,7 @@ As plugins (``tinderbox.yml``):
     function       a function of the deployment's own fills a role
     agent          a language model fills a role, with the tools offered to it
     decision       a decision model fills a role
+    trajectory     keeps what the agents did in each turn, beside the log; provides ``Recorder``
 
 ``Runtime.attach`` names a consumer of the log, such as the bridge, and an
 operator then sees how far it has come (``Operating.consumers``).
@@ -25,6 +26,10 @@ operator then sees how far it has come (``Operating.consumers``).
 ``Feed`` gives the entries of the log as they come to many readers at once,
 each from its own offset; ``Runtime.watching`` says which entries a reader
 sees.
+
+``Runtime.observe`` names who is told what the agents do in a turn; the
+``Recorder`` keeps it by turn, as events of AG-UI, and many readers follow
+it (``docs/trajectory.md``).
 
 ``Toolsets`` is where tools are offered to roles.  An agent is made with
 what was offered to its role; ``tinderbox.tools`` offers the knowledge
@@ -56,15 +61,21 @@ from tinderbox.runtime.plugin import (
     StateFile,
     StateFileConfig,
     StateInMemory,
+    RetentionConfig,
+    TrajectoryConfig,
+    TrajectoryFile,
 )
 from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Operating, ParkedTurn
 from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retried, SetAside, TwoConsumers, UnknownConsumer
 from tinderbox.runtime.feed import Feed
+from tinderbox.runtime.observing import Observer
+from tinderbox.runtime.trajectory import Recorder
 from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
     "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
     "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
+    "Observer", "Recorder", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
     "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
 ]

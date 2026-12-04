@@ -681,6 +681,53 @@ On Richard's "Fix the seven", the notes that needed no decision:
 
 **Run.** `tests/kernel`, `tests/test_primitives.py` and `tests/test_pieces.py`: 25 tests; pyright finds nothing in what changed. The example of a batch in `docs/server.md` was read by the models of a change. Lines: no line of source changed. Tests: 8 lines added to CONFIG-2's test, and one new file of 47 lines. The rest is documents.
 
+## The id of one entity is the rest of the path (2026-12-04)
+
+Kindling's note 009: an entity whose id has a slash was not read by `GET /entities/{type}/{id}`, though the page escaped it. Richard asked: "we have no restriction on entity ids do we? If not, shouldn't the ID be URL escaped?", and then whether ids should be generated, "so we separate names from identifiers".
+
+- **Whose limit it is.** The web server decodes a path before a route is looked for, so `%2F` is a `/` again, and `{id}` is one part of a path. That is HTTP as nearly every server has it, not FastAPI alone.
+- **Generated ids were not taken.** They would make a path safe, and the id that is given would come back as a unique name: the bridge finds an entity by a protocol's key, a merge that is applied twice must find the same entity, and an import that is run again must change nothing. Each writer from outside would look the id up first.
+- **Ids are not restricted either.** A protocol's key is any text and the bridge uses it as the id; a rule on ids would set aside the facts of a message that the protocol allowed.
+- **Richard: "Agreed, take the id as a path on the entity routes."** The four routes are `/entities/{type}/{id:path}`. REST-13 and its test hold it.
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| No case for the empty id. | A path takes any id, and one more special case would be a second rule. The cost: `/entities/Order/` is the entity with the empty id and no more a redirect to the list, and `PUT` there makes that entity. |
+| The limits are written, not closed. | `.` and `..` are taken out of a path by the client; a proxy may make `//` one slash or refuse `%2F`. Such an entity is read by a list and written by a batch (`docs/server.md`, "Known limits"). |
+| A principal's name is as it was. | It has no rule on its characters and stands in three paths, two with something after it. Nobody has made one with a slash. Not looked into. |
+
+**Run.** The surface's, the service's and the bridge's tests: 64, and Kindling's 12. Each of the four routes put back to `{id}` in turn failed REST-13's test. Lines: 5 of source changed, the four routes and a docstring; 21 of tests added.
+
+## Trajectories: what an agent did in a turn, kept beside the log (2026-12-04)
+
+Kindling's notes 012 and 003 were about what a page reads of one task. Claude had taken a task's history to be its messages. Richard: "First, what defines a task's history? The `knap` project used the AG-UI features baked into `flint-platform` to get detailed trajectories (tool call, intermediate outputs, etc.)." So a history has two parts, the record and the trajectory, and Tinderbox kept nothing of the second.
+
+- **Where it lives.** Richard: "Beside it, as a plugin keyed by the turn." [Record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md) has it, with the tripwire that Claude had missed before he decided: it is a store that the log cannot make again. Richard, on reading that: "I agree. This is really closer to telemetry or logging than event sourcing."
+- **Built on** "Build it, with the retention setting, although if this will serve as episodic memory by default it might be desirable to have it retained indefinitely (or to max int, whatever)". So everything is kept unless a deployment says for how long.
+
+**What is there** ([trajectory.md](trajectory.md)). A piece, `tinderbox.trajectory`: the name of a turn, a run for each ask, and a SQLite store of AG-UI's events. The agent filler tells an observer each thing that the model is sent and answers (AGENT-15). The runtime has `observe`, and tells each observer what came of an ask. The `Recorder` keeps it and ends each run with the cause, the attempt and the offset of the message, so a run is joined to the log exactly. Two plugins, `trajectory` and `trajectory-routes`; one scope, `trajectory.events:read`. Rules TRAJ-1 to TRAJ-13.
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| The run of Pydantic AI is gone through step by step; its event stream is not used. | A listener on that stream makes Pydantic AI ask every model for a streamed answer, which a probe showed: the function model of the tests refused it. The cost: nothing letter by letter, and Pydantic AI's AG-UI adapter is not used. |
+| `Runtime.observe` in place of the `Observers` port that the shape had. | An observer is told of every role, so it is the runtime's, beside `tell` and `attach`. |
+| AG-UI's events, and one more dependency, `ag-ui-protocol` (MIT). | The form that `knap`'s page read. |
+| What a tool gave is kept whole unless `longest` is set. | "Episodic memory by default." In the run by hand one search gave 34,000 characters. |
+
+**What it is not yet:** nothing in Kindling uses it; a decision model and a function tell nothing; an agent does not read its own trajectories.
+
+**Run.** 400 tests of Tinderbox in about 39 seconds; pyright finds nothing. Fifty deliberate breaks: 47 failed a test at once, two showed an assertion that was missing and fail one now, and one changes nothing that can be seen. By hand against a model, with Kindling's agent: one pass, 135 seconds, 116 events, the run ended with the offset of the worker's `Patch1`.
+
+**Lines.** Source: about 1,100 added, 8 removed; 900 of them in seven new files. Tests: about 650 added. Claude's guess beforehand was 450 of source and 350 of tests: both were low by about half.
+
+## A plugin may change anything, at its author's own risk (2026-12-04)
+
+Richard had another model read Cordis for how plugins signal each other and change what is there: events that every listener hears, events where the first answer wins, events that are middleware with a `next()`, a service that a second provider replaces, and scopes. He asked whether Tinderbox's kernel has such things. It has not: it has services by their type, and each service writes its own place to register (`Runtime.tell`, `attach`, `observe`, `Toolsets.offer`, `RestApp.include`, `Gate.own`); two providers of one type are a `Clash`, and nothing is replaced while it runs.
+
+Claude said that middleware around the sending of a message is what the principles forbid, a refusal between a message that is enabled and its entry, and that the question was where it is allowed. Richard: "Allowed everywhere. As Larry Wall said 'Perl doesn't have an infatuation with enforced privacy. It would prefer that you stayed out of its living room because you weren't invited, not because it has a shotgun.' What I mean is, if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
+
+So the rule is about what Tinderbox itself does, and not about what a plugin may do. Tinderbox's own pieces add no refusal on the way of a message; a plugin of a deployment may put itself anywhere, and answers for it. Tripwires 2 and 3 in `PRINCIPLES.md` are written as if nothing may; their words are Richard's to change. Nothing is built: the kernel has no events yet, and the four hand-written places to register are the first thing that one event of the kernel would replace.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

@@ -28,25 +28,29 @@ filler.
 
 ``docs/fillers.md`` has the form of a turn, the rules and the limits.
 
-This piece imports flint-lang, Pydantic AI and Jinja.  It does not import
+This piece imports flint-lang, Pydantic AI, Jinja and AG-UI's events.  It does not import
 the host: a turn is data.
 """
 
 from tinderbox.fillers.agent import AgentFiller, ClosedToolset
 from tinderbox.fillers.decision import DecisionFiller
 from tinderbox.fillers.form import form, transaction
+from tinderbox.fillers.observing import REFUSED, AgUi, Observe
 from tinderbox.fillers.model import PERMANENT, TRANSIENT, ModelFiller, NoMessage, Offer, Supply, TurnContext, Undecided, Unsure
 from tinderbox.fillers.prompts import Prompts
 from tinderbox.fillers.turns import Turn, checked, kind, nullable, template_of
 
 __all__ = [
+    "AgUi",
     "AgentFiller",
     "ClosedToolset",
     "DecisionFiller",
     "ModelFiller",
     "NoMessage",
+    "Observe",
     "Offer",
     "PERMANENT",
+    "REFUSED",
     "Prompts",
     "Supply",
     "TRANSIENT",

@@ -134,12 +134,13 @@ There is no answer that sends nothing: the output has one schema for each messag
 
 | Class | What | How a deployment changes it |
 |---|---|---|
-| `AgentFiller` | The filler. `__call__(turn)` runs `context`, `work` and `decide`; `decide` uses `decider`, `output` and `accept`. | A subclass overrides one step. |
+| `AgentFiller` | The filler. `__call__(turn)` runs `context`, `work` and `decide`; `decide` uses `decider`, `output` and `accept`; `ran` is one run of an agent of Pydantic AI, gone through step by step so that what it did can be told. | A subclass overrides one step. |
 | `Prompts` | The texts, each a Jinja template with a method of the same name. | `templates=`, `directory=`, or a subclass. |
 | `TurnContext` | What a prompt and a tool read of a turn. It is the `deps` of each run, so a tool that takes a `RunContext` has the turn. | |
 | `Offer`, `Supply` | A message that the role can send, as a prompt shows it, and a value that it supplies. | |
 | `ClosedToolset` | The tools while the model decides: shown, and a call is answered with the `closed` prompt. | |
 | `NoMessage` | The error of a turn in which the model gave no message. | |
+| `Observe`, `AgUi` | Who is told what the model is sent and answers in a turn: a function of the turn and one event of AG-UI. `AgUi` makes the events from a run, one method for each thing ([trajectory.md](trajectory.md)). | `observe=`, and `events=` or a subclass of `AgUi`. |
 
 A tool is a function, or anything else that Pydantic AI takes as a tool or a toolset. **A tool reads and changes nothing.** The harness cannot check that.
 
@@ -188,6 +189,7 @@ A template can name `role`, `protocol`, `brief`, `record`, `tools` (whether the 
 | AGENT-12 | The returns desk runs to its end with support filled by the harness. |
 | AGENT-13 | A model that gives no message is asked again under the dispatcher's policy, and then its turn is parked ([host.md](host.md), "A turn that failed"). |
 | AGENT-14 | The errors of the filler are of two kinds, `TRANSIENT` and `PERMANENT`. A request that the endpoint refuses is permanent: over the wire, a 401 parks the turn at the first ask. |
+| AGENT-15 | Who observes is told each thing that a turn did, in order, as events of AG-UI: each step and what the model is told in it, what the model is asked, each tool call with its arguments and its result, what the model wrote, and a decision that was refused with what the model was told. A step that began is told as ended, however it ended. With nobody to tell, the turn is the same. |
 
 On the wire the schema of the decision is in Pydantic AI's form for one of several outputs: `{"result": {"kind": "Approve", "data": {...}}}`, where `data` is the transaction as flint-lang's schema has it. That is the form for two messages or more. When the role can send one message in its turn there is one output, which Pydantic AI does not wrap: the answer is the transaction itself, `{"protocol": "sha256:...", "message": "Patch1", "keys": {...}, "out": {...}}`, with no `result` around it. A model behind an endpoint is told the schema and need not know; a function model of a test reads which of the two it was given from `output_object` of the request's parameters.
 

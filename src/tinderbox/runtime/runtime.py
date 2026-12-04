@@ -34,6 +34,8 @@ from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
 from tinderbox.runtime.acting import LOG, Acting, MayNotAct, Operating
 from tinderbox.runtime.consuming import Consumer, TwoConsumers, UnknownConsumer
+from tinderbox.runtime.observing import Observer
+from tinderbox.trajectory import TurnName
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +134,10 @@ class Runtime:
     ``attach`` names a consumer of the log, the bridge for one, so that an
     operator sees how far it has come.  The runtime asks nothing of it.
 
+    ``observe`` names who is told what the agents do in a turn and what
+    came of each ask: the recorder of trajectories, for one.  An observer
+    that fails fails no turn.
+
     A subclass can change a step: ``asked`` is what is done with each ask,
     and ``told`` with each parked turn.
     """
@@ -163,6 +169,7 @@ class Runtime:
         self._fillers: dict[str, Filler] = {}
         self._tellers: list[Escalate] = []
         self._consumers: dict[str, Consumer] = {}
+        self._observers: list[Observer] = []
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
         self._busy = False
@@ -272,6 +279,46 @@ class Runtime:
             raise UnknownConsumer(f"there is no consumer '{name}': the consumers are {', '.join(self._consumers) or 'none'}")
         return self._consumers[name]
 
+    # -- who observes ------------------------------------------------------------------
+
+    @contextmanager
+    def observe(self, observer: Observer) -> Iterator[None]:
+        """Have *observer* told what the agents do and what came of each
+        ask, until the block is left."""
+        self._observers.append(observer)
+        try:
+            yield
+        finally:
+            self._observers.remove(observer)
+
+    def observed(self, turn: Turn, event: Mapping[str, Any]) -> None:
+        """Tell each observer of *event*, which an agent did in *turn*.
+        The filler of an agent is handed this.  What an observer raises is
+        written to the log of the program and goes no further: a
+        trajectory that cannot be kept does not fail the turn that it is
+        of (decision 0002)."""
+        for observer in list(self._observers):
+            try:
+                observer.event(turn, event)
+            except Exception:
+                logger.exception("an observer could not take an event of %s; the turn goes on", self.name(turn["protocol"], turn["role"]))
+
+    def _ended(self, asked: Asked) -> None:
+        for observer in list(self._observers):
+            try:
+                observer.ended(asked)
+            except Exception:
+                logger.exception("an observer could not take the end of an ask of %s", self.name(asked["protocol"], asked["role"]))
+
+    def turn_name(self, turn: Turn) -> TurnName:
+        """What names *turn*: the hash of its protocol, its role, and the
+        value of each entry key that its record has, as an ask and a
+        parked turn name it."""
+        record = turn["record"]
+        held = {**record["seed"], **record["entry"]}
+        protocol = self.protocols[self._names[turn["protocol"]]]
+        return TurnName(turn["protocol"], turn["role"], {key: held[key] for key in sorted(protocol.entry_keys()) if key in held})
+
     # -- the run -----------------------------------------------------------------------
 
     async def run(self) -> None:
@@ -287,6 +334,7 @@ class Runtime:
                 async with aclosing(dispatcher.run(idle=self.idle)) as asks:
                     async for asked in asks:
                         self.asked(asked)
+                        self._ended(asked)
                         if self._stopping:
                             break
         except asyncio.CancelledError:

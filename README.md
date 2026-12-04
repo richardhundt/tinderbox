@@ -92,6 +92,9 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/bridge.md` | the bridge: which facts a message makes, what it does with the log, the mark, what is set aside, the consistency model, the rules, the choices and the limits |
 | `src/tinderbox/bridge/` | the facts of a message, the bridge, and its plugin |
 | `tests/bridge/` | the rules of the bridge as tests, alone and under the kernel |
+| `docs/trajectory.md` | trajectories: what an agent did inside a turn, kept beside the log as events of AG-UI; the plugins, the routes, the rules, the choices and the limits |
+| `src/tinderbox/trajectory/` | the port and the SQLite store of trajectories |
+| `tests/trajectory/` | the rules of the store as tests; the recorder's are in `tests/runtime/test_recorder.py`, the routes' in `tests/rest/test_trajectories.py` |
 | `docs/contributing/decisions/` | the decision records: one so far, on what an agent can rely on of the knowledge base |
 | `docs/tools.md` | the knowledge tools of an agent: what each gives, whose scopes answer, what the model is told, the rules, the choices and the limits |
 | `src/tinderbox/tools/` | the knowledge service as a toolset of Pydantic AI, and the plugin that offers it to roles |

@@ -1,4 +1,4 @@
-"""The agent harness (``docs/fillers.md``, AGENT-1 to AGENT-14).
+"""The agent harness (``docs/fillers.md``, AGENT-1 to AGENT-15).
 
 No test reaches a model.  ``Script`` is Pydantic AI's ``FunctionModel``: a
 model that answers each request with the next reply of the test.  One test
@@ -39,7 +39,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, NoMessage, Prompts, TurnContext
+from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, AgUi, NoMessage, Prompts, TurnContext
 from tinderbox.host import Dispatcher, Host, RetryPolicy
 from tinderbox.log import SqliteLog
 
@@ -487,3 +487,82 @@ async def test_agent_14_the_errors_of_the_filler_are_of_two_kinds_and_a_request_
     assert asked["failed"] is not None and (asked["failed"]["error"], asked["failed"]["kind"], asked["failed"]["again"]) == ("ModelAuthenticationError", "permanent", None)
     assert [(one["reason"], one["attempts"]) for one in told] == [("permanent", 1)] and "a-test-key" not in told[0]["why"]
     assert len(endpoint.bodies) == 1
+
+
+def told(events: list[dict[str, Any]]) -> list[str]:
+    """What an observer was told, in short: a step by its name, a text by
+    who said it, a tool call by its name, and the other events by their
+    type."""
+    short: list[str] = []
+    for event in events:
+        kind = event["type"]
+        if kind in ("STEP_STARTED", "STEP_FINISHED"):
+            short.append(f"{kind[5:].lower()} {event['stepName']}")
+        elif kind == "TEXT_MESSAGE_START":
+            short.append(f"text {event['role']}")
+        elif kind == "TOOL_CALL_START":
+            short.append(f"call {event['toolCallName']}")
+        elif kind == "TOOL_CALL_RESULT":
+            short.append("result")
+        elif kind == "CUSTOM":
+            short.append(event["name"])
+        elif kind not in ("TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "TOOL_CALL_ARGS", "TOOL_CALL_END"):
+            short.append(kind)
+    return short
+
+
+async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_and_answers(refund: Protocol) -> None:
+    turn = support_turn(refund)
+    heard: list[dict[str, Any]] = []
+    turns: list[Any] = []
+
+    def observe(of: Any, event: Any) -> None:
+        turns.append(of)
+        heard.append(dict(event))
+
+    orders = Orders()
+    script = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
+    given = await AgentFiller(refund, script.model, tools=[orders.order], observe=observe)(turn)
+    assert given["out"] == APPROVE and all(of is turn for of in turns)
+    # In order: the work, with what the model is told and asked, its call, what the tool gave and what it wrote;
+    # then the decision, with an answer that the engine refused, what the model was told of it, and the answer that was taken.
+    assert told(heard) == [
+        "started work", "text system", "text user", "call order", "result", "text assistant", "finished work",
+        "started decide", "text system", "text user", "text assistant", "refused", "text assistant", "finished decide",
+    ]  # fmt: skip
+    # Each event is AG-UI's, as JSON, with AG-UI's names.
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for event in heard:
+        by_type.setdefault(event["type"], []).append(event)
+    assert by_type["TOOL_CALL_START"] == [{"type": "TOOL_CALL_START", "toolCallId": "call-1", "toolCallName": "order"}]
+    assert by_type["TOOL_CALL_ARGS"] == [{"type": "TOOL_CALL_ARGS", "toolCallId": "call-1", "delta": '{"order_id": "O-1"}'}]
+    assert by_type["TOOL_CALL_END"] == [{"type": "TOOL_CALL_END", "toolCallId": "call-1"}]
+    [result] = by_type["TOOL_CALL_RESULT"]
+    assert result["toolCallId"] == "call-1" and result["role"] == "tool" and json.loads(result["content"]) == ORDERS["O-1"]
+    # A text is whole, between its start and its end, under one name that no other text has.
+    texts = by_type["TEXT_MESSAGE_CONTENT"]
+    assert "Bought on 20 October, unworn." in [text["delta"] for text in texts] and any("Now decide." in text["delta"] for text in texts)
+    names = [text["messageId"] for text in texts]
+    assert len(set(names)) == len(names) == len(by_type["TEXT_MESSAGE_START"]) == len(by_type["TEXT_MESSAGE_END"])
+    [refused] = by_type["CUSTOM"]
+    assert refused["name"] == "refused" and '"problem": "wrong type"' in refused["value"]["why"]
+
+    # With nobody to tell, the turn is the same: the same requests, and the same message.
+    again = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
+    assert await AgentFiller(refund, again.model, tools=[Orders().order])(turn) == given
+    assert [shape(messages) for messages, _ in again.requests] == [shape(messages) for messages, _ in script.requests]
+
+    # A turn that fails is told as far as it came, and each step that began is ended.
+    heard.clear()
+    with pytest.raises(NoMessage):
+        await AgentFiller(refund, Script(says("Work."), says("no"), says("no")).model, attempts=2, observe=observe)(turn)
+    assert told(heard)[-4:] == ["text assistant", "refused", "text assistant", "finished decide"] and told(heard).count("started decide") == 1
+
+    # A subclass says a thing otherwise: here, no word of what the model is told.
+    class Quiet(AgUi):
+        def text(self, role: Any, text: str) -> list[Any]:
+            return [] if role == "system" else super().text(role, text)
+
+    heard.clear()
+    await AgentFiller(refund, Script(says("Work."), sends("Approve", APPROVE)).model, observe=observe, events=Quiet())(turn)
+    assert "text system" not in told(heard) and "text user" in told(heard)

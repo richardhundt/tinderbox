@@ -26,11 +26,12 @@ PACKAGES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
 PIECES: dict[str, set[str]] = {
     "log": set(),
     "host": {"flint"},
-    "fillers": {"flint", "pydantic_ai", "jinja2"},
+    "fillers": {"flint", "pydantic_ai", "jinja2", "ag_ui"},
     "knowledge": {"pydantic"},
     "gate": {"flint"},
     "identity": {"jwt", "pwdlib"},
     "kernel": {"pydantic", "yaml"},
+    "trajectory": {"ag_ui"},
 }
 
 COMMANDS = {"typer"}
@@ -43,13 +44,13 @@ import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
     "service": ({"knowledge", "gate", "identity", "kernel"}, {"flint", "pydantic"}),
-    "runtime": ({"log", "host", "fillers", "kernel", "gate"}, {"flint", "pydantic_ai"}),
+    "runtime": ({"log", "host", "fillers", "kernel", "gate", "trajectory"}, {"flint", "pydantic_ai"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
-    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "kernel", "host"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
+    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "kernel", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
     "tools": ({"service", "runtime", "knowledge", "gate", "fillers", "kernel"}, {"pydantic_ai"}),
     "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log", "kernel"}, {"flint", "pydantic"}),
 }

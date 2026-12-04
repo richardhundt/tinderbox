@@ -72,14 +72,15 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 |---|---|---|---|---|
 | `tinderbox.log` | Piece | A durable list of JSON values: append, read from an offset, wait | `Log`, `SqliteLog` | Nothing |
 | `tinderbox.host` | Piece | The record of each role that it runs, as the log folded through flint-lang's engine; dispatch by the log; retries and parked turns | Uses a log through its port; `StateStore`, `MemoryState`, `SqliteState` for its records | flint-lang |
-| `tinderbox.fillers` | Piece | What fills a role: a person's form, the agent harness, the decision filler; their prompts | None | flint-lang, Pydantic AI, Jinja |
+| `tinderbox.fillers` | Piece | What fills a role: a person's form, the agent harness, the decision filler; their prompts | None | flint-lang, Pydantic AI, Jinja, AG-UI's events |
 | `tinderbox.knowledge` | Piece | Given an ontology, entities and their relationships; lists in PostgREST's syntax; a search by trigrams | `Store`, `SqliteStore` | Pydantic |
 | `tinderbox.gate` | Piece | The scopes of each role of a protocol | `GrantStore`, `SqliteGrantStore` | flint-lang |
 | `tinderbox.identity` | Piece | Who is asking, in which role: principals, keys, tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, pwdlib |
 | `tinderbox.kernel` | Piece | Plugins, the services between them, and a deployment as a YAML file | None | Pydantic, PyYAML |
+| `tinderbox.trajectory` | Piece | What an agent did inside a turn, by turn and by run, as events of AG-UI: telemetry, from which nothing is decided | `Trajectories`, `SqliteTrajectories` | AG-UI's events |
 | `tinderbox.service` | Service | The knowledge base, the gate and identity together; its plugin | None | flint-lang, Pydantic |
 | `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
-| `tinderbox.runtime` | Service | The log, the host and the fillers together: the protocols of a deployment, running; its plugins | None | flint-lang, Pydantic AI |
+| `tinderbox.runtime` | Service | The log, the host and the fillers together: the protocols of a deployment, running; the recorder of what its agents did; its plugins | None | flint-lang, Pydantic AI |
 | `tinderbox.tools` | Surface | The knowledge service as tools of the agent harness, each of which reads; its plugin offers them to roles of the runtime | None | Pydantic AI |
 | `tinderbox.bridge` | Surface | The facts of the messages of the log, written to the knowledge service through the gate; its plugin | None: its mark is in the knowledge store | flint-lang, Pydantic |
 
@@ -100,6 +101,7 @@ Every durable thing is in a piece's store, and each store is one file that no ot
 | The knowledge store | Entities, the cells of their properties, links, the search index, the ontology as a document, and marks: a document under a name, kept with a batch | The same |
 | The grant store | Grants, and the roles of the protocols that were loaded | The same |
 | The principal store | Principals, the hash of each key, the roles of each | The same |
+| The trajectories | The runs of each turn that an agent was asked for, and their events. **Not made from the log, and not needed by it:** telemetry ([decision 0002](decisions/0002-a-trajectory-is-not-in-the-log.md)). | The same |
 
 A deployment of the knowledge server is a directory with the last three and `token.secret`, which tokens are signed with. There are no tenants: whoever wants two deployments runs two.
 
