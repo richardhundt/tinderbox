@@ -28,7 +28,7 @@ from tinderbox.fillers import TurnContext
 from tinderbox.host import Filler, StateStore, Turn
 from tinderbox.kernel import Context, Plugin, PluginConfig
 from tinderbox.log import Log
-from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, Toolsets
+from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, ToolCalling, Toolsets
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT = ROOT / "examples" / "returns-desk" / "refund.protocol.json"
@@ -282,6 +282,15 @@ class Hears(Plugin):
 
     async def mount(self, ctx: Context) -> None:
         ctx.on(AskEnded, lambda event: HEARD.append(event.asked["role"]))
+
+
+class OutOfStock(Plugin):
+    """A plugin of a deployment that is around each tool that an agent
+    calls, and answers in the place of one: it does not go on to the
+    tool."""
+
+    async def mount(self, ctx: Context) -> None:
+        ctx.on(ToolCalling, lambda calling, next: "none left" if calling.tool == "stock" else next())
 
 
 CLOSED: list[str] = []

@@ -22,7 +22,8 @@ add plugins (see Cordis from DeepSeek)"):
 - an **event** is how the parts signal each other: a plugin listens to the
   events of another, and whoever owns a thing fires its events, to tell,
   to ask, or to let a listener put itself around what it does
-  (``Events``; the five ways of firing are Cordis's).
+  (``Events``; the five ways of firing are Cordis's, and the class of an
+  event, ``Told``, ``Question`` or ``Around``, says which are its own).
 
 The kernel mounts when it starts and unmounts when it stops; the tasks of
 its plugins end before any plugin is unmounted.  It replaces no plugin
@@ -38,11 +39,11 @@ It imports Pydantic, for a plugin's settings, and PyYAML.
 """
 
 from tinderbox.kernel.config import GROUP, BadEntry, Entry, beside, laid_over, load, member, patched, plugins, read, resolve
-from tinderbox.kernel.events import Events, Next, answered
+from tinderbox.kernel.events import Around, Events, Next, Off, Question, Told, answered
 from tinderbox.kernel.kernel import GRACE, Clash, Cycle, Kernel, NothingToRun, NotProvided, Unmet
 from tinderbox.kernel.plugin import Context, NotDeclared, Plugin, PluginConfig
 
 __all__ = [
-    "BadEntry", "Clash", "Context", "Cycle", "Entry", "Events", "GRACE", "GROUP", "Kernel", "Next", "NotDeclared", "NotProvided", "NothingToRun", "Plugin", "PluginConfig", "Unmet",
+    "Around", "BadEntry", "Clash", "Context", "Cycle", "Entry", "Events", "GRACE", "GROUP", "Kernel", "Next", "NotDeclared", "NotProvided", "NothingToRun", "Off", "Plugin", "PluginConfig", "Question", "Told", "Unmet",
     "answered", "beside", "laid_over", "load", "member", "patched", "plugins", "read", "resolve",
 ]

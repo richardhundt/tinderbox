@@ -50,7 +50,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import Context, Events, Plugin, PluginConfig
+from tinderbox.kernel import Context, Events, Plugin, PluginConfig, Told
 from tinderbox.rest import consumers, events, session, trajectories, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
 from tinderbox.rest.browser import COOKIE, Origins, Sessions, origin
@@ -60,7 +60,7 @@ from tinderbox.service import KnowledgeService
 
 
 @dataclass(frozen=True)
-class AppClosing:
+class AppClosing(Told):
     """The app is about to stop being served.  Whoever serves it fires
     this, with ``emit``, before it stops.  It is for a route that holds a
     request open, a stream: its listener ends the request then, so that

@@ -140,6 +140,7 @@ There is no answer that sends nothing: the output has one schema for each messag
 | `Offer`, `Supply` | A message that the role can send, as a prompt shows it, and a value that it supplies. | |
 | `ClosedToolset` | The tools while the model decides: shown, and a call is answered with the `closed` prompt. | |
 | `NoMessage` | The error of a turn in which the model gave no message. | |
+| `capabilities=` | Pydantic AI's capabilities, for both runs of a turn: its own way to put something around a request to the model or a call of a tool. The runtime's plugin gives one that fires the kernel's events ([runtime.md](runtime.md), RUNTIME-13). | Any capability of Pydantic AI. |
 | `Observe`, `AgUi` | Who is told what the model is sent and answers in a turn: a function of the turn and one event of AG-UI. `AgUi` makes the events from a run, one method for each thing ([trajectory.md](trajectory.md)). | `observe=`, and `events=` or a subclass of `AgUi`. |
 
 A tool is a function, or anything else that Pydantic AI takes as a tool or a toolset. **A tool reads and changes nothing.** The harness cannot check that.

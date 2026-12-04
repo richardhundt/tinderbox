@@ -1,4 +1,4 @@
-"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-10): a
+"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-11): a
 deployment of the returns desk under the kernel, over a log in a temporary
 directory.  No test reaches a model: ``runtime_data`` has the agent and
 the decision plugin with a model of the tests in place of an endpoint.
@@ -400,3 +400,16 @@ async def test_role_10_the_runtime_fires_among_the_events_of_the_kernel_and_a_pl
         assert "support" in runtime_data.HEARD and "carrier" in runtime_data.HEARD
     # Unmounted, the plugin listens no more.
     assert kernel.events.listeners(AskEnded) == []
+
+
+async def test_role_11_a_plugin_is_around_a_tool_of_the_agent_of_a_deployment(tmp_path: Path) -> None:
+    runtime_data.SUPPORT = Support()
+    support = Entry(id="support", name="runtime_data:ScriptedSupport", config={"role": "Refund/support", "model": {"name": "scripted"}})
+    offers = Entry(id="stock", name="runtime_data:Offers", config={"roles": ["Refund/support"]})
+    around = Entry(id="around", name="runtime_data:OutOfStock")
+    roles = ("customer", "carrier", "payments", "finance")
+    async with Kernel(plugins(desk(around, support, offers, begin(1), roles=roles)), root=tmp_path) as kernel:
+        log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
+        await until(lambda: done(protocol, log) == ["R-1"])
+    # The agent's plugin gave the filler what fires on the kernel's events: the listener answered, and the tool did not run.
+    assert ("stock", "none left") in runtime_data.SUPPORT.returned and ("stock", "7 pairs") not in runtime_data.SUPPORT.returned

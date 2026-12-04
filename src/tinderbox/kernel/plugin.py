@@ -16,14 +16,17 @@ when the plugin is unmounted.
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_origin, overload
 
 from pydantic import BaseModel, ConfigDict
 
-from tinderbox.kernel.events import Events, Next
+from tinderbox.kernel.events import Around, Events, Next, Off, Question, Told, kind_of
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from tinderbox.kernel.kernel import Kernel
@@ -130,13 +133,26 @@ class Context:
         its own here."""
         return self._kernel.events
 
-    def on[E](self, kind: type[E], listener: Callable[[E], Any] | Callable[[E, Next], Any], *, prepend: bool = False) -> Callable[[], bool]:
+    @overload
+    def on[E: Told | Question[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
+
+    @overload
+    def on[E: Around[Any]](self, kind: type[E], listener: Callable[[E, Next[E]], object], *, prepend: bool = False) -> Off: ...
+
+    def on(self, kind: type, listener: Callable[..., Any], *, prepend: bool = False) -> Off:
         """Have *listener* called for each event of the class *kind*,
         until this plugin is unmounted: after the listeners that are
-        there, or with *prepend* before them.  How it is called is as the
-        owner of the event fires it (``Events``): for a waterfall, with
-        ``next`` as well.  What comes back takes it away sooner."""
-        off = self._kernel.events.on(kind, listener, prepend=prepend)
+        there, or with *prepend* before them.  It takes the event, and
+        ``next`` as well for an event that it is around (``Events.on``).
+        What comes back takes it away sooner.
+
+        It is said in the log of the program, so that whoever starts a
+        deployment sees which plugin listens to what, and which is around
+        a thing that another part does."""
+        events: Any = self._kernel.events
+        off: Off = events.on(kind, listener, prepend=prepend)
+        does = {Told: "listens to", Question: "answers", Around: "is around"}[kind_of(kind)]
+        logger.info("'%s' %s %s%s", self.id, does, kind.__name__, ", before the others" if prepend else "")
         self._stack.callback(off)
         return off
 

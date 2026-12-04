@@ -756,6 +756,33 @@ Richard: "Then make a pass over the plugin machinery. Don't take Sonnet's words 
 
 **Run.** 408 tests of Tinderbox, and Kindling's 12; pyright finds nothing. Thirty-one deliberate breaks: 28 failed a test at once, and three showed an assertion that was missing and fail one now.
 
+## Around a request to the model and around a tool (2026-12-04)
+
+Claude had left these two out of the first pass: "Nothing wraps a tool call or a model request yet." Richard: "Commit and then add this please."
+
+**What is there.** `ModelRequesting` and `ToolCalling`, two more waterfalls of the runtime (RUNTIME-13, ROLE-11). Pydantic AI has a hook around each, on what it calls a capability; `FiresEvents` is one that fires the kernel's events from them, and the plugin `agent` gives it to its filler. The agent filler takes `capabilities=` for it, so a deployment can give Pydantic AI's own as well. A listener sees the turn, and Pydantic AI's request or the tool's name and arguments; it goes on, hands something else on, or answers in the tool's or the model's place. Tinderbox has no listener of its own.
+
+**For the trajectories nothing changed.** Richard had asked to look for a use there. The filler tells what the model is sent before each request and what it answered after, and a tool's result before the next request: a hook around the tool would tell it no sooner by any time that a page sees, and to hear by being around something is what principle 13 keeps Tinderbox's own plugins from. The recorder listens; it is around nothing.
+
+**A run by hand,** with Kindling's agent and a plugin of the run's own around both: nine tools and eleven requests in 177 seconds. The plugin saw what the trajectory cannot say as plainly: a request took 1.4 seconds with one message and 56 with twenty-one, because four searches had each given about 30,000 characters. To cut what a tool gives before the model sees it is the first thing such a listener is good for.
+
+**Run.** 410 tests of Tinderbox; pyright finds nothing; seven deliberate breaks, each of which failed a test at once.
+
+## The class of an event says how it is fired (2026-12-04)
+
+Claude had named two things that the events lacked: nothing showed who is around what, and a listener of the wrong shape failed when its event was fired. Richard, on the first: "The developer remains accountable. Know what the plugin does, or don't install it. However, something informative during startup in the stdout logs might be good", and later, "Python doesn't stop you from monkey patching anything anyway, so those guarantees are weak regardless." So each listener is one line of the program's log when its plugin is mounted, and no more. On the second he asked for the shape, and then: "Typed event classes".
+
+**What is there** ([kernel.md](kernel.md), KERNEL-16). An event is `Told`, a `Question[R]` or `Around[R]`. That says which of the five ways it is fired with and what a listener takes: the event, or the event and `next`. Pyright refuses a listener of another shape and an event fired another way; `on` refuses the first when a plugin is mounted, and each way of firing the second. The log says `listens to`, `answers` or `is around`.
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| An owner does not fire one event in two ways. | Cordis lets whoever fires choose each time. No event here needed that, and the shape of a listener could not be known otherwise. |
+| `Question`, not `Asked`. | The host has an `Asked` already: what came of an ask of a filler. |
+| What a listener returns is not held to `R`. | Python's types cannot say "a listener of this class of event returns its `R`" without a second mechanism. The result of firing is typed by the class. |
+| A function whose arguments Python cannot read is taken. | Some that are built in are so. |
+
+**Run.** 411 tests; pyright finds nothing. Twelve deliberate breaks: eleven failed a test at once, and one showed an assertion that used a function whose arguments can be read after all.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

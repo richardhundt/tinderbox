@@ -59,7 +59,7 @@ from tinderbox.host import Filler, MemoryState, RetryPolicy, SqliteState, StateS
 from tinderbox.kernel import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime.runtime import Runtime, protocol_of
-from tinderbox.runtime.signals import AgentEvent, AskEnded
+from tinderbox.runtime.signals import AgentEvent, AskEnded, FiresEvents
 from tinderbox.runtime.toolsets import Toolsets
 from tinderbox.runtime.trajectory import Recorder
 from tinderbox.trajectory import SqliteTrajectories, Trajectories
@@ -303,6 +303,7 @@ class AgentRole(RoleFiller[AgentConfig]):
             attempts=config.attempts,
             settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,
             observe=ctx.get(Runtime).observed,
+            capabilities=[FiresEvents(ctx.events)],
         )
 
     def model(self) -> Model | str:

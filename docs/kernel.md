@@ -94,8 +94,9 @@ It is a piece: `tinderbox.kernel` imports no other package of Tinderbox, and no 
 | KERNEL-11 | `emit` tells each listener and awaits nothing: a coroutine function is refused, and what a listener raises is raised. `parallel` tells each listener whatever another raised, awaits what they return together, and raises what was raised as one group. |
 | KERNEL-12 | `serial` and `bail` ask in order until one answers with something other than `None` or `False`: that is the answer, and the rest are not asked. `serial` awaits; `bail` does not. |
 | KERNEL-13 | A waterfall puts each listener around the next, the first outermost, and the last around what would have been done. A listener hands on the event or another in its place, changes what comes back, or does not go on, and then nothing after it runs. With no listener it is what would have been done and nothing else. |
-| KERNEL-14 | A plugin listens through its context until it is unmounted. The plugins of a kernel have one set of events, and to listen needs no service. |
+| KERNEL-14 | A plugin listens through its context until it is unmounted, and the log of the program says that it listens to an event, answers it, or is around it. The plugins of a kernel have one set of events, and to listen needs no service. |
 | KERNEL-15 | A mount that fails leaves no listener. |
+| KERNEL-16 | The class of an event says how it is fired and what a listener takes: it is `Told`, a `Question` or `Around`, and only one. A listener of another shape is refused when it is put on; an event that is fired in a way of another kind is refused; a class that is none of the three is no event. |
 
 **The grace** (Richard, 2026-12-02: "Do that", of a grace period with a default of ten seconds). `Kernel(plugins, grace=10.0)`, or `--grace` from a shell. It came from a question of his: two deliberate breaks had been left out because they hung, and looking at why showed that the real kernel would wait for ever for a task whose `stop` did not end it. The web server was such a case: uvicorn waits for an open request with no limit unless it is given one, and a stream of events never ends.
 
@@ -105,8 +106,8 @@ How the parts of a deployment signal each other. Richard, 2026-12-04, had asked 
 
 ```python
 @dataclass(frozen=True)
-class TurnParked:                      # an event is an object; its class names it
-    parked: Parked
+class TurnParked(Told):                # an event is an object; its class names it,
+    parked: Parked                     # and says how it is fired
 
 class Pager(Plugin):
     async def mount(self, ctx: Context) -> None:
@@ -115,15 +116,17 @@ class Pager(Plugin):
 await events.parallel(TurnParked(parked))      # whoever owns the event fires it
 ```
 
-Whoever owns a thing fires its events, and says how by the way it fires. The five ways are Cordis's, by Cordis's names:
+Whoever owns a thing fires its events. The five ways of firing are Cordis's, by Cordis's names, and the class of an event says which are its own:
 
-| Way | What it does | For |
-|---|---|---|
-| `emit` | Every listener, in order. Nothing is awaited. | Telling, from code that cannot wait |
-| `parallel` | Every listener; what they return is awaited together. Each is told whatever another raised. | Telling |
-| `serial` | In order, each awaited, until one answers | Asking |
-| `bail` | In order, nothing awaited, until one answers | Asking, from code that cannot wait |
-| `waterfall` | Each listener is around the next, and the last is around what the owner would have done | Changing what is there |
+| An event that is | Is fired with | What that does | A listener takes |
+|---|---|---|---|
+| `Told` | `emit` | Every listener, in order. Nothing is awaited. | The event |
+| | `parallel` | Every listener; what they return is awaited together. Each is told whatever another raised. | |
+| `Question[R]` | `serial` | In order, each awaited, until one answers | The event |
+| | `bail` | In order, nothing awaited, until one answers | |
+| `Around[R]` | `waterfall` | Each listener is around the next, and the last is around what the owner would have done | The event and `next` |
+
+So the shape of a listener follows from the class that it listens to. One of another shape is refused when it is put on, by pyright where the code is checked and by `on` when a plugin is mounted; an event that is fired another way than its class says is refused too (KERNEL-16). `R` is what the answer or the result is: `ModelRequesting` is `Around[ModelResponse]`.
 
 A listener of a waterfall is handed the event and `next`:
 
@@ -133,15 +136,15 @@ async def around(asking: Asking, next: Next) -> Any:
     return given                                 # or something else; or do not call next at all
 ```
 
-**To listen is not to intercept.** The first two ways tell, and Tinderbox's own plugins use those: the recorder of trajectories hears what the agents do, and a stream ends when the app says that it closes. A waterfall is how a plugin changes what another part does. Tinderbox has one such event, `Asking`, around each ask of a filler ([runtime.md](runtime.md)), and no listener of its own for it: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9). Richard: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
+**To listen is not to intercept.** The first two ways tell, and Tinderbox's own plugins use those: the recorder of trajectories hears what the agents do, and a stream ends when the app says that it closes. A waterfall is how a plugin changes what another part does. Tinderbox has three such events, all of the runtime ([runtime.md](runtime.md)): `Asking`, around each ask of a filler; `ModelRequesting`, around each request of an agent to its model; and `ToolCalling`, around each tool that an agent calls. It has no listener of its own for any of them: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9). Richard: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
 
 **What there is of Cordis, and what was left out.**
 
 | In Cordis's source | Here |
 |---|---|
 | `ctx.on(name, listener, {prepend})`, removed when the plugin unloads; `once` | `ctx.on(Class, listener, prepend=)`, removed at unmount; `Events.once` |
-| An event is a name, typed by an interface that plugins add to | An event is an object of a class of its owner's: a dataclass |
-| `emit`, `parallel`, `serial`, `bail`, `waterfall`, chosen by whoever fires | The same five. `emit` and `bail` refuse a coroutine function, where Cordis lets its promise go. |
+| An event is a name, typed by an interface that plugins add to | An event is an object of a class of its owner's: a dataclass that is `Told`, a `Question` or `Around` |
+| `emit`, `parallel`, `serial`, `bail`, `waterfall`, chosen by whoever fires, each time | The same five, and the class of the event says which: an owner does not fire one event two ways. `emit` and `bail` refuse a coroutine function, where Cordis lets its promise go. |
 | In a waterfall, `next()` takes nothing, and a listener changes the arguments in place | `next()` or `next(another)`: an event is not changed in place |
 | A second provider of a service **in one scope is an error** ("has been registered at"). A service is swapped by a scope of its own (`ctx.isolate`), or because services come and go while it runs, and whoever injects one is then started again. | Two providers are a `Clash`, as before. Nothing comes or goes while the kernel runs, and there are no scopes. |
 | Reading a service is itself a waterfall (`internal/get`), so a plugin can put itself around any service | Not built |
@@ -156,7 +159,7 @@ async def around(asking: Asking, next: Next) -> Any:
 | `Runtime.tell(function)` | `TurnParked`, fired with `parallel` |
 | `Runtime.observe(observer)`, with `event` and `ended` | `AgentEvent` and `AskEnded`, fired with `parallel`, quietly: what a listener raises fails no turn |
 | `RestApp.closing(function)`, `RestApp.close()` | `AppClosing`, fired with `emit` by the web server |
-| Nothing | `Asking`, a waterfall around each ask of a filler |
+| Nothing | `Asking`, a waterfall around each ask of a filler; `ModelRequesting` and `ToolCalling`, around a request of an agent to its model and around a tool that it calls |
 | `Toolsets.offer`, `Runtime.fill`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | As they were. Each is a list of things that a plugin adds to a service, and not a signal: Cordis keeps such lists in its services too. |
 | `ctx.ready` | As it was: it is the kernel's own order of starting. |
 
@@ -257,7 +260,9 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 - **A plugin is trusted.** It runs in the process, with everything that the process can do. Nothing keeps it from a store or a secret.
 - **A patch cannot take a member of the settings away,** so it cannot put another plugin under an id whose settings the new plugin does not have: it disables the entry and adds another ("Patches"). The id that an operator sees is then another one.
 - **No scopes, and nothing comes or goes while the kernel runs:** no `isolate`, no `intercept`, no event about the kernel itself, and no listener around the reading of a service ("Events").
-- **One waterfall in Tinderbox:** `Asking`. Nothing is around a tool call, a request to a model, a send by a person or an HTTP request but Starlette's middleware.
+- **Three waterfalls in Tinderbox:** `Asking`, `ModelRequesting`, `ToolCalling`. Nothing is around a send by a person, a decision model's request, or an HTTP request but Starlette's middleware.
+- **Who listens to what is said when a deployment starts, and not by `plan`.** A line of the program's log for each: `INFO tinderbox.kernel.plugin: 'around' is around ToolCalling`, or `'recorder' listens to AskEnded`. `plan` mounts nothing, and a listener is put on when its plugin is mounted. Whoever names a plugin answers for what it does (Richard, 2026-12-04: "The developer remains accountable. Know what the plugin does, or don't install it."); nothing in Python keeps a plugin from changing a part by other means.
+- **What a listener returns is not held to the event's class.** Its shape is. Pyright takes any result from a listener, and from what a waterfall is around.
 - **No bundles.** In DeepSeek's harness a package brings entries of its own, and the profile patches them. Here every entry is written in the root or a patch.
 - **Nothing checks that a plugin fits this version of Tinderbox.**
 - **Nothing enforces "no secret in a file".** It is a convention.

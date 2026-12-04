@@ -29,7 +29,7 @@ from flint.model.protocol import Protocol
 
 from tinderbox.fillers import PERMANENT, TRANSIENT
 from tinderbox.host import Asked, Dispatcher, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
-from tinderbox.kernel import Events
+from tinderbox.kernel import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
 from tinderbox.runtime.acting import LOG, Acting, MayNotAct, Operating
@@ -277,7 +277,7 @@ class Runtime:
         filler of an agent is handed this."""
         await self._quietly(AgentEvent(turn, event), self.name(turn["protocol"], turn["role"]))
 
-    async def _quietly(self, event: object, role: str) -> None:
+    async def _quietly(self, event: Told, role: str) -> None:
         """Tell each listener of *event*.  What one raises is written to
         the log of the program and goes no further: what is told this way
         is telemetry, and a trajectory that cannot be kept does not fail

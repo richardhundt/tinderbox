@@ -1,4 +1,4 @@
-"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-12 and OFFER-1).
+"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-13 and OFFER-1).
 
 Each test is over a log in a file and the protocol of the returns desk,
 with the functions of ``examples/returns-desk/desk.py`` as fillers.  No
@@ -8,6 +8,7 @@ test reaches a model.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -20,13 +21,14 @@ from typing import Any
 import pytest
 from flint.model.protocol import Protocol
 from pydantic_ai.toolsets import FunctionToolset
-from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, done, filled, sent, until
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, Support, done, filled, sent, until
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, TurnContext
+from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, TurnContext
 from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.kernel import Next
-from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
+from tinderbox.kernel import Events, Next
+from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.__main__ import main
 
 R1 = {"returnId": "R-1"}
@@ -577,3 +579,89 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
             async with running(swapped):
                 await until(lambda: done(refund, fourth) == ["R-1"])
         assert [(role, message) for role, message, _ in sent(fourth)] == plain
+
+
+def shoes(shoe: str = "trail") -> str:
+    """How many pairs of a shoe are in stock."""
+    return f"7 pairs of {shoe}"
+
+
+async def test_runtime_13_a_listener_can_be_around_a_request_of_an_agent_to_its_model_and_around_a_tool_that_it_calls(tmp_path: Path, refund: Protocol) -> None:
+    async def run(name: str, listen: Any) -> tuple[Support, Runtime, list[tuple[str, str, str]]]:
+        """The desk with an agent at support, whose capability fires on
+        the runtime's events; *listen* puts the listeners of a case on."""
+        with SqliteLog.create(tmp_path / f"{name}.sqlite") as log:
+            runtime, model = Runtime(log, [refund], idle=QUICK), Support()
+            listen(runtime.events)
+            agent = AgentFiller(refund, model.model, tools=[shoes], capabilities=[FiresEvents(runtime.events)])
+            DESK.begin(runtime.host, refund, 1)
+            with filled(runtime, {**FILLERS, "support": agent}):
+                async with running(runtime):
+                    await until(lambda: done(refund, log) == ["R-1"])
+            return model, runtime, sent(log)
+
+    # With nobody listening the agent works as it does with no capability at all.
+    plain, _, messages = await run("plain", lambda events: None)
+    assert ("shoes", "7 pairs of trail") in plain.returned and ("support", "Approve", "R-1") in messages
+
+    # A listener that goes on sees each request and each tool, with the turn, and what came back.
+    seen: list[Any] = []
+
+    def watching(events: Events) -> None:
+        async def request(requesting: ModelRequesting, next: Next) -> Any:
+            response = await next()
+            seen.append(("request", requesting.turn["role"], len(requesting.request.messages), type(response).__name__))
+            return response
+
+        async def tool(calling: ToolCalling, next: Next) -> Any:
+            given = await next()
+            seen.append(("tool", calling.turn["role"], calling.tool, calling.call, dict(calling.arguments), given))
+            return given
+
+        events.on(ModelRequesting, request)
+        events.on(ToolCalling, tool)
+
+    watched, _, same = await run("watched", watching)
+    assert same == messages and watched.returned == plain.returned
+    # The arguments are as the tool's schema took them: what the model left out is there as the tool has it.
+    assert ("tool", "support", "shoes", "call-0", {"shoe": "trail"}, "7 pairs of trail") in seen
+    requests = [one for one in seen if one[0] == "request"]
+    assert len(requests) == len(watched.tools) and all(one[1] == "support" and one[3] == "ModelResponse" for one in requests)
+
+    # A listener that hands other arguments on: the tool runs with those.
+    def other_shoe(events: Events) -> None:
+        events.on(ToolCalling, lambda calling, next: next(replace(calling, arguments={"shoe": "road"})))
+
+    changed, _, _ = await run("changed", other_shoe)
+    assert ("shoes", "7 pairs of road") in changed.returned and ("shoes", "7 pairs of trail") not in changed.returned
+
+    # A listener that does not go on answers in the tool's place: the tool does not run, and the model is told what the listener said.
+    def not_allowed(events: Events) -> None:
+        events.on(ToolCalling, lambda calling, next: "this tool is not allowed here")
+
+    kept, _, still = await run("kept", not_allowed)
+    assert ("shoes", "this tool is not allowed here") in kept.returned and ("support", "Approve", "R-1") in still
+
+    # A listener that hands another request on: the model is asked with that one.
+    def says_more(events: Events) -> None:
+        def request(requesting: ModelRequesting, next: Next) -> Any:
+            more = copy.copy(requesting.request)
+            more.messages = [*more.messages, ModelRequest(parts=[UserPromptPart("AND ONE THING MORE")])]
+            return next(replace(requesting, request=more))
+
+        events.on(ModelRequesting, request)
+
+    told_more, _, _ = await run("more", says_more)
+    assert "AND ONE THING MORE" in told_more.said and "AND ONE THING MORE" not in plain.said
+
+    # A listener that answers in the model's place while the agent works: the model is asked for its decisions alone.
+    def works_itself(events: Events) -> None:
+        def request(requesting: ModelRequesting, next: Next) -> Any:
+            if requesting.request.model_request_parameters.output_object is None:
+                return ModelResponse(parts=[TextPart("I read nothing.")])
+            return next()
+
+        events.on(ModelRequesting, request)
+
+    instead, _, done_too = await run("instead", works_itself)
+    assert instead.returned == [] and ("support", "Approve", "R-1") in done_too and len(instead.tools) < len(plain.tools)
