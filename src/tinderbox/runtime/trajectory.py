@@ -35,7 +35,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from tinderbox.host import Asked
-from tinderbox.kernel import Events
+from firebox import Events
 from tinderbox.runtime.signals import AgentEvent, AskEnded
 from tinderbox.trajectory import Kept, Run, Trajectories, TurnName
 

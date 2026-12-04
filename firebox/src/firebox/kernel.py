@@ -44,8 +44,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
 
-from tinderbox.kernel.events import Events
-from tinderbox.kernel.plugin import Context, Plugin
+from firebox.events import Events
+from firebox.plugin import Context, Plugin
 
 GRACE = 10.0
 """How long a task has to end when it is asked to, in seconds."""

@@ -17,7 +17,7 @@ from test_bridge_plugin import shop
 
 from tinderbox.bridge import Bridge
 from tinderbox.gate import Gate, UnknownNoun
-from tinderbox.kernel import Entry, Kernel, plugins
+from firebox import Entry, Kernel, plugins
 from tinderbox.log import Log
 from tinderbox.rest import RestApp
 from tinderbox.runtime import Runtime

@@ -25,7 +25,7 @@ from test_events import Stream, free_port
 from test_turns import desk, filled, keys, serving  # noqa: F401  (``keys`` is a fixture)
 
 from tinderbox.identity import Identity
-from tinderbox.kernel import BadEntry, Entry, Kernel, Unmet, plugins
+from firebox import BadEntry, Entry, Kernel, Unmet, plugins
 from tinderbox.log import Log
 from tinderbox.rest import Cors, Origins, RestApp, SessionRoutes, Sessions, WebServer, session
 from tinderbox.rest.browser import origin

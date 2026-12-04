@@ -27,7 +27,7 @@ from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, Support, done, f
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, TurnContext
 from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.kernel import Events, Next
+from firebox import Events, Next
 from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.__main__ import main
 

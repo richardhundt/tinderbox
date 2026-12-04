@@ -1,5 +1,4 @@
-"""The kernel: plugins, the services between them, and a deployment as a
-YAML file.
+"""Firebox: a kernel for applications made of plugins.
 
     class About(Plugin[AboutConfig]):
         needs = (RestApp,)
@@ -7,8 +6,11 @@ YAML file.
         async def mount(self, ctx: Context) -> None:
             await ctx.enter(ctx.get(RestApp).include(router))      # taken away again at unmount
 
-    async with Kernel(plugins(load("tinderbox.yml"))) as kernel:
+    async with Kernel(plugins(load("firebox.yml"))) as kernel:
         ...
+
+    python -m firebox plan firebox.yml      # what would be mounted, in which order
+    python -m firebox run firebox.yml       # mount, run until a task ends, unmount
 
 Five things, after Cordis, the plugin framework under DeepSeek's harness
 (Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to
@@ -29,24 +31,31 @@ add plugins (see Cordis from DeepSeek)"):
   (``Events``; the five ways of firing are Cordis's, and the class of an
   event, ``Told``, ``Asked`` or ``Around``, says which are its own).
 
+A deployment is a YAML list of entries, each a plugin with its settings,
+with patches laid over it by id.  A plugin is named by ``module:Class``,
+or by a short name that a package gives it as an entry point of the group
+``firebox.plugins``.
+
 The kernel mounts when it starts and unmounts when it stops; the tasks of
 its plugins end before any plugin is unmounted.  It replaces no plugin
-while it runs, though a group can be mounted and stopped while it does, and it does not keep a plugin from anything: a
-plugin is code of the deployment's own choosing, in the same process.
+while it runs, though a group can be mounted and stopped while it does.
+It does not keep a plugin from anything: a plugin is code of the
+deployment's own choosing, in the same process.
 
-This is a piece: it imports no other package of Tinderbox, and no piece
-imports it.  A package becomes mountable by a plugin beside it, in a
-service or a surface.  ``docs/kernel.md`` has the rules, the choices and
-the limits.
+Firebox knows nothing of what is built on it.  It was the kernel of
+Tinderbox, which is the first application on it, and was made a project
+of its own on 2026-12-04.  ``docs/kernel.md`` has the rules, the choices
+and the limits.
 
-It imports Pydantic, for a plugin's settings, and PyYAML.
+It imports Pydantic, for a plugin's settings, PyYAML, and Typer for its
+two commands.
 """
 
-from tinderbox.kernel.config import GROUP, BadEntry, Entry, beside, laid_over, load, member, patched, plugins, read, resolve
-from tinderbox.kernel.events import Around, Asked, Events, Next, Off, Told, answered
-from tinderbox.kernel.group import GroupConfig, GroupOf
-from tinderbox.kernel.kernel import GRACE, Clash, Cycle, Group, Kernel, NothingToRun, NotProvided, Unmet
-from tinderbox.kernel.plugin import Context, NotDeclared, Plugin, PluginConfig
+from firebox.config import GROUP, BadEntry, Entry, beside, laid_over, load, member, patched, plugins, read, resolve
+from firebox.events import Around, Asked, Events, Next, Off, Told, answered
+from firebox.group import GroupConfig, GroupOf
+from firebox.kernel import GRACE, Clash, Cycle, Group, Kernel, NothingToRun, NotProvided, Unmet
+from firebox.plugin import Context, NotDeclared, Plugin, PluginConfig
 
 __all__ = [
     "Around", "Asked", "BadEntry", "Clash", "Context", "Cycle", "Entry", "Events", "GRACE", "GROUP", "Group", "GroupConfig", "GroupOf", "Kernel", "Next", "NotDeclared", "NotProvided", "NothingToRun", "Off", "Plugin", "PluginConfig", "Told", "Unmet",

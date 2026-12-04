@@ -18,7 +18,7 @@ What to read, how to run things, and what a change has to bring with it.
 | [../../PRINCIPLES.md](../../PRINCIPLES.md) | What the system is held to, and the tripwires. Proposed; Richard has not accepted them. |
 | [../founding.md](../founding.md) | What was said and decided in the first days, with dates. |
 
-Each package has a document of its own under `docs/`, with its rules, its choices and its limits: [log](../log.md), [host](../host.md), [fillers](../fillers.md), [knowledge](../knowledge.md), [gate](../gate.md), [identity](../identity.md), [server](../server.md), [kernel](../kernel.md), [tools](../tools.md), [runtime](../runtime.md), [bridge](../bridge.md), [trajectory](../trajectory.md).
+Each package has a document of its own under `docs/`, with its rules, its choices and its limits: [log](../log.md), [host](../host.md), [fillers](../fillers.md), [knowledge](../knowledge.md), [gate](../gate.md), [identity](../identity.md), [server](../server.md), [kernel](../../firebox/docs/kernel.md), [tools](../tools.md), [runtime](../runtime.md), [bridge](../bridge.md), [trajectory](../trajectory.md).
 
 ## Set up
 
@@ -72,6 +72,6 @@ A change is checked by breaking it: take the new behaviour out, one line at a ti
 
 **A route.** In `tinderbox.rest`, with one of the dependencies `Seen`, `Admin` or `Caller`, so that it is behind a token. The route hands over what was sent and returns what came back. What it refuses is refused in the service; add the error to `errors.STATUS` if it is a new one.
 
-**A plugin.** A class with `needs`, `provides`, settings and `mount`, in a service, a surface, or a package of your own; named in a deployment file by an entry point of `tinderbox.plugins` or by `module:Class`. Everything it registers goes through its context, so that it is undone at unmount ([kernel.md](../kernel.md)). A package of Tinderbox that should be mountable gets its plugin beside it, never inside a piece.
+**A plugin.** A class with `needs`, `provides`, settings and `mount`, in a service, a surface, or a package of your own; named in a deployment file by an entry point of `firebox.plugins` or by `module:Class`. Everything it registers goes through its context, so that it is undone at unmount ([kernel.md](../../firebox/docs/kernel.md)). A package of Tinderbox that should be mountable gets its plugin beside it, never inside a piece.
 
 **A scope or a rule of access.** In the service: what a read or a write takes is said in `GatedKnowledge` and `GatedAdministration`, and nowhere else.

@@ -23,7 +23,7 @@ import httpx
 import pytest
 from test_turns import begun, desk, keys  # noqa: F401  (``keys`` is a fixture)
 
-from tinderbox.kernel import Entry, Kernel, Unmet, plugins
+from firebox import Entry, Kernel, Unmet, plugins
 from tinderbox.log import Log
 from tinderbox.rest import AppClosing, EventRoutes, RestApp, WebServer, events
 from tinderbox.runtime import Feed, Runtime

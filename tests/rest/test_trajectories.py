@@ -19,7 +19,7 @@ from test_events import Headers, Stream, free_port
 from test_turns import R1, desk, keys  # noqa: F401  (``keys`` is a fixture)
 
 from tinderbox.gate import Gate, UnknownNoun
-from tinderbox.kernel import Entry, Kernel, Unmet, plugins
+from firebox import Entry, Kernel, Unmet, plugins
 from tinderbox.rest import RestApp, TrajectoryRoutes, WebServer
 from tinderbox.runtime import Recorder
 

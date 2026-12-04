@@ -39,7 +39,7 @@ Until this, a protocol with its fillers was put together by hand in a script, as
 ```
 
 ```bash
-python -m tinderbox.kernel run tinderbox.yml
+python -m firebox run tinderbox.yml
 ```
 
 ## It is a service
@@ -113,7 +113,7 @@ flint-lang compiles the charter and its verifier gives the verdict; the command 
 | `decision` | `DecisionRole` | `Runtime` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
 | `knowledge-tools` | `tinderbox.tools.KnowledgeToolsFor` | `KnowledgeService`, `Toolsets` | Nothing | `roles`, `prefix`, `descriptions`, `limit` |
 
-**The model of an entry.** `model: {name, url, key_env}`. For an agent, `url` is an endpoint that speaks OpenAI's chat completions; with no `url`, `name` is Pydantic AI's own name for a model, `provider:model`. For a decision model, `url` is an endpoint that speaks `/v1/systemone`. `key_env` names the variable of the environment that has the key. The key is in no file and is printed nowhere; a variable that is named and not set is refused before anything starts. Only the key comes from the environment: `url` and `name` are settings of the entry, and `name` must be given. Where they are a machine's own, they go in a patch of that machine which the repository does not keep, as its port does ([kernel.md](kernel.md), "Patches"); `examples/returns-desk/tinderbox.yml` does so with `local.yml`. Give such a patch by name: a file `tinderbox.patch.yml` beside the root is read without being named, by a test of the deployment too.
+**The model of an entry.** `model: {name, url, key_env}`. For an agent, `url` is an endpoint that speaks OpenAI's chat completions; with no `url`, `name` is Pydantic AI's own name for a model, `provider:model`. For a decision model, `url` is an endpoint that speaks `/v1/systemone`. `key_env` names the variable of the environment that has the key. The key is in no file and is printed nowhere; a variable that is named and not set is refused before anything starts. Only the key comes from the environment: `url` and `name` are settings of the entry, and `name` must be given. Where they are a machine's own, they go in a patch of that machine which the repository does not keep, as its port does ([kernel.md](../firebox/docs/kernel.md), "Patches"); `examples/returns-desk/tinderbox.yml` does so with `local.yml`. Give such a patch by name: a file `tinderbox.patch.yml` beside the root is read without being named, by a test of the deployment too.
 
 **`limits` and `settings` are Pydantic AI's.** `limits` is its `UsageLimits` (`request_limit`, `tool_calls_limit`); a member that it does not have is refused. `settings` goes to the model as its settings (`temperature`, `timeout`) and is not checked here.
 
@@ -180,7 +180,7 @@ await runtime.operating(held).consumers()     # how far each consumer of the log
 | `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
 | `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
 | `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
-| `runtime.events` | Where the runtime fires its events ([kernel.md](kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). Three waterfalls, with no listener of Tinderbox's own: `Asking` around each ask of a filler; `ModelRequesting` around each request of an agent to its model, with Pydantic AI's request; `ToolCalling` around each tool that an agent calls, with the tool's name, the id of the call and the arguments as the tool's schema took them. The plugin `agent` gives its filler `FiresEvents`, a capability of Pydantic AI that fires the last two. |
+| `runtime.events` | Where the runtime fires its events ([kernel.md](../firebox/docs/kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). Three waterfalls, with no listener of Tinderbox's own: `Asking` around each ask of a filler; `ModelRequesting` around each request of an agent to its model, with Pydantic AI's request; `ToolCalling` around each tool that an agent calls, with the tool's name, the id of the call and the arguments as the tool's schema took them. The plugin `agent` gives its filler `FiresEvents`, a capability of Pydantic AI that fires the last two. |
 | `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
 
 A role that has a filler can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.
@@ -348,7 +348,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | ROLE-9 | `sqlite-state` provides the state of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A deployment that starts again finds its state level with its log, with the same rows; with the file deleted, the next start makes it again from the log. A state that is not of the log starts nothing, and a file that is no state is refused. `memory-state` keeps the rows in the process. |
 | ROLE-10 | Under the kernel the runtime fires among the kernel's events, and a plugin listens through its context, whatever the order of the entries, until it is unmounted. |
 | ROLE-11 | The plugin `agent` gives its filler what fires `ModelRequesting` and `ToolCalling` on the kernel's events: a plugin of the deployment is around a tool of the agent. |
-| ROLE-12 | Two groups of a deployment each run their protocols on a log, a state and a runtime of their own, in their own directories ([kernel.md](kernel.md), "Groups"). Each runtime fires its events in its group, and a listener at the top hears both. |
+| ROLE-12 | Two groups of a deployment each run their protocols on a log, a state and a runtime of their own, in their own directories ([kernel.md](../firebox/docs/kernel.md), "Groups"). Each runtime fires its events in its group, and a listener at the top hears both. |
 | ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
 | ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
 | ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
@@ -373,7 +373,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | EVENT-6 | A role's token gets the entries of its own messages, with the gaps of the others. No token is 401; a role that is no role of a protocol here and does not hold `runtime.log:read` is 403; a start that the log does not have is 422, as an error and no stream. The API says what the stream takes and what one event holds. |
 | EVENT-7 | `event-routes` needs the runtime and the app, shares the feed of the runtime's log with the app, and adds the route, until it is unmounted. A deployment that stops ends each open stream at once: the server tells the app before it stops, and does not wait out its grace. |
 
-[tools.md](tools.md) has TOOL-9 and TOOL-10 for the knowledge tools as a plugin and for the example deployment, and [kernel.md](kernel.md) has what changed in the kernel.
+[tools.md](tools.md) has TOOL-9 and TOOL-10 for the knowledge tools as a plugin and for the example deployment, and [kernel.md](../firebox/docs/kernel.md) has what changed in the kernel.
 
 ## What differs from the shape that was shown
 
@@ -383,7 +383,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | One change in the kernel: tasks end before any plugin is unmounted. | That, and three smaller ones: `ctx.ready`, a settings type read through a base class, and `module:name` for any member. | `ready` is what makes the row above work, and is Cordis's `ready` event. The second came out of a test: a plugin of `RoleFiller` with no settings of its own got the wrong type. |
 | Releasing a parked turn needs the kernel stopped; no command was named. | `python -m tinderbox.runtime parked` and `release`, for a deployment that does not run. | Without them a parked turn could not be released at all from a deployment file. |
 | Nothing on the knowledge tools' roles. | `knowledge-tools` asks the knowledge service for the scopes of each role when it is mounted. | A role that the gate does not have would have every call refused. That is a deployment set up wrong, and it is said before anything starts. |
-| Nothing on logging. | `python -m tinderbox.kernel run` writes what the plugins log, from `--log` up, `info` by default. | A deployment that runs a protocol says each message that is sent. |
+| Nothing on logging. | `python -m firebox run` writes what the plugins log, from `--log` up, `info` by default. | A deployment that runs a protocol says each message that is sent. |
 
 ## A run against a model
 

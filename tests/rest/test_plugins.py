@@ -17,8 +17,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from rest_data import signed_in
 
-from tinderbox.kernel import Context, Entry, Kernel, NotProvided, Plugin, load, patched, plugins
-from tinderbox.kernel.__main__ import main
+from firebox import Context, Entry, Kernel, NotProvided, Plugin, load, patched, plugins
+from firebox.__main__ import main
 from tinderbox.rest import RestApp, WebServer
 from tinderbox.rest.deps import Caller
 from tinderbox.service import KnowledgeService

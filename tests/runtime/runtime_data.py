@@ -26,7 +26,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from tinderbox.fillers import TurnContext
 from tinderbox.host import Filler, StateStore, Turn
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from firebox import Context, Plugin, PluginConfig
 from tinderbox.log import Log
 from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, ToolCalling, Toolsets
 

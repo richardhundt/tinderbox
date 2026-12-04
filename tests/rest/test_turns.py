@@ -24,7 +24,7 @@ from rest_data import request
 
 from tinderbox.gate import Gate, SqliteGrantStore, UnknownNoun
 from tinderbox.identity import Identity
-from tinderbox.kernel import BadEntry, Clash, Entry, Kernel, NotProvided, Unmet, plugins
+from firebox import BadEntry, Clash, Entry, Kernel, NotProvided, Unmet, plugins
 from tinderbox.log import Log, SqliteLog
 from tinderbox.rest import GateOf, RestApp, app_over, consumers, turns
 from tinderbox.rest.deps import NotShared

@@ -27,7 +27,7 @@ operator then sees how far it has come (``Operating.consumers``).
 each from its own offset; ``Runtime.watching`` says which entries a reader
 sees.
 
-The runtime fires events (``tinderbox.kernel.Events``): ``TurnParked``,
+The runtime fires events (``firebox.Events``): ``TurnParked``,
 ``AgentEvent``, ``AskEnded``, and three waterfalls: ``Asking`` around each
 ask of a filler, ``ModelRequesting`` around each request of an agent to
 its model, and ``ToolCalling`` around each tool that an agent calls.  Under the kernel a plugin listens with ``ctx.on``.  The

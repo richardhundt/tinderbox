@@ -5,8 +5,8 @@
 #   python -m tinderbox.service grant kb owner '*:*'
 #   python -m tinderbox.service add kb owner          # prints the key, this once
 #   python -m tinderbox.service bind kb owner owner
-#   python -m tinderbox.kernel plan tinderbox.yml
-#   python -m tinderbox.kernel run tinderbox.yml      # then http://127.0.0.1:8765/docs
+#   python -m firebox plan tinderbox.yml
+#   python -m firebox run tinderbox.yml      # then http://127.0.0.1:8765/docs
 - id: knowledge
   name: knowledge-server
   config:

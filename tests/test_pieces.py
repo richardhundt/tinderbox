@@ -11,7 +11,12 @@ A package under ``src/tinderbox`` is one of three kinds:
 
 Nothing imports upward: no piece imports a service or a surface, and no
 service a surface.  Beside that, a package imports the standard library,
-itself, and what is named for it here.  A new package, and a new thing
+itself, and what is named for it here.
+
+The kernel that mounts all of them as plugins is firebox, a project of its
+own (``firebox/``).  A piece does not import it: a package is made
+mountable by a plugin beside it, in a service or a surface, and only
+those name firebox.  A new package, and a new thing
 that one may import, is added here on purpose.
 """
 
@@ -30,7 +35,6 @@ PIECES: dict[str, set[str]] = {
     "knowledge": {"pydantic"},
     "gate": {"flint"},
     "identity": {"jwt", "pwdlib"},
-    "kernel": {"pydantic", "yaml"},
     "trajectory": {"ag_ui"},
 }
 
@@ -43,16 +47,16 @@ library needs no Typer."""
 import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
-    "service": ({"knowledge", "gate", "identity", "kernel"}, {"flint", "pydantic"}),
-    "runtime": ({"log", "host", "fillers", "kernel", "gate", "trajectory"}, {"flint", "pydantic_ai"}),
+    "service": ({"knowledge", "gate", "identity"}, {"flint", "pydantic", "firebox"}),
+    "runtime": ({"log", "host", "fillers", "gate", "trajectory"}, {"flint", "pydantic_ai", "firebox"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
-    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "kernel", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn"}),
-    "tools": ({"service", "runtime", "knowledge", "gate", "fillers", "kernel"}, {"pydantic_ai"}),
-    "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log", "kernel"}, {"flint", "pydantic"}),
+    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn", "firebox"}),
+    "tools": ({"service", "runtime", "knowledge", "gate", "fillers"}, {"pydantic_ai", "firebox"}),
+    "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log"}, {"flint", "pydantic", "firebox"}),
 }
 """For each surface, the services and the pieces that it may import, and
 the packages outside the standard library."""
@@ -97,7 +101,7 @@ def test_only_the_commands_of_a_package_import_typer() -> None:
         assert [where for where, name in found if name.split(".")[0] in COMMANDS and not where.endswith("/__main__.py")] == [], package
         assert [where for where, name in found if name.endswith(".__main__") and not where.endswith("/__main__.py")] == [], package
     with_commands = sorted(package for package in (*PIECES, *SERVICES, *SURFACES) if (PACKAGES / package / "__main__.py").is_file())
-    assert with_commands == ["gate", "identity", "kernel", "log", "rest", "runtime", "service"]
+    assert with_commands == ["gate", "identity", "log", "rest", "runtime", "service"]
     for package in with_commands:
         assert any(name == "typer" for where, name in imports(package) if where.endswith("/__main__.py")), f"the commands of {package} are Typer's"
 
@@ -130,3 +134,10 @@ def test_a_service_and_a_surface_keep_no_store() -> None:
     for package in (*SERVICES, *SURFACES):
         opened = [where for where, name in imports(package) if name.split(".")[0] in ("sqlite3", "dbm", "shelve", "pickle")]
         assert opened == [], f"{package} keeps a store"
+
+
+def test_no_piece_imports_the_kernel() -> None:
+    """A piece runs alone, with no kernel: firebox is for the services and
+    the surfaces, whose plugins mount the pieces."""
+    assert all("firebox" not in others for others in PIECES.values())
+    assert [found for piece in PIECES for found in (f"{where} imports {name}" for where, name in imports(piece) if name.split(".")[0] == "firebox")] == []

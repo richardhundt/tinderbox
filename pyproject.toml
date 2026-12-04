@@ -11,26 +11,28 @@ description = "Tinderbox: a host with a durable log, role fillers and a knowledg
 # Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
 # tokens and pwdlib (Argon2) for keys.  The HTTP surface is on FastAPI, with
-# python-multipart for OAuth2's form and uvicorn to serve.  The kernel reads
-# a deployment from YAML, with PyYAML.  flint-lang is
-# installed from its checkout (README.md) and is not named here yet.
+# python-multipart for OAuth2's form and uvicorn to serve.  The kernel that
+# mounts all of it as plugins is firebox, a project of its own in this
+# checkout (firebox/), installed from there as flint-lang is from its own:
+#   _venv/bin/pip install -e firebox --no-deps && _venv/bin/pip install -e . --no-deps
+# flint-lang is installed from its checkout (README.md) and is not named here yet.
 dependencies = [
   "ag-ui-protocol>=1.0",
   "fastapi>=0.115",
+  "firebox",
   "jinja2>=3.1",
   "pwdlib[argon2]>=0.4",
   "pydantic>=2.10",
   "pydantic-ai-slim[openai]>=2.77",
   "pyjwt>=2.10",
   "python-multipart>=0.0.20",
-  "pyyaml>=6",
   "typer>=0.29",
   "uvicorn>=0.30",
 ]
 
-# What a deployment file names by a short name (docs/kernel.md).  A plugin of
+# What a deployment file names by a short name (firebox/docs/kernel.md).  A plugin of
 # another package is named the same way, in that package's own entry points.
-[project.entry-points."tinderbox.plugins"]
+[project.entry-points."firebox.plugins"]
 agent = "tinderbox.runtime:AgentRole"
 bridge = "tinderbox.bridge:BridgePlugin"
 cors = "tinderbox.rest:Cors"
@@ -38,7 +40,6 @@ decision = "tinderbox.runtime:DecisionRole"
 event-routes = "tinderbox.rest:EventRoutes"
 function = "tinderbox.runtime:FunctionRole"
 gate = "tinderbox.rest:GateOf"
-group = "tinderbox.kernel:GroupOf"
 identity = "tinderbox.rest:IdentityOf"
 knowledge-routes = "tinderbox.rest:KnowledgeRoutes"
 knowledge-server = "tinderbox.service:KnowledgeServer"
@@ -62,6 +63,7 @@ webserver = "tinderbox.rest:WebServer"
 test = [
   "httpx>=0.27",
   "jsonschema>=4.23",
+  "pyyaml>=6",
   "pytest>=8",
   "pytest-asyncio>=1.5",
 ]

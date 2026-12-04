@@ -24,7 +24,7 @@ from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
 
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
 from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
-from tinderbox.kernel import BadEntry, Context, Entry, Kernel, NotProvided, Unmet, plugins, resolve
+from firebox import BadEntry, Context, Entry, Kernel, NotProvided, Unmet, plugins, resolve
 from tinderbox.log import Log, NotALog, SqliteLog
 from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
 
@@ -182,7 +182,7 @@ async def test_role_5_a_deployment_runs_the_desk_to_its_end_and_goes_on_from_the
     roles = ("customer", "support", "payments", "finance")
     # The carrier never answers.  The kernel stops while it is asked: the ask has the grace, and is then cut off.
     stuck = desk(begin(3), function("carrier", "stuck_carrier"), watch, roles=roles)
-    with caplog.at_level(logging.WARNING, logger="tinderbox.kernel.kernel"):
+    with caplog.at_level(logging.WARNING, logger="firebox.kernel"):
         async with Kernel(plugins(stuck), root=tmp_path, grace=0.2) as kernel:
             log = kernel.get(Log)
             await until(lambda: len(runtime_data.STUCK) == 1)

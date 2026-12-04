@@ -1,8 +1,12 @@
 # The kernel
 
-Plugins, the services between them, and a deployment as a YAML file. It is how a feature that the core does not have is added from outside.
+Plugins, the services between them, groups, events, and a deployment as a YAML file. It is how a feature that the core does not have is added from outside.
 
-**Status, 2026-12-03:** built on 2026-12-02 on Richard's word ("Yes, build it, but can we have YAML for the config?"). The knowledge server is mountable through it, and since 2026-12-03 the protocol side too: the log, the runtime and the fillers ([runtime.md](runtime.md)). That build changed four things here, listed under "Changed on 2026-12-03". Richard has not reviewed the rules.
+**This is firebox** (2026-12-04). The kernel was `tinderbox.kernel`, a piece of Tinderbox, and is a project of its own since Richard's "I'm actually thinking of hoisting the kernel into its own top-level package. It's so useful and general." and his choice of the name. It is imported as `firebox`, run as `python -m firebox`, and a package names its plugins as entry points of the group `firebox.plugins`. It knows nothing of what is built on it.
+
+**This document was written while it was Tinderbox's,** and still says so in places: the examples are Tinderbox's deployments, a deployment file is called `tinderbox.yml` in them though any name does, and the sections on the knowledge server's plugins and on which of Tinderbox's hooks became events are about Tinderbox, the first application on firebox. The rules, KERNEL-1 to 21 and CONFIG-1 to 7, are firebox's own, and its tests hold them with no part of Tinderbox.
+
+**Status, 2026-12-03:** built on 2026-12-02 on Richard's word ("Yes, build it, but can we have YAML for the config?"). The knowledge server is mountable through it, and since 2026-12-03 the protocol side too: the log, the runtime and the fillers ([runtime.md](../../docs/runtime.md)). That build changed four things here, listed under "Changed on 2026-12-03". Richard has not reviewed the rules.
 
 ## What Richard said
 
@@ -38,8 +42,8 @@ class About(Plugin[AboutConfig]):
 ```
 
 ```bash
-python -m tinderbox.kernel plan tinderbox.yml     # what would be mounted, in which order
-python -m tinderbox.kernel run tinderbox.yml      # mount, run until a task ends, unmount
+python -m firebox plan tinderbox.yml     # what would be mounted, in which order
+python -m firebox run tinderbox.yml      # mount, run until a task ends, unmount
 ```
 
 | Concept | What it is | In Cordis, as read from its documents and from Richard's installation |
@@ -52,7 +56,7 @@ python -m tinderbox.kernel run tinderbox.yml      # mount, run until a task ends
 | **Kernel** | Mounts the plugins in the order of what they need, tells each when all are mounted, and starts their tasks. Stopping is the reverse: the tasks end, then the plugins are unmounted. | The loader |
 | **Deployment file** | A YAML list of entries: `id`, `name`, `config`. A root, with patches over it by id. | `cordis.yml` and `cordis.patch.yml` |
 
-It is a piece: `tinderbox.kernel` imports no other package of Tinderbox, and no piece imports it. A package becomes mountable by a plugin *beside* it, in a service or a surface: `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, `tinderbox.runtime.ProtocolRuntime`. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel.
+It is a piece: `firebox` imports no other package of Tinderbox, and no piece imports it. A package becomes mountable by a plugin *beside* it, in a service or a surface: `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, `tinderbox.runtime.ProtocolRuntime`. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel.
 
 ## Starting and stopping
 
@@ -189,7 +193,7 @@ async def around(asking: Asking, next: Next) -> Any:
     return given                                 # or something else; or do not call next at all
 ```
 
-**To listen is not to intercept.** The first two ways tell, and Tinderbox's own plugins use those: the recorder of trajectories hears what the agents do, and a stream ends when the app says that it closes. A waterfall is how a plugin changes what another part does. Tinderbox has three such events, all of the runtime ([runtime.md](runtime.md)): `Asking`, around each ask of a filler; `ModelRequesting`, around each request of an agent to its model; and `ToolCalling`, around each tool that an agent calls. It has no listener of its own for any of them: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9). Richard: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
+**To listen is not to intercept.** The first two ways tell, and Tinderbox's own plugins use those: the recorder of trajectories hears what the agents do, and a stream ends when the app says that it closes. A waterfall is how a plugin changes what another part does. Tinderbox has three such events, all of the runtime ([runtime.md](../../docs/runtime.md)): `Asking`, around each ask of a filler; `ModelRequesting`, around each request of an agent to its model; and `ToolCalling`, around each tool that an agent calls. It has no listener of its own for any of them: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9). Richard: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
 
 **What there is of Cordis, and what was left out.**
 
@@ -223,7 +227,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | Member of an entry | |
 |---|---|
 | `id` | The name of the entry. A patch finds an entry by it, and a plugin has it as `ctx.id`. |
-| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `session`, `cors`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, `trajectory`, `trajectory-routes`, `group`, `mount`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
+| `name` | The plugin. A short name is an entry point of the group `firebox.plugins`: `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `session`, `cors`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, `trajectory`, `trajectory-routes`, `group`, `mount`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
 | `config` | The plugin's settings. |
 | `disabled` | `true`: the entry is not mounted. |
 
@@ -248,7 +252,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | CONFIG-1 | A deployment is a YAML list of entries. A member that is not known, an entry with no id, and an id twice in one file are refused (`BadEntry`). A file with nothing in it has no entry. |
 | CONFIG-2 | A patch changes an entry by its id and adds one with a new id. The name stays unless the patch gives one; an object is laid over member by member; a list takes the place of a list; a patch can disable an entry. The settings stay under a patch that gives another name. |
 | CONFIG-3 | The patch beside the root is laid over it first, and then each patch that is named, in order. |
-| CONFIG-4 | A name is a plugin by an entry point of `tinderbox.plugins`, or by `module:Class`. What is not there, and what is no plugin, is refused. The settings of a plugin are the ones that its class is written with, also through a base of several plugins. `member("module:name")` gives any member of a module, for a setting that names a function. |
+| CONFIG-4 | A name is a plugin by an entry point of `firebox.plugins`, or by `module:Class`. What is not there, and what is no plugin, is refused. The settings of a plugin are the ones that its class is written with, also through a base of several plugins. `member("module:name")` gives any member of a module, for a setting that names a function. |
 | CONFIG-5 | Each entry is a plugin with its settings, under its id. Settings that do not fit and an entry that names no plugin are refused, with the id. An entry that is disabled is not mounted. A path in the settings is taken from the root of the kernel. |
 | CONFIG-6 | `plan` prints the plugins in the order of mounting, with what each needs and provides. `run` mounts, runs and unmounts, and says what it refused. (`run` also writes what the plugins log, from `--log` up; no test holds that.) |
 | CONFIG-7 | From a shell, a path in the settings is taken from the directory of the root file, wherever the command is run from; and the grace is the one of the command, ten seconds when none is given. |
@@ -268,7 +272,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | `cors` | `tinderbox.rest.Cors` | `RestApp` | Nothing | `origins` |
 | `webserver` | `tinderbox.rest.WebServer` | `RestApp` | Nothing | `host`, `port` |
 
-**Changed on 2026-12-03** (with the routes over the runtime, [runtime.md](runtime.md)): the app does not belong to the knowledge service any more. `rest` provides an app with sign-in and no other route, and needs an `Identity`; the knowledge routes are a plugin of their own, `knowledge-routes`. So a deployment has the routes of what it names.
+**Changed on 2026-12-03** (with the routes over the runtime, [runtime.md](../../docs/runtime.md)): the app does not belong to the knowledge service any more. `rest` provides an app with sign-in and no other route, and needs an `Identity`; the knowledge routes are a plugin of their own, `knowledge-routes`. So a deployment has the routes of what it names.
 
 `RestApp` is how a plugin adds routes: `rest.include(router)` is a context manager, so `await ctx.enter(...)` takes the routes away at unmount. `rest.share(Service, it)` hands the routes the service that they are over, and `rest.wrap(middleware)` puts a middleware around the app, as `cors` does. The app is built when it is asked for, with the routes that are there then; `WebServer` asks in its task, which starts when every plugin is mounted. A route of a plugin is behind a token when it takes `Seen`, `Admin` or `Caller` of `tinderbox.rest.deps`.
 
@@ -314,19 +318,19 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 - **A patch cannot take a member of the settings away,** so it cannot put another plugin under an id whose settings the new plugin does not have: it disables the entry and adds another ("Patches"). The id that an operator sees is then another one.
 - **Not of Cordis:** no `intercept`, no event about the kernel itself, and no listener around the reading of a service ("Events"). Within a group nothing comes or goes while it runs.
 - **Three waterfalls in Tinderbox:** `Asking`, `ModelRequesting`, `ToolCalling`. Nothing is around a send by a person, a decision model's request, or an HTTP request but Starlette's middleware.
-- **Who listens to what is said when a deployment starts, and not by `plan`.** A line of the program's log for each: `INFO tinderbox.kernel.plugin: 'around' is around ToolCalling`, or `'recorder' listens to AskEnded`. `plan` mounts nothing, and a listener is put on when its plugin is mounted. Whoever names a plugin answers for what it does (Richard, 2026-12-04: "The developer remains accountable. Know what the plugin does, or don't install it."); nothing in Python keeps a plugin from changing a part by other means.
+- **Who listens to what is said when a deployment starts, and not by `plan`.** A line of the program's log for each: `INFO firebox.plugin: 'around' is around ToolCalling`, or `'recorder' listens to AskEnded`. `plan` mounts nothing, and a listener is put on when its plugin is mounted. Whoever names a plugin answers for what it does (Richard, 2026-12-04: "The developer remains accountable. Know what the plugin does, or don't install it."); nothing in Python keeps a plugin from changing a part by other means.
 - **What a listener returns is not held to the event's class.** Its shape is. Pyright takes any result from a listener, and from what a waterfall is around.
 - **A bundle is a file of entries that a `group` includes.** Nothing installs one from a package, and nothing writes a deployment file back.
-- **Two groups do not add the same routes to one app.** Each has an app of its own, and the plugin `mount` serves it under a path of the app above ([server.md](server.md), "An app under a path of another"): whoever mounts decides the path.
+- **Two groups do not add the same routes to one app.** Each has an app of its own, and the plugin `mount` serves it under a path of the app above ([server.md](../../docs/server.md), "An app under a path of another"): whoever mounts decides the path.
 - **`run` waits on the tasks that there are when the kernel has started.** A task of a group that is mounted later is not waited on: when it ends, nothing stops.
 - **A plugin of a deployment's own that mounts groups must name what they need from above.** One that does not may be mounted before what provides it, and its group then finds nothing there.
 - **Nothing checks that a plugin fits this version of Tinderbox.**
 - **Nothing enforces "no secret in a file".** It is a convention.
-- **Two ways to serve.** `python -m tinderbox.rest DIR` serves a directory with no kernel and no plugin of another's; `python -m tinderbox.kernel run` serves a deployment file.
+- **Two ways to serve.** `python -m tinderbox.rest DIR` serves a directory with no kernel and no plugin of another's; `python -m firebox run` serves a deployment file.
 
 ## Changed on 2026-12-03
 
-With the runtime ([runtime.md](runtime.md)), on Richard's word for that build ("Build it"). The first was in the shape that he saw; the other three came out of the build.
+With the runtime ([runtime.md](../../docs/runtime.md)), on Richard's word for that build ("Build it"). The first was in the shape that he saw; the other three came out of the build.
 
 | Change | Before | Why |
 |---|---|---|

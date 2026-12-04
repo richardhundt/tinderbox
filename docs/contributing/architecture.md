@@ -43,7 +43,7 @@ There are two services, and they do not know each other. `tinderbox.service` is 
 
 Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plugins (see Cordis from DeepSeek)."
 
-`tinderbox.kernel` mounts plugins from a deployment file, a YAML list of entries with patches over it. A plugin says which services it needs and provides, and what it registers is undone when it is unmounted ([kernel.md](../kernel.md)).
+`firebox` mounts plugins from a deployment file, a YAML list of entries with patches over it. A plugin says which services it needs and provides, and what it registers is undone when it is unmounted ([kernel.md](../../firebox/docs/kernel.md)).
 
 - **The kernel is a piece** and imports no other package. **No piece imports it:** a package is made mountable by a plugin beside it, in a service or a surface. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel.
 - **An extension is a plugin of another package,** named in the deployment file. It needs a service (`KnowledgeService`, `RestApp`, `Runtime`, `Toolsets`) and adds to it through that service's own methods: a route, a filler for a role, tools for a role.
@@ -76,7 +76,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | `tinderbox.knowledge` | Piece | Given an ontology, entities and their relationships; lists in PostgREST's syntax; a search by trigrams | `Store`, `SqliteStore` | Pydantic |
 | `tinderbox.gate` | Piece | The scopes of each role of a protocol | `GrantStore`, `SqliteGrantStore` | flint-lang |
 | `tinderbox.identity` | Piece | Who is asking, in which role: principals, keys, tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, pwdlib |
-| `tinderbox.kernel` | Piece | Plugins, the services between them, and a deployment as a YAML file | None | Pydantic, PyYAML |
+| `firebox` | A project of its own, in `firebox/` | The kernel: plugins, the services between them, groups, events, and a deployment as a YAML file. It knows nothing of Tinderbox, and no piece imports it: a service or a surface has a plugin beside it. | None | Pydantic, PyYAML, Typer |
 | `tinderbox.trajectory` | Piece | What an agent did inside a turn, by turn and by run, as events of AG-UI: telemetry, from which nothing is decided | `Trajectories`, `SqliteTrajectories` | AG-UI's events |
 | `tinderbox.service` | Service | The knowledge base, the gate and identity together; its plugin | None | flint-lang, Pydantic |
 | `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |

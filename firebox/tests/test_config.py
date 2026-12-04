@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from kernel_plugins import EVENTS, DeskPlugin, Kind, Store, StoreConfig, StorePlugin, Wide, WideConfig
 
-from tinderbox.kernel import GRACE, BadEntry, Entry, Kernel, Unmet, laid_over, load, member, patched, plugins, read, resolve
-from tinderbox.kernel.__main__ import kernel_of, main
+from firebox import GRACE, BadEntry, Entry, Kernel, Unmet, laid_over, load, member, patched, plugins, read, resolve
+from firebox.__main__ import kernel_of, main
 
 ROOT = """
 # A list of entries: an id, the name of the plugin, and its settings.
@@ -30,7 +30,7 @@ def written(folder: Path, name: str, text: str) -> Path:
 
 
 def test_config_1_a_deployment_is_a_list_of_entries(tmp_path: Path) -> None:
-    entries = read(written(tmp_path, "tinderbox.yml", ROOT))
+    entries = read(written(tmp_path, "firebox.yml", ROOT))
     assert entries == [
         Entry(id="store", name="kernel_plugins:StorePlugin", config={"path": "data/store.db", "cache": {"size": 10, "ttl": 60}, "tags": ["a", "b"]}),
         Entry(id="desk", name="kernel_plugins:DeskPlugin"),
@@ -49,7 +49,7 @@ def test_config_1_a_deployment_is_a_list_of_entries(tmp_path: Path) -> None:
 
 
 def test_config_2_a_patch_changes_an_entry_by_its_id_and_adds_one_with_a_new_id(tmp_path: Path) -> None:
-    root = read(written(tmp_path, "tinderbox.yml", ROOT))
+    root = read(written(tmp_path, "firebox.yml", ROOT))
     patch = read(
         written(
             tmp_path,
@@ -86,9 +86,9 @@ def test_config_2_a_patch_changes_an_entry_by_its_id_and_adds_one_with_a_new_id(
 
 
 def test_config_3_the_patch_beside_the_root_is_laid_over_it_and_then_each_patch_that_is_named(tmp_path: Path) -> None:
-    root = written(tmp_path, "tinderbox.yml", ROOT)
+    root = written(tmp_path, "firebox.yml", ROOT)
     assert load(root)[0].config["path"] == "data/store.db"
-    written(tmp_path, "tinderbox.patch.yml", "- id: store\n  config: {path: beside.db}\n")
+    written(tmp_path, "firebox.patch.yml", "- id: store\n  config: {path: beside.db}\n")
     assert load(root)[0].config["path"] == "beside.db"
     overlay = written(tmp_path, "overlay.yml", "- id: store\n  config: {path: overlay.db}\n")
     last = written(tmp_path, "last.yml", "- id: store\n  config: {cache: {ttl: 1}}\n")
@@ -106,7 +106,7 @@ def test_config_4_a_name_is_a_plugin_by_its_module_or_by_an_entry_point() -> Non
         """A plugin of that base which names no settings has the base's."""
 
     assert Plain.Config is StoreConfig and Plain().config.path == "store.db"
-    # The plugins of Tinderbox itself are named by entry points of the group ``tinderbox.plugins``.
+    # The plugins of Tinderbox itself are named by entry points of the group ``firebox.plugins``.
     assert resolve("webserver").__name__ == "WebServer" and resolve("knowledge-server").__name__ == "KnowledgeServer" and resolve("rest").__name__ == "Rest"
     # ``module:name`` names any member of a module: a plugin's settings name a function so.
     assert member("kernel_plugins:a_function")() == "called"
@@ -118,14 +118,15 @@ def test_config_4_a_name_is_a_plugin_by_its_module_or_by_an_entry_point() -> Non
         ("no_such_module:Thing", "there is no plugin 'no_such_module:Thing'"),
         ("kernel_plugins:NotAPlugin", "'kernel_plugins:NotAPlugin' is not a plugin"),
         ("kernel_plugins:Store", "is not a plugin"),
-        ("nothing-of-that-name", "the entry points of 'tinderbox.plugins' are agent, bridge, cors, decision, event-routes, function, gate, group, identity, knowledge-routes, knowledge-server, knowledge-tools, memory-state, mount, rest, runtime, runtime-routes, session, sqlite-log, sqlite-state, trajectory, trajectory-routes, webserver"),
+        # Other packages add their plugins to the group: which there are is not this project's to say, but `group` is its own.
+        ("nothing-of-that-name", r"there is no plugin 'nothing-of-that-name': the entry points of 'firebox.plugins' are .*\bgroup\b"),
     ):
         with pytest.raises(BadEntry, match=said):
             resolve(name)
 
 
 async def test_config_5_each_entry_is_a_plugin_with_its_settings_and_a_disabled_one_is_not_mounted(tmp_path: Path) -> None:
-    made = plugins(read(written(tmp_path, "tinderbox.yml", ROOT)))
+    made = plugins(read(written(tmp_path, "firebox.yml", ROOT)))
     assert list(made) == ["store", "desk"] and isinstance(made["store"], StorePlugin) and isinstance(made["desk"], DeskPlugin)
     assert made["store"].config == StoreConfig(path="data/store.db", cache={"size": 10, "ttl": 60}, tags=["a", "b"])
     # A path in the settings is taken from the root of the kernel.
@@ -140,8 +141,8 @@ async def test_config_5_each_entry_is_a_plugin_with_its_settings_and_a_disabled_
         ([Entry(id="bell")], "the entry 'bell' names no plugin"),
     ):
         with pytest.raises(BadEntry, match=said):
-            plugins(patched(read(tmp_path / "tinderbox.yml"), patch))
-    without = plugins(patched(read(tmp_path / "tinderbox.yml"), [Entry(id="store", disabled=True)]))
+            plugins(patched(read(tmp_path / "firebox.yml"), patch))
+    without = plugins(patched(read(tmp_path / "firebox.yml"), [Entry(id="store", disabled=True)]))
     assert list(without) == ["desk"]
     with pytest.raises(Unmet, match="'desk' needs Store"):
         Kernel(without).order()
@@ -149,7 +150,7 @@ async def test_config_5_each_entry_is_a_plugin_with_its_settings_and_a_disabled_
 
 def test_config_6_the_commands_plan_and_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Listed with the one that needs the other first.
-    root = written(tmp_path, "tinderbox.yml", "- id: desk\n  name: kernel_plugins:DeskPlugin\n- id: store\n  name: kernel_plugins:StorePlugin\n")
+    root = written(tmp_path, "firebox.yml", "- id: desk\n  name: kernel_plugins:DeskPlugin\n- id: store\n  name: kernel_plugins:StorePlugin\n")
     assert main(["plan", str(root)]) == 0
     assert capsys.readouterr().out.splitlines() == ["store: StorePlugin, needs nothing, provides Store", "desk: DeskPlugin, needs Store, provides Desk"]
     patch = written(tmp_path, "off.yml", "- id: store\n  disabled: true\n")
@@ -164,13 +165,13 @@ def test_config_6_the_commands_plan_and_run(tmp_path: Path, capsys: pytest.Captu
 async def test_config_7_a_path_in_the_settings_is_taken_from_the_directory_of_the_root_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "deployment").mkdir()
     (tmp_path / "elsewhere").mkdir()
-    root = written(tmp_path / "deployment", "tinderbox.yml", "- id: store\n  name: kernel_plugins:StorePlugin\n  config: {path: data/store.db}\n")
+    root = written(tmp_path / "deployment", "firebox.yml", "- id: store\n  name: kernel_plugins:StorePlugin\n  config: {path: data/store.db}\n")
     # Wherever the command is run from.
     monkeypatch.chdir(tmp_path / "elsewhere")
-    kernel = kernel_of("../deployment/tinderbox.yml", [])
+    kernel = kernel_of("../deployment/firebox.yml", [])
     assert kernel.root == root.parent.resolve()
     async with kernel:
         assert kernel.get(Store).path == str(root.parent.resolve() / "data/store.db")
     # The grace of the command is the kernel's; with none given it is ten seconds.
-    assert kernel.grace == GRACE == 10.0 and kernel_of("../deployment/tinderbox.yml", [], 2.5).grace == 2.5
-    assert main(["plan", "../deployment/tinderbox.yml", "--grace", "2.5"]) == 0
+    assert kernel.grace == GRACE == 10.0 and kernel_of("../deployment/firebox.yml", [], 2.5).grace == 2.5
+    assert main(["plan", "../deployment/firebox.yml", "--grace", "2.5"]) == 0

@@ -16,7 +16,7 @@ load``.
 
 from __future__ import annotations
 
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from firebox import Context, Plugin, PluginConfig
 from tinderbox.runtime import Toolsets
 from tinderbox.service import KnowledgeService
 from tinderbox.tools.knowledge import KnowledgeTools

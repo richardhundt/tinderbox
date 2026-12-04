@@ -56,7 +56,7 @@ from pydantic_ai.usage import UsageLimits
 
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller, Prompts
 from tinderbox.host import Filler, MemoryState, RetryPolicy, SqliteState, StateStore
-from tinderbox.kernel import BadEntry, Context, Plugin, PluginConfig, member
+from firebox import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime.runtime import Runtime, protocol_of
 from tinderbox.runtime.signals import AgentEvent, AskEnded, FiresEvents

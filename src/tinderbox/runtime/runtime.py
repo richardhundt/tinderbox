@@ -29,7 +29,7 @@ from flint.model.protocol import Protocol
 
 from tinderbox.fillers import PERMANENT, TRANSIENT
 from tinderbox.host import Asked, Dispatcher, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
-from tinderbox.kernel import Events, Told
+from firebox import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
 from tinderbox.runtime.acting import LOG, Acting, MayNotAct, Operating

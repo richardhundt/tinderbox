@@ -13,7 +13,7 @@ from flint.engine import Engine
 from bridge_data import DESK, DOCUMENT, FACTS, SHOP, until
 
 from tinderbox.bridge import BadFacts, Bridge, GatedBridge
-from tinderbox.kernel import BadEntry, Entry, Kernel, NotProvided, Unmet, plugins
+from firebox import BadEntry, Entry, Kernel, NotProvided, Unmet, plugins
 from tinderbox.knowledge import Ontology
 from tinderbox.log import Log
 from tinderbox.runtime import Runtime

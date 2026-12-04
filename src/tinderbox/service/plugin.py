@@ -16,7 +16,7 @@ from pathlib import Path
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from firebox import Context, Plugin, PluginConfig
 from tinderbox.service.service import KnowledgeService
 
 

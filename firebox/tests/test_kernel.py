@@ -9,7 +9,7 @@ import time
 import pytest
 from kernel_plugins import Bell, Desk, Fails, Needs, NeedsDesk, Provides, Recorded, Store
 
-from tinderbox.kernel import GRACE, Clash, Context, Cycle, Kernel, NotDeclared, NothingToRun, NotProvided, Plugin, Unmet
+from firebox import GRACE, Clash, Context, Cycle, Kernel, NotDeclared, NothingToRun, NotProvided, Plugin, Unmet
 
 
 async def test_kernel_1_plugins_are_mounted_in_the_order_of_what_they_need_and_unmounted_in_the_reverse() -> None:
@@ -233,7 +233,7 @@ async def test_kernel_8_a_task_that_does_not_end_when_it_is_asked_is_cancelled_a
 
     kernel = Kernel({"store": Provides(events), "slow": Slow(events), "hangs": Hangs(events), "stubborn": Stubborn(events)}, grace=0.05)
     assert Kernel({}).grace == GRACE == 10.0
-    with caplog.at_level(logging.WARNING, logger="tinderbox.kernel.kernel"):
+    with caplog.at_level(logging.WARNING, logger="firebox.kernel"):
         began = time.monotonic()
         # A kernel that waited for ever would hang here: the limit makes that a failure.
         async with asyncio.timeout(5):

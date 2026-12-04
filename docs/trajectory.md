@@ -109,7 +109,7 @@ id: 41
 | `TurnName`, `Run`, `Kept` | `tinderbox.trajectory` | The name of a turn; a run with its events; one event as it is kept |
 | `Trajectories`, `SqliteTrajectories` | `tinderbox.trajectory` | The port, and the store in one SQLite file. A piece: it imports no other package of Tinderbox. |
 | `Observe`, `AgUi` | `tinderbox.fillers` | Who an agent's filler tells; and what makes AG-UI's events from a run of Pydantic AI, one method for each thing that a subclass might say otherwise |
-| `AgentEvent`, `AskEnded`, `Runtime.observed` | `tinderbox.runtime` | The two events that the runtime fires ([kernel.md](kernel.md), "Events"): what an agent did in a turn, and what came of an ask. `observed` fires the first, and is what the filler of an agent is handed. |
+| `AgentEvent`, `AskEnded`, `Runtime.observed` | `tinderbox.runtime` | The two events that the runtime fires ([kernel.md](../firebox/docs/kernel.md), "Events"): what an agent did in a turn, and what came of an ask. `observed` fires the first, and is what the filler of an agent is handed. |
 | `Recorder` | `tinderbox.runtime` | A listener of those two that keeps what it hears, and lets many readers follow it. Steps that a subclass can change: `kept`, `fitted`, `outcome`. |
 
 ```python

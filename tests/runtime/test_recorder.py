@@ -20,7 +20,7 @@ from flint.model.protocol import Protocol
 from runtime_data import DESK, FILLERS, QUICK, Flaky, Support, done, filled, until
 
 from tinderbox.host import Asked, RetryPolicy, Turn
-from tinderbox.kernel import Entry, Kernel, plugins
+from firebox import Entry, Kernel, plugins
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime import AgentEvent, AskEnded, Recorder, Runtime, UnknownRole
 from tinderbox.trajectory import SqliteTrajectories, TurnName

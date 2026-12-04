@@ -14,7 +14,7 @@ route takes ``Caller``, so it is behind a token like every other.
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from firebox import Context, Plugin, PluginConfig
 from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 

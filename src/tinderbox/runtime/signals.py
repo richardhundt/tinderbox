@@ -1,4 +1,4 @@
-"""The events that a runtime fires (``tinderbox.kernel.Events``).
+"""The events that a runtime fires (``firebox.Events``).
 
     events.on(TurnParked, tell)                 # told of each turn that is parked
     events.on(AgentEvent, recorder.heard)       # told of each thing that an agent does
@@ -32,7 +32,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from tinderbox.fillers import TurnContext
 from tinderbox.host import Asked, Parked, Turn
-from tinderbox.kernel import Around, Events, Told
+from firebox import Around, Events, Told
 
 
 @dataclass(frozen=True)

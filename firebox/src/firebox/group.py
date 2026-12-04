@@ -27,9 +27,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from tinderbox.kernel.config import Entry, patched, plugins, read
-from tinderbox.kernel.kernel import Group
-from tinderbox.kernel.plugin import Context, Plugin, PluginConfig
+from firebox.config import Entry, patched, plugins, read
+from firebox.kernel import Group
+from firebox.plugin import Context, Plugin, PluginConfig
 
 
 class GroupConfig(PluginConfig):

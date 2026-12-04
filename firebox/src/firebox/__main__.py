@@ -1,8 +1,8 @@
 """A deployment from a shell.
 
-    python -m tinderbox.kernel plan tinderbox.yml          # what would be mounted, in which order
-    python -m tinderbox.kernel run tinderbox.yml           # mount, run until a task ends, unmount
-    python -m tinderbox.kernel run tinderbox.yml --patch local.yml
+    python -m firebox plan firebox.yml          # what would be mounted, in which order
+    python -m firebox run firebox.yml           # mount, run until a task ends, unmount
+    python -m firebox run firebox.yml --patch local.yml
 
 ``run`` writes what the plugins log to the standard error, from the level
 ``--log`` up: ``info`` when none is given.  The commands are Typer's.
@@ -20,11 +20,11 @@ from typing import Annotated
 
 import typer
 
-from tinderbox.kernel.config import load, plugins
-from tinderbox.kernel.group import GroupOf
-from tinderbox.kernel.kernel import GRACE, Group, Kernel
+from firebox.config import load, plugins
+from firebox.group import GroupOf
+from firebox.kernel import GRACE, Group, Kernel
 
-PROGRAM = "python -m tinderbox.kernel"
+PROGRAM = "python -m firebox"
 ERRORS = (OSError, LookupError, ValueError, RuntimeError)
 """What a command says in one line and ends with 1 for."""
 

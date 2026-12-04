@@ -31,7 +31,7 @@ from pydantic import Field
 from tinderbox.bridge.bridge import MARK, Bridge
 from tinderbox.bridge.facts import EntityFact, Facts
 from tinderbox.gate import READ, WRITE
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from firebox import Context, Plugin, PluginConfig
 from tinderbox.knowledge import Knowledge
 from tinderbox.log import Log
 from tinderbox.runtime import Runtime

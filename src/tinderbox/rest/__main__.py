@@ -3,7 +3,7 @@
     python -m tinderbox.rest DIR --port 8765
 
 This is the short way to a knowledge server, with no deployment file.  A
-deployment file serves whatever it names: ``python -m tinderbox.kernel
+deployment file serves whatever it names: ``python -m firebox
 run``.  The command is Typer's.
 """
 

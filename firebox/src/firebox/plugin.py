@@ -24,12 +24,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_or
 
 from pydantic import BaseModel, ConfigDict
 
-from tinderbox.kernel.events import Around, Asked, Events, Next, Off, Told, kind_of
+from firebox.events import Around, Asked, Events, Next, Off, Told, kind_of
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from tinderbox.kernel.kernel import Group
+    from firebox.kernel import Group
 
 
 class NotDeclared(LookupError):

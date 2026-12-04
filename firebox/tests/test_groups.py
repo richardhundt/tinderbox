@@ -13,8 +13,8 @@ import pytest
 import yaml
 from kernel_plugins import EVENTS, Bell, Desk, Store
 
-from tinderbox.kernel import Around, BadEntry, Clash, Context, Entry, Events, Group, GroupOf, Kernel, Next, NotDeclared, NotProvided, Plugin, Told, Unmet, plugins
-from tinderbox.kernel.__main__ import main
+from firebox import Around, BadEntry, Clash, Context, Entry, Events, Group, GroupOf, Kernel, Next, NotDeclared, NotProvided, Plugin, Told, Unmet, plugins
+from firebox.__main__ import main
 
 TRACE: list[str] = []
 """What happened to the plugins below, in order, each by its name with its
@@ -139,7 +139,7 @@ async def test_kernel_17_a_plugin_mounts_a_group_under_itself_and_its_plugins_st
 async def test_kernel_18_what_a_group_provides_is_its_own(caplog: pytest.LogCaptureFixture) -> None:
     TRACE.clear()
     owner = Owner({"acme": {"store": HasStore(), "desk": HasDesk()}, "globex": {"desk": HasDesk(), "store": HasStore()}})
-    with caplog.at_level(logging.INFO, logger="tinderbox.kernel.kernel"):
+    with caplog.at_level(logging.INFO, logger="firebox.kernel"):
         async with Kernel({"tenants": owner, "store": HasStore(), "desk": HasDesk()}) as kernel:
             acme, globex = owner.groups["acme"], owner.groups["globex"]
             # Two groups side by side each provide a store and a desk, with no clash, and each plugin is given its own group's.
@@ -150,7 +150,7 @@ async def test_kernel_18_what_a_group_provides_is_its_own(caplog: pytest.LogCapt
     # A group that provides what is provided above has its own in place of that one, and that is said.
     caplog.clear()
     shadowing = Owner({"acme": {"store": HasStore(), "desk": HasDesk()}}, needs=(Store,))
-    with caplog.at_level(logging.INFO, logger="tinderbox.kernel.kernel"):
+    with caplog.at_level(logging.INFO, logger="firebox.kernel"):
         async with Kernel({"store": HasStore(), "tenants": shadowing, "desk": HasDesk()}) as kernel:
             assert shadowing.groups["acme"].get(Desk).store.path == "acme/store" and kernel.get(Desk).store.path == "store"
     assert [record.getMessage() for record in caplog.records] == ["'acme/store' provides Store for its group, in place of the one above"]
@@ -299,7 +299,7 @@ def test_kernel_21_the_plugin_group_mounts_a_list_of_entries_with_services_of_th
         {"id": "shared", "name": "group", "config": {"entries": [{"id": "desk", "name": "kernel_plugins:DeskPlugin"}]}},
         {"id": "store", "name": "kernel_plugins:StorePlugin", "config": {"path": "top.db"}},
     ]
-    (tmp_path / "tinderbox.yml").write_text(yaml.safe_dump(entries), encoding="utf-8")
+    (tmp_path / "firebox.yml").write_text(yaml.safe_dump(entries), encoding="utf-8")
 
     async def run() -> None:
         EVENTS.clear()
@@ -323,7 +323,7 @@ def test_kernel_21_the_plugin_group_mounts_a_list_of_entries_with_services_of_th
 
     asyncio.run(run())
     # ``plan`` shows the entries of each group under it, each by its id with the group's.
-    assert main(["plan", str(tmp_path / "tinderbox.yml")]) == 0
+    assert main(["plan", str(tmp_path / "firebox.yml")]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "acme: GroupOf, needs nothing, provides nothing",
         "acme/store: StorePlugin, needs nothing, provides Store",

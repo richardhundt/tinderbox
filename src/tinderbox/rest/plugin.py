@@ -58,7 +58,7 @@ from starlette.routing import Mount
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import Context, Events, GroupConfig, GroupOf, Plugin, PluginConfig, Told
+from firebox import Context, Events, GroupConfig, GroupOf, Plugin, PluginConfig, Told
 from tinderbox.rest import consumers, events, session, trajectories, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
 from tinderbox.rest.browser import COOKIE, Origins, Sessions, origin

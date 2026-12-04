@@ -18,7 +18,7 @@ from pydantic_ai.messages import ToolReturnPart
 from tools_data import SHOP, Reads, called
 
 from tinderbox.fillers import TurnContext
-from tinderbox.kernel import BadEntry, Entry, Kernel, NotProvided, load, patched, plugins
+from firebox import BadEntry, Entry, Kernel, NotProvided, load, patched, plugins
 from tinderbox.knowledge import Ontology
 from tinderbox.log import SqliteLog
 from tinderbox.runtime import Runtime, Toolsets, UnknownRole

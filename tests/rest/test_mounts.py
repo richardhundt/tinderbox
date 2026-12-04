@@ -20,8 +20,8 @@ from test_turns import DOCUMENT, filled
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import BadEntry, Entry, Kernel, NotProvided, plugins
-from tinderbox.kernel.__main__ import main
+from firebox import BadEntry, Entry, Kernel, NotProvided, plugins
+from firebox.__main__ import main
 from tinderbox.log import Log
 from tinderbox.rest import MountedGroup, NotAPath, PathTaken, RestApp, WebServer
 from tinderbox.rest.plugin import mount_path

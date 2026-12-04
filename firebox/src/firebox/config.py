@@ -1,7 +1,7 @@
 """A deployment as a YAML file: which plugins are mounted, and with which
 settings.
 
-    # tinderbox.yml
+    # firebox.yml
     - id: knowledge
       name: knowledge-server
       config:
@@ -38,9 +38,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from tinderbox.kernel.plugin import Plugin
+from firebox.plugin import Plugin
 
-GROUP = "tinderbox.plugins"
+GROUP = "firebox.plugins"
 """The group of entry points under which a package names its plugins."""
 
 
@@ -58,7 +58,7 @@ class Entry(BaseModel):
     id: str = Field(min_length=1)
     name: str | None = None
     """The plugin: the name of an entry point of the group
-    ``tinderbox.plugins``, or ``module:Class``."""
+    ``firebox.plugins``, or ``module:Class``."""
     config: dict[str, Any] = {}
     disabled: bool | None = None
     """An entry that is disabled is not mounted."""
@@ -112,7 +112,7 @@ def patched(entries: Sequence[Entry], patch: Sequence[Entry]) -> list[Entry]:
 
 def beside(path: Path) -> Path:
     """The patch that goes with a root file by its name:
-    ``tinderbox.patch.yml`` beside ``tinderbox.yml``."""
+    ``firebox.patch.yml`` beside ``firebox.yml``."""
     return path.with_name(f"{path.stem}.patch{path.suffix}")
 
 
@@ -140,7 +140,7 @@ def member(name: str) -> Any:
 
 def resolve(name: str) -> type[Plugin[Any]]:
     """The plugin of a name: ``module:Class``, or an entry point of the
-    group ``tinderbox.plugins``."""
+    group ``firebox.plugins``."""
     if ":" in name:
         try:
             found = member(name)

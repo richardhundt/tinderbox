@@ -19,15 +19,15 @@ _venv/bin/python -m tinderbox.service bind kb owner owner
 _venv/bin/python -m tinderbox.rest kb --port 8765             # http://127.0.0.1:8765/docs
 
 # the same as plugins, with one of the deployment's own (examples/knowledge-server)
-_venv/bin/python -m tinderbox.kernel plan tinderbox.yml
-_venv/bin/python -m tinderbox.kernel run tinderbox.yml
+_venv/bin/python -m firebox plan tinderbox.yml
+_venv/bin/python -m firebox run tinderbox.yml
 
 # a protocol with its agents as plugins (examples/returns-desk, from that directory)
 python deployment.py kb --returns 4                              # the shop's knowledge base, once
-python -m tinderbox.kernel run tinderbox.yml --patch local.yml   # local.yml: the endpoint of the model
+python -m firebox run tinderbox.yml --patch local.yml   # local.yml: the endpoint of the model
 
 # the same with a person at support, over HTTP (examples/returns-desk/person.yml says how)
-python -m tinderbox.kernel run tinderbox.yml --patch person.yml  # then http://127.0.0.1:8765/docs
+python -m firebox run tinderbox.yml --patch person.yml  # then http://127.0.0.1:8765/docs
 ```
 
 ## What it is to be
@@ -99,9 +99,10 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/tools.md` | the knowledge tools of an agent: what each gives, whose scopes answer, what the model is told, the rules, the choices and the limits |
 | `src/tinderbox/tools/` | the knowledge service as a toolset of Pydantic AI, and the plugin that offers it to roles |
 | `tests/tools/` | the rules of the tools as tests, alone and in the agent harness, and the example deployment of the returns desk |
-| `docs/kernel.md` | the kernel: plugins and their context, starting and stopping, the deployment file and its patches, the plugins of the knowledge server, the rules, the choices and the limits |
-| `src/tinderbox/kernel/` | the plugin and its context, the kernel, the YAML deployment file, and the commands `plan` and `run` |
-| `tests/kernel/` | the rules of the kernel and of the deployment file as tests |
+| `firebox/` | **firebox**, the kernel, as a project of its own: plugins, services, groups, events, the YAML deployment file. Tinderbox is built on it and it knows nothing of Tinderbox. `firebox/README.md` |
+| `firebox/docs/kernel.md` | the kernel: plugins and their context, starting and stopping, the deployment file and its patches, the plugins of the knowledge server, the rules, the choices and the limits |
+| `firebox/src/firebox/` | the plugin and its context, the kernel, the YAML deployment file, and the commands `plan` and `run` |
+| `firebox/tests/` | the rules of the kernel and of the deployment file as tests |
 | `examples/knowledge-server/` | a knowledge server as a deployment file with a patch, and a plugin of its own that adds a route |
 | `docs/server.md` | the knowledge server: the layers, the service, what a read and a write take, the administration, the routes, the rules, the choices and the limits |
 | `src/tinderbox/service/` | the service: `GatedKnowledge`, the administration, a deployment in a directory, and the operator's commands |

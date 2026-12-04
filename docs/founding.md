@@ -449,7 +449,7 @@ Asked what is next after the tools, Claude put first a service over the log, the
 
 **What is there.** `tinderbox.runtime`, the second service: `Runtime` makes the host on a log with every role of each protocol, gives a role its filler (`fill`), and runs the dispatcher until it is stopped; `Toolsets` is where tools are offered to roles. It changes none of the three pieces that it puts together, and keeps no store. As plugins: `sqlite-log`, `runtime`, and a filler for a role as `function`, `agent` or `decision`, each a `RoleFiller` with one step; `knowledge-tools`, in `tinderbox.tools`, offers the knowledge tools to roles. `python -m tinderbox.runtime parked` and `release` are the operator's, for a deployment that does not run. `examples/returns-desk/tinderbox.yml` is the returns desk as a deployment file, with `deployment.py` for the plugin that begins the returns. [runtime.md](runtime.md) has the rules.
 
-**What changed in the kernel.** The tasks of every plugin end before any plugin is unmounted; before, each ended with its own plugin, and a filler's plugin was unmounted while the dispatcher still ran. That one was in the shape he saw. Three more came out of the build: `ctx.ready`, called when every plugin is mounted and before any task starts; the settings type of a plugin is read through a base class; `member("module:name")` for a setting that names a function, and `run` writes what the plugins log. [kernel.md](kernel.md) has them under "Changed on 2026-12-03".
+**What changed in the kernel.** The tasks of every plugin end before any plugin is unmounted; before, each ended with its own plugin, and a filler's plugin was unmounted while the dispatcher still ran. That one was in the shape he saw. Three more came out of the build: `ctx.ready`, called when every plugin is mounted and before any task starts; the settings type of a plugin is read through a base class; `member("module:name")` for a setting that names a function, and `run` writes what the plugins log. [kernel.md](../firebox/docs/kernel.md) has them under "Changed on 2026-12-03".
 
 **What differs from the shape that he saw.** An agent is made once, when every plugin is mounted, with the tools that were offered to its role by then; the shape said that the tools are read at each turn. The prompts tell a model whether it has tools, which is fixed when the filler is made, and nothing is offered after the start. The order of the entries still does not matter, and that is what `ctx.ready` is for. The other differences are additions: the operator's two commands, the check of the tools' roles against the gate at mount, and the log lines of `run`. [runtime.md](runtime.md) lists each with its reason.
 
@@ -736,7 +736,7 @@ Richard: "Then make a pass over the plugin machinery. Don't take Sonnet's words 
 
 **What Claude had said that was not so:** that `tell`, `attach`, `offer` and `observe` were four versions of one thing. Two are signals, `tell` and `observe`. `attach` and `offer` are lists that a plugin adds to, as `include` and `fill` are, and Cordis keeps such lists in its services too. They stay.
 
-**What is there** ([kernel.md](kernel.md), "Events"; KERNEL-10 to 15). `tinderbox.kernel.Events`, with the five ways; a plugin listens with `ctx.on(Class, listener)` until it is unmounted, and fires with `ctx.events`. An event is an object of a class of its owner's.
+**What is there** ([kernel.md](../firebox/docs/kernel.md), "Events"; KERNEL-10 to 15). `tinderbox.kernel.Events`, with the five ways; a plugin listens with `ctx.on(Class, listener)` until it is unmounted, and fires with `ctx.events`. An event is an object of a class of its owner's.
 
 | Was | Is |
 |---|---|
@@ -772,7 +772,7 @@ Claude had left these two out of the first pass: "Nothing wraps a tool call or a
 
 Claude had named two things that the events lacked: nothing showed who is around what, and a listener of the wrong shape failed when its event was fired. Richard, on the first: "The developer remains accountable. Know what the plugin does, or don't install it. However, something informative during startup in the stdout logs might be good", and later, "Python doesn't stop you from monkey patching anything anyway, so those guarantees are weak regardless." So each listener is one line of the program's log when its plugin is mounted, and no more. On the second he asked for the shape, and then: "Typed event classes".
 
-**What is there** ([kernel.md](kernel.md), KERNEL-16). An event is `Told`, `Asked[R]` (first written as `Question[R]`) or `Around[R]`. That says which of the five ways it is fired with and what a listener takes: the event, or the event and `next`. Pyright refuses a listener of another shape and an event fired another way; `on` refuses the first when a plugin is mounted, and each way of firing the second. The log says `listens to`, `answers` or `is around`.
+**What is there** ([kernel.md](../firebox/docs/kernel.md), KERNEL-16). An event is `Told`, `Asked[R]` (first written as `Question[R]`) or `Around[R]`. That says which of the five ways it is fired with and what a listener takes: the event, or the event and `next`. Pyright refuses a listener of another shape and an event fired another way; `on` refuses the first when a plugin is mounted, and each way of firing the second. The log says `listens to`, `answers` or `is around`.
 
 | Choice of Claude's | Why, and what it costs |
 |---|---|
@@ -791,9 +791,9 @@ Claude had left Cordis's tree out of the events, and had said that `isolate` was
 - "Imagine a software company who takes client projects, perhaps in a given industry (e-commerce, finance, or insurance, say). This boutique company wants to write bespoke systems which can apply agentic AI to help automate parts of their business processes, at the lowest possible engineering cost while keeping the customer happy with tailor made solutions. This would require something exactly like Cordis: a lego box of components and a well designed plugin system to assemble the building blocks."
 - "Kindling is there to demonstrate what this feels like, but should not be the only use case we consider."
 
-So the question for a part of the kernel is whether a deployment could build a thing without changing Tinderbox, and not whether Tinderbox itself has a use for it. "No tenants" and "lite" say what Tinderbox ships, as principle 13 says of refusals. Their words in `PRINCIPLES.md` are as they were.
+So the question for a part of the kernel is whether a deployment could build a thing without changing Tinderbox, and not whether Tinderbox itself has a use for it. "No tenants" and "lite" say what Tinderbox ships, as principle 13 says of refusals. Principles 9 and 10 were reworded to say so on Richard's word of the same day ("Reword principles 9 and 10 as you suggested"): "no tenants of Tinderbox's own", and "lite pieces, a general kernel".
 
-**What is there** ([kernel.md](kernel.md), "Groups"; KERNEL-17 to 21, ROLE-12). A plugin mounts a group of plugins under itself, `ctx.group(plugins)`. A need is met in the group or else above; two groups side by side each have their own; the kernel is the group at the top. The plugin `group` mounts a list of entries, its own or a file's. On the shape, Richard: "Build it, allow shadowing and log it, and events travelling both up and down as you suggest".
+**What is there** ([kernel.md](../firebox/docs/kernel.md), "Groups"; KERNEL-17 to 21, ROLE-12). A plugin mounts a group of plugins under itself, `ctx.group(plugins)`. A need is met in the group or else above; two groups side by side each have their own; the kernel is the group at the top. The plugin `group` mounts a list of entries, its own or a file's. On the shape, Richard: "Build it, allow shadowing and log it, and events travelling both up and down as you suggest".
 
 | Choice of Claude's | Why, and what it costs |
 |---|---|
@@ -823,6 +823,22 @@ With groups, two tenants could each run their protocols and could not both be se
 **What Claude had said that was not so.** That a stream in a group ends because its plugin hears the web server at the top say that the app closes. It can hear it; but the tasks of a group end before those of the group above, so the group's feed has stopped before the server is asked to. A deliberate break showed it: with nothing heard below, the stream still ended.
 
 **Run.** 422 tests; pyright finds nothing. Seventeen deliberate breaks: fifteen failed a test at once, one showed a case that a test lacked, and one changes nothing that this deployment can see, as said above.
+
+## The kernel is firebox, a project of its own (2026-12-04)
+
+Richard: "I'm actually thinking of hoisting the kernel into its own top-level package. It's so useful and general. Just need a name for it..." Of the names that Claude offered, with whether each was free on PyPI that day, he chose `firebox`: the chamber where the fuel burns, beside the tinderbox that is carried. Then, to where it should live: "Hoist it here".
+
+**What moved.** `src/tinderbox/kernel/` is `firebox/src/firebox/`, `tests/kernel/` is `firebox/tests/`, and `docs/kernel.md` is `firebox/docs/kernel.md`. `firebox/` has a project file of its own, and Tinderbox depends on it. It is imported as `firebox`, run as `python -m firebox`, and the group of entry points is `firebox.plugins`. Nothing of `tinderbox.kernel` is left, and nothing stands in its place. **The sections above this one say `tinderbox.kernel`, as it was when they were written.**
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| A project in this repository, with its own project file, tests and document. | Richard's "here". The kernel still changes week by week with Tinderbox; one directory moves out later. |
+| One group of entry points, `firebox.plugins`, for every application. | A plugin's author names one group. The cost: two applications in one environment see each other's short names. |
+| The file names of a deployment are as they were. | The loader takes the patch's name from the root file's, so `tinderbox.yml` is still Tinderbox's. Firebox's own examples say `firebox.yml`. |
+| The rules keep their numbers, and the document moved as it is. | KERNEL-1 to 21 and CONFIG-1 to 7 are cited in many places. The cost: firebox's document still speaks of Tinderbox's plugins in places, and says so at its head. |
+| Firebox is not a piece any more, and no piece imports it. | It is outside Tinderbox. `tests/test_pieces.py` holds that only a service or a surface names it; firebox's own test holds that it imports nothing built on it. |
+
+**What is not done.** Firebox is not published, and `firebox` is a free name on PyPI: until it is published or the name is held, an install that fetches dependencies could fetch somebody else's `firebox`. Tinderbox and Kindling are installed with `--no-deps`, as before. The document is not yet split into what is firebox's and what is Tinderbox's.
 
 ## How decisions are kept
 

@@ -316,7 +316,7 @@ primitives:
 
   - id: kernel
     group: storage
-    name: Kernel, plugins and the deployment file
+    name: Kernel, plugins and the deployment file (firebox)
     summary: >-
       Mounts plugins in the order of the services that they need and provide,
       and undoes what each registered when it is unmounted. A plugin mounts a
@@ -327,9 +327,9 @@ primitives:
       it does. A deployment is a YAML list of entries with patches over it by
       id.
     code:
-      - src/tinderbox/kernel/
+      - firebox/src/firebox/
     docs:
-      - docs/kernel.md
+      - firebox/docs/kernel.md
     adrs: []
 
   - id: package-kinds

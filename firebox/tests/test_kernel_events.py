@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tinderbox.kernel import Around, Asked, Context, Events, Kernel, Next, Plugin, Told, answered
+from firebox import Around, Asked, Context, Events, Kernel, Next, Plugin, Told, answered
 
 
 @dataclass(frozen=True)
@@ -247,7 +247,7 @@ async def test_kernel_14_a_plugin_listens_through_its_context_until_it_is_unmoun
 
     fires = Fires()
     kernel = Kernel({"a": Listens(), "b": Listens(), "first": First(), "fires": fires})
-    with caplog.at_level(logging.INFO, logger="tinderbox.kernel.plugin"):
+    with caplog.at_level(logging.INFO, logger="firebox.plugin"):
         await kernel.start()
     # Who listens to what is said when a deployment starts, by the id of the entry.
     assert [record.getMessage() for record in caplog.records] == ["'a' listens to Parked", "'b' listens to Parked", "'first' listens to Parked, before the others", "'first' listens to Other", "'first' is around Doing", "'first' answers Who"]
