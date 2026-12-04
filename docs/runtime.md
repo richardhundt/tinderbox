@@ -111,7 +111,7 @@ flint-lang compiles the charter and its verifier gives the verdict; the command 
 | `decision` | `DecisionRole` | `Runtime` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
 | `knowledge-tools` | `tinderbox.tools.KnowledgeToolsFor` | `KnowledgeService`, `Toolsets` | Nothing | `roles`, `prefix`, `descriptions`, `limit` |
 
-**The model of an entry.** `model: {name, url, key_env}`. For an agent, `url` is an endpoint that speaks OpenAI's chat completions; with no `url`, `name` is Pydantic AI's own name for a model, `provider:model`. For a decision model, `url` is an endpoint that speaks `/v1/systemone`. `key_env` names the variable of the environment that has the key. The key is in no file and is printed nowhere; a variable that is named and not set is refused before anything starts.
+**The model of an entry.** `model: {name, url, key_env}`. For an agent, `url` is an endpoint that speaks OpenAI's chat completions; with no `url`, `name` is Pydantic AI's own name for a model, `provider:model`. For a decision model, `url` is an endpoint that speaks `/v1/systemone`. `key_env` names the variable of the environment that has the key. The key is in no file and is printed nowhere; a variable that is named and not set is refused before anything starts. Only the key comes from the environment: `url` and `name` are settings of the entry, and `name` must be given. Where they are a machine's own, they go in a patch of that machine which the repository does not keep, as its port does ([kernel.md](kernel.md), "Patches"); `examples/returns-desk/tinderbox.yml` does so with `local.yml`. Give such a patch by name: a file `tinderbox.patch.yml` beside the root is read without being named, by a test of the deployment too.
 
 **`limits` and `settings` are Pydantic AI's.** `limits` is its `UsageLimits` (`request_limit`, `tool_calls_limit`); a member that it does not have is refused. `settings` goes to the model as its settings (`temperature`, `timeout`) and is not checked here.
 
@@ -424,14 +424,14 @@ One run of one model. A stop in the middle and a start again were not done by ha
 
 ## Known limits
 
-- **A browser's own `EventSource` cannot open the stream.** It sends no bearer token. A backend that holds the token can, and so can a stream read with `fetch`. A session for a browser is not built.
+- **A browser's own `EventSource` sends no bearer token.** In a deployment that names the plugin `session` it opens the stream by the session cookie ([server.md](server.md), "For a page in a browser", SESSION-2). Without that plugin the stream is read with `fetch`, or by a backend that holds the token.
 - **An event can come before the knowledge base has its facts.** See "What a nudge does not promise".
 - **A long catch-up is read on the event loop,** a hundred entries at a time, and lets the others run between two batches. A read of the SQLite log is short; a log that is slow to read would hold the loop for that long.
 - **A stream outlives its token.** Who is asking is checked when the stream begins: a principal that is unbound from the role, and a token that ends, do not end a stream that is open.
 - **No command for a consumer of a deployment that does not run.** A start retries what is set aside. A rewind needs the deployment to run.
 - **A rewind takes nothing away.** What the entries make is made again; a fact that a changed mapping does not make any more stays in the knowledge base.
-- **No page for a person.** The routes are JSON. A form in a browser cannot carry a bearer token, so a page needs a session, which is not built; `tinderbox.fillers.form` makes the form.
-- **No scope on the runtime's routes.** A token for a role reads that role's turns and sends its messages; there is no way to let a principal read and not send.
+- **No page for a person.** The routes are JSON, and Tinderbox serves no page. A page of a deployment's own signs in by the session cookie ([server.md](server.md), "For a page in a browser"); `tinderbox.fillers.form` makes the form of a turn.
+- **No scope on a role's own turns.** A token for a role reads that role's turns and sends its messages; there is no way to let a principal read and not send. The scopes on the runtime's nouns are for operating.
 - **`GET /turns` reads every turn of the role and gives the first of them.** The limit is not asked of the state store.
 - **One document for a protocol name.** Two versions of a protocol cannot run side by side, and a log that has entries of a version that is not loaded is refused by the host.
 - **Every role on one host.** See the first choice.

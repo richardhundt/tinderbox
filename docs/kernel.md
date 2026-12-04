@@ -105,12 +105,24 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 
 **Patches.** `load("tinderbox.yml")` reads the root, then `tinderbox.patch.yml` beside it when there is one, then each patch that is named, in that order. An entry of a patch with an id that is there changes that entry: an object in `config` is laid over the object that is there, member by member, and anything else, a list too, takes the place of what was there. An entry with a new id is added. So what is the same everywhere is in the root, and a machine's own port and directory are in a patch.
 
+**A patch that names another plugin for an id keeps the settings that are there.** A patch lays settings over; it does not make them again, and it takes no member away. So the new plugin is made from the `config` of the plugin before, and one member that it does not know is enough to refuse the entry: `BadEntry: the settings of 'worker' (agent) do not fit`. To put another plugin in the place of one, a patch disables the entry and adds an entry with another id:
+
+```yaml
+- id: worker              # the function of the root stands down
+  disabled: true
+- id: worker-agent        # and an agent fills the same role
+  name: agent
+  config: {role: Work/worker}
+```
+
+`plan` shows the entries as they are composed, before `run` would refuse one.
+
 **No secret in a file.** A setting names where a secret is, as the example of Cordis does with the name of a variable. The knowledge server's signing secret is a file in its directory, and the setting is the directory.
 
 | Rule | |
 |---|---|
 | CONFIG-1 | A deployment is a YAML list of entries. A member that is not known, an entry with no id, and an id twice in one file are refused (`BadEntry`). A file with nothing in it has no entry. |
-| CONFIG-2 | A patch changes an entry by its id and adds one with a new id. The name stays unless the patch gives one; an object is laid over member by member; a list takes the place of a list; a patch can disable an entry. |
+| CONFIG-2 | A patch changes an entry by its id and adds one with a new id. The name stays unless the patch gives one; an object is laid over member by member; a list takes the place of a list; a patch can disable an entry. The settings stay under a patch that gives another name. |
 | CONFIG-3 | The patch beside the root is laid over it first, and then each patch that is named, in order. |
 | CONFIG-4 | A name is a plugin by an entry point of `tinderbox.plugins`, or by `module:Class`. What is not there, and what is no plugin, is refused. The settings of a plugin are the ones that its class is written with, also through a base of several plugins. `member("module:name")` gives any member of a module, for a setting that names a function. |
 | CONFIG-5 | Each entry is a plugin with its settings, under its id. Settings that do not fit and an entry that names no plugin are refused, with the id. An entry that is disabled is not mounted. A path in the settings is taken from the root of the kernel. |
@@ -175,6 +187,7 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 - **Only a task has the grace.** An undo that a plugin deferred, or the leaving of something that it entered, is awaited with no limit: one that never returns still makes the unmounting wait for ever.
 - **uvicorn and the kernel give up at the same moment.** The web server hands uvicorn the grace, rounded up to a whole second. Either uvicorn ends by itself or the kernel cancels it; both unmount.
 - **A plugin is trusted.** It runs in the process, with everything that the process can do. Nothing keeps it from a store or a secret.
+- **A patch cannot take a member of the settings away,** so it cannot put another plugin under an id whose settings the new plugin does not have: it disables the entry and adds another ("Patches"). The id that an operator sees is then another one.
 - **No bundles.** In DeepSeek's harness a package brings entries of its own, and the profile patches them. Here every entry is written in the root or a patch.
 - **Nothing checks that a plugin fits this version of Tinderbox.**
 - **Nothing enforces "no secret in a file".** It is a convention.

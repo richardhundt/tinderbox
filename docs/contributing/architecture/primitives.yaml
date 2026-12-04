@@ -21,8 +21,11 @@
 # or materially shape the primitive; `adrs: []` when none does. Every primitive
 # declares it. Link the current record, never a superseded one. Decision
 # records go in `adrs`, not `docs`. When you add or supersede a record, update
-# the matching entries in the same change. Nothing checks this file yet: there
-# is no command that fails on missing, superseded, or misplaced paths.
+# the matching entries in the same change. A test loads this file and holds
+# that each group is one of the groups and that each path is there
+# (tests/test_primitives.py); nothing fails on a superseded record yet.
+#
+# A `summary` is a folded text, `summary: >-`: a line of it may end in a colon.
 #
 # The shape is Richard's (2026-12-02, from an example of another project).
 # Which primitives there are, their groups and their code roots are Claude's
@@ -47,7 +50,7 @@ primitives:
   - id: rest-api
     group: surfaces
     name: HTTP surface (FastAPI)
-    summary:
+    summary: >-
       The knowledge service and the runtime over HTTP. OAuth2's password form
       to sign in, a bearer token on every other route, Pydantic models in and
       out. A deployment has the routes of what it names, among them the
@@ -64,7 +67,7 @@ primitives:
   - id: operator-cli
     group: surfaces
     name: Operator's commands
-    summary:
+    summary: >-
       What the operator of a deployment does from a shell, with no token.
       Makes a deployment, loads protocols, grants scopes, makes principals.
     code:
@@ -79,7 +82,7 @@ primitives:
   - id: knowledge-tools
     group: surfaces
     name: Knowledge tools for an agent
-    summary:
+    summary: >-
       The knowledge service as tools of the agent harness. Five tools that
       read, each answered through the scopes of the role whose turn it is.
     code:
@@ -91,7 +94,7 @@ primitives:
   - id: bridge
     group: surfaces
     name: Bridge from the log to the knowledge base
-    summary:
+    summary: >-
       Follows the host's log and writes, for each message that was sent, the
       facts that the deployment names, through the gate. Its place is a mark
       in the knowledge store, kept with the facts. At least once; what cannot
@@ -108,7 +111,7 @@ primitives:
   - id: identity
     group: access
     name: Principals, keys and tokens
-    summary:
+    summary: >-
       Who is asking, in which role. Principals with a key kept as its hash,
       the roles that each may act in, and a JWT for one role.
     code:
@@ -120,7 +123,7 @@ primitives:
   - id: gate
     group: access
     name: Scopes of a role
-    summary:
+    summary: >-
       The roles of the protocols that were loaded, and the scopes (noun:verb)
       granted to each. It knows no principal and nothing of what its scopes
       guard. A noun is an entity type, or somebody's own with its owner before
@@ -136,7 +139,7 @@ primitives:
   - id: knowledge-base
     group: knowledge
     name: Knowledge base
-    summary:
+    summary: >-
       Given an ontology, entities and their relationships, with no table for a
       type. Lists in PostgREST's syntax and a search by trigrams. It keeps its
       ontology.
@@ -149,7 +152,7 @@ primitives:
   - id: knowledge-service
     group: knowledge
     name: Knowledge service
-    summary:
+    summary: >-
       The knowledge base, the gate and identity together, with no HTTP and no
       store of its own. What a read and a write take of a role's scopes, the
       administration, and a deployment in a directory.
@@ -164,7 +167,7 @@ primitives:
   - id: runtime
     group: runtime
     name: Runtime of the protocols
-    summary:
+    summary: >-
       The log, the host and the fillers together, with no HTTP and no store of
       its own. A filler for each role, the dispatcher that asks them, and the
       tools that are offered to the roles which an agent fills. From outside:
@@ -181,7 +184,7 @@ primitives:
   - id: protocol-engine
     group: runtime
     name: Protocol and engine (flint-lang)
-    summary:
+    summary: >-
       The protocol document, the pure engine and the verifier. Used as a
       library from its own checkout; it says what a role may send, and nothing
       here says it a second time.
@@ -194,7 +197,7 @@ primitives:
   - id: host
     group: runtime
     name: Host
-    summary:
+    summary: >-
       The record of each role that it runs, as its log folded through the
       engine. Submits a filler's transaction and receives a message.
     code:
@@ -206,7 +209,7 @@ primitives:
   - id: dispatch
     group: runtime
     name: Dispatch, retry and parked turns
-    summary:
+    summary: >-
       Dispatch by the log. A role with a message enabled is asked; a turn that
       fails is tried again by a policy or parked for an operator.
     code:
@@ -220,7 +223,7 @@ primitives:
   - id: fillers
     group: runtime
     name: Role fillers and the turn
-    summary:
+    summary: >-
       What fills a role. A turn in, one transaction or nothing out. A function,
       and a person at a form.
     code:
@@ -233,7 +236,7 @@ primitives:
   - id: agent-harness
     group: runtime
     name: Agent harness (Pydantic AI)
-    summary:
+    summary: >-
       A language model fills a role. It works with tools that read, then its
       answer is decoded as one message that the engine allows. Its prompts are
       templates that a deployment replaces.
@@ -249,7 +252,7 @@ primitives:
   - id: decision-filler
     group: runtime
     name: Decision filler
-    summary:
+    summary: >-
       A decision model fills a role. It chooses the message and each value
       among enumerations, in one request.
     code:
@@ -262,7 +265,7 @@ primitives:
   - id: log
     group: storage
     name: Log
-    summary:
+    summary: >-
       A durable list of entries, each with an offset, that never change. A port
       with a SQLite log first.
     code:
@@ -274,7 +277,7 @@ primitives:
   - id: stores
     group: storage
     name: Store ports and SQLite stores
-    summary:
+    summary: >-
       Each piece that keeps state has a port, and a first store in a SQLite
       file of its own. Another database is another class with the methods of
       the port.
@@ -294,7 +297,7 @@ primitives:
   - id: kernel
     group: storage
     name: Kernel, plugins and the deployment file
-    summary:
+    summary: >-
       Mounts plugins in the order of the services that they need and provide,
       and undoes what each registered when it is unmounted. A deployment is a
       YAML list of entries with patches over it by id.
@@ -307,7 +310,7 @@ primitives:
   - id: package-kinds
     group: storage
     name: Pieces, services and surfaces
-    summary:
+    summary: >-
       The three kinds of package and what each may import. Nothing imports
       upward, and a service and a surface keep no store.
     code:

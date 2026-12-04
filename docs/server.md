@@ -174,6 +174,29 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 | `POST /principals/{name}/key` | Another key | `identity.principals:write` |
 | `PUT`, `DELETE /principals/{name}/roles` | Bind and unbind | `identity.principals:write` |
 
+**The body of `POST /batch`** is a list of changes, applied in order, and the answer is 204. A change is an object with `op`:
+
+```json
+[
+  {"op": "put",    "type": "Customer", "properties": {"customer_id": "C-1", "name": "Ada"}},
+  {"op": "merge",  "type": "Order",    "properties": {"order_id": "O-9", "total": "89.90"}},
+  {"op": "patch",  "type": "Order",    "id": "O-9", "properties": {"note": null}},
+  {"op": "link",   "source": {"type": "Order", "id": "O-9"}, "type": "placed_by", "target": {"type": "Customer", "id": "C-1"}},
+  {"op": "unlink", "source": {"type": "Order", "id": "O-8"}, "type": "placed_by", "target": {"type": "Customer", "id": "C-1"}},
+  {"op": "delete", "type": "Order",    "id": "O-8"}
+]
+```
+
+| `op` | Its members | What it does |
+|---|---|---|
+| `put` | `type`, `properties`, the identity among them | Makes the entity, or replaces each of its properties |
+| `merge` | `type`, `properties`, the identity among them | Sets those properties, and makes the entity when it is not there |
+| `patch` | `type`, `id`, `properties` | Sets those properties of an entity that is there; `null` unsets one |
+| `delete` | `type`, `id` | Removes the entity, and each link from it and to it |
+| `link`, `unlink` | `source` and `target`, each `{type, id}`; `type`, the relationship | Adds or removes a link |
+
+A member that a change does not have is refused. The OpenAPI document of a running deployment has each as a named model (REST-11).
+
 | Status | When | The error |
 |---|---|---|
 | 401, with `WWW-Authenticate: Bearer` | No token, no good token, a wrong name or key | `BadToken`, `BadCredentials` |

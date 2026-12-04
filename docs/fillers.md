@@ -189,7 +189,7 @@ A template can name `role`, `protocol`, `brief`, `record`, `tools` (whether the 
 | AGENT-13 | A model that gives no message is asked again under the dispatcher's policy, and then its turn is parked ([host.md](host.md), "A turn that failed"). |
 | AGENT-14 | The errors of the filler are of two kinds, `TRANSIENT` and `PERMANENT`. A request that the endpoint refuses is permanent: over the wire, a 401 parks the turn at the first ask. |
 
-On the wire the schema of the decision is in Pydantic AI's form for one of several outputs: `{"result": {"kind": "Approve", "data": {...}}}`, where `data` is the transaction as flint-lang's schema has it.
+On the wire the schema of the decision is in Pydantic AI's form for one of several outputs: `{"result": {"kind": "Approve", "data": {...}}}`, where `data` is the transaction as flint-lang's schema has it. That is the form for two messages or more. When the role can send one message in its turn there is one output, which Pydantic AI does not wrap: the answer is the transaction itself, `{"protocol": "sha256:...", "message": "Patch1", "keys": {...}, "out": {...}}`, with no `result` around it. A model behind an endpoint is told the schema and need not know; a function model of a test reads which of the two it was given from `output_object` of the request's parameters.
 
 ### When a turn fails
 

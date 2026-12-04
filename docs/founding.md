@@ -661,6 +661,26 @@ Richard, of the people at a page: "I thought an operator would be viewing the UI
 
 **Not built:** a `*` within an owner; the cookie and the scopes in the OpenAPI document; who may submit as a role is still the host's own question.
 
+## Kindling's second iteration, and seven of its findings answered (2026-12-04)
+
+Richard: "Start Kindling iteration 2". The scope was Claude's reading of what he had said (`apps/kindling/docs/iteration-2.md`): the people at the page keep their roles of the protocol and hold `runtime.log:read`; the worker is an agent with the knowledge tools, laid over the function by a patch that is given by name; a project's makeup, its components and its documents by their sections, is in the knowledge base, and Tinderbox is the first project. The sub-agent built it with no blocker and left nine notes, 007 to 015. It asked no model. Claude then ran the agent's deployment by hand against a model, in a browser: two passes of one task, 18 requests, and each message on the open page with no reload.
+
+On Richard's "Fix the seven", the notes that needed no decision:
+
+| Note | What was wrong | What Tinderbox got |
+|---|---|---|
+| 008 | `docs/contributing/architecture/primitives.yaml` was not read by a YAML parser: a `summary` was a plain text over several lines, and two of them had a line that ends in a colon. Claude's fault. | Each `summary` is a folded text, `>-`, and `tests/test_primitives.py` loads the file and holds its groups and its paths. |
+| 013 | `docs/runtime.md`, "Known limits", still said that a session is not built. Claude's fault. | The two limits say what is so. The limit beside them, "no scope on the runtime's routes", is now "on a role's own turns". |
+| 007 | A patch that names another plugin for an id keeps the settings that are there, and no document said so. | `docs/kernel.md`, "Patches", with what a deployment does instead; CONFIG-2 says it and its test holds it; a known limit. The behaviour is as it was. |
+| 010 | Only a model's key comes from the environment. | `docs/runtime.md`, "The model of an entry": a machine's endpoint goes in a patch that is given by name. No `url_env`. |
+| 011 | With one message that a role can send, the decision is not in the form that the document gave. | A sentence in `docs/fillers.md`. |
+| 014 | The arguments of the knowledge tools were in the source alone. | `docs/tools.md`: the arguments, the direction of `incoming`, and what comes back. |
+| 015 | The form of a change in `POST /batch` was in no document. | `docs/server.md`: an example, and the members of each change. |
+
+**Two notes are Richard's to decide.** 009: an entity whose id has a slash cannot be read by `GET /entities/{type}/{id}`; either the route takes the id as a path, or the document says that such an id is read by a list. 012, with 003: a page that shows one enactment reads the whole log from its start, because the stream has no filter and `GET /record` is the role's own record.
+
+**Run.** `tests/kernel`, `tests/test_primitives.py` and `tests/test_pieces.py`: 25 tests; pyright finds nothing in what changed. The example of a batch in `docs/server.md` was read by the models of a change. Lines: no line of source changed. Tests: 8 lines added to CONFIG-2's test, and one new file of 47 lines. The rest is documents.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

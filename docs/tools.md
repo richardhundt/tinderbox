@@ -13,13 +13,29 @@ service = KnowledgeService.open("kb")
 support = AgentFiller(refund, model, toolsets=[KnowledgeTools(service)])
 ```
 
-| Tool | What the model gets |
+| Tool | Its arguments | What the model gets |
+|---|---|---|
+| `knowledge_types` | None | The types that its role may read, with their properties, the relationships between them, and the enumerations that they use. The model is told to call this first. |
+| `knowledge_get` | `type`, `id` | One entity, by its type and its id. |
+| `knowledge_find` | `type`; `query`, an object of PostgREST's conditions with `order`, `limit`, `offset` and `select`. With no `query`: the first entities by their id, `limit` of the plugin at most (20). | The entities of one type. |
+| `knowledge_search` | `text`; `type`, to look in one type only; `limit`, 10 unless given | Entities by a text: a part of one, or one with a mistake in it. Each with its `score`. |
+| `knowledge_neighbours` | `type`, `id`; `relationship`, which must be named; `incoming`, false unless given | The entities one link away: the ones that this entity links to, or with `incoming` the ones that link to it. |
+
+A relationship has a direction, from its source to its target, and `incoming` says which end the entity is. With `placed_by` from an order to its customer:
+
+```python
+knowledge_neighbours(type="Order", id="O-9", relationship="placed_by")                      # the customer of the order
+knowledge_neighbours(type="Customer", id="C-1", relationship="placed_by", incoming=True)    # the orders of the customer
+```
+
+| Tool | What comes back |
 |---|---|
-| `knowledge_types` | The types that its role may read, with their properties, the relationships between them, and the enumerations that they use. The model is told to call this first. |
-| `knowledge_get` | One entity, by its type and its id. |
-| `knowledge_find` | The entities of one type, by conditions in PostgREST's syntax. |
-| `knowledge_search` | Entities by a text: a part of one, or one with a mistake in it. |
-| `knowledge_neighbours` | The entities one link away, in either direction. |
+| `knowledge_get` | An entity: `{"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Ada"}}`. A property that is not set is not there. |
+| `knowledge_find`, `knowledge_neighbours` | A list of entities in that form. |
+| `knowledge_search` | A list of `{"entity": {...}, "score": 0.6}`: the share of the text's trigrams that one property has, 1 for the whole text. |
+| `knowledge_types` | `{"types": [...], "relationships": [...], "enumerations": {...}}`, as the ontology has them, of what the role may read. |
+
+A model is told the arguments by each tool's schema. They are written here for whoever writes a prompt about which relationship to follow, or scripts a model in a test.
 
 As a plugin, in a deployment file:
 

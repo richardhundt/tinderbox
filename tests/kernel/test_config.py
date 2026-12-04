@@ -75,6 +75,14 @@ def test_config_2_a_patch_changes_an_entry_by_its_id_and_adds_one_with_a_new_id(
     # A patch can name another plugin for an id, and can disable an entry.
     again = patched(after, [Entry(id="desk", name="kernel_plugins:StorePlugin"), Entry(id="store", disabled=True)])
     assert again[1].name == "kernel_plugins:StorePlugin" and again[0].disabled is True and again[0].config == after[0].config
+    # The settings stay under a patch that gives another name: a member of the plugin before is enough to refuse the entry.
+    swapped = patched(root, [Entry(id="store", name="kernel_plugins:DeskPlugin")])
+    assert swapped[0].config == root[0].config
+    with pytest.raises(BadEntry, match="the settings of 'store' .* do not fit"):
+        plugins(swapped)
+    # What a deployment does instead: the entry is disabled, and another id has the other plugin.
+    instead = plugins(patched(root, [Entry(id="store", disabled=True), Entry(id="till", name="kernel_plugins:DeskPlugin")]))
+    assert list(instead) == ["desk", "till"]
 
 
 def test_config_3_the_patch_beside_the_root_is_laid_over_it_and_then_each_patch_that_is_named(tmp_path: Path) -> None:
