@@ -7,6 +7,7 @@ goes over HTTP, to a server on this machine that the test started.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable, Iterator
@@ -566,3 +567,14 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
     heard.clear()
     await AgentFiller(refund, Script(says("Work."), sends("Approve", APPROVE)).model, observe=observe, events=Quiet())(turn)
     assert "text system" not in told(heard) and "text user" in told(heard)
+
+    # Who observes may be a coroutine function: it is awaited, so the model is asked again when it has been told.
+    order: list[str] = []
+
+    async def slowly(of: Any, event: Any) -> None:
+        await asyncio.sleep(0)
+        order.append(event["type"])
+
+    script = Script(lambda info: order.append("request") or says("Work."), lambda info: order.append("request") or sends("Approve", APPROVE)(info))
+    await AgentFiller(refund, script.model, observe=slowly)(turn)
+    assert order.index("STEP_STARTED") < order.index("request") and order[-1] == "STEP_FINISHED" and order.count("request") == 2

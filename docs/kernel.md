@@ -47,6 +47,7 @@ python -m tinderbox.kernel run tinderbox.yml      # mount, run until a task ends
 | **Service** | A thing that one plugin provides and others need, named by its type: `KnowledgeService`, `RestApp` | A service on the context |
 | **Plugin** | A class that says what it needs and provides, has settings of a type of its own, and has one step, `mount` | A plugin, with what it injects |
 | **Context** | What a plugin is handed. What it does through it is undone when the plugin is unmounted. | `ctx`, with its effects |
+| **Event** | How the parts signal each other: a plugin listens, and whoever owns a thing fires its events, to tell, to ask, or to let a listener put itself around what it does ("Events", below) | `ctx.on`, and the five ways of firing |
 | **Kernel** | Mounts the plugins in the order of what they need, tells each when all are mounted, and starts their tasks. Stopping is the reverse: the tasks end, then the plugins are unmounted. | The loader |
 | **Deployment file** | A YAML list of entries: `id`, `name`, `config`. A root, with patches over it by id. | `cordis.yml` and `cordis.patch.yml` |
 
@@ -89,8 +90,75 @@ It is a piece: `tinderbox.kernel` imports no other package of Tinderbox, and no 
 | KERNEL-7 | A kernel can be started again after it stopped. A service is provided once at a time. |
 | KERNEL-8 | Stopping does not wait for ever. A task that does not end within the grace of being asked to is cancelled, and that is logged as a warning: a `stop` that does nothing, and a `stop` that never returns. A task that does not end when it is cancelled is left after the same time, logged as an error. The rest is unmounted all the same. |
 | KERNEL-9 | A plugin is told when every plugin is mounted, in the order of mounting and before any task starts; the call may be a coroutine. What it did then is undone at unmount. A call that fails is as a mount that fails: no task starts, everything is unmounted, and the error is raised. A call is made once for each start. |
+| KERNEL-10 | A listener hears the events of one class, in the order of listening, or before the others with `prepend`, until it is taken away. One that is taken away while an event is told does not keep the next from hearing. |
+| KERNEL-11 | `emit` tells each listener and awaits nothing: a coroutine function is refused, and what a listener raises is raised. `parallel` tells each listener whatever another raised, awaits what they return together, and raises what was raised as one group. |
+| KERNEL-12 | `serial` and `bail` ask in order until one answers with something other than `None` or `False`: that is the answer, and the rest are not asked. `serial` awaits; `bail` does not. |
+| KERNEL-13 | A waterfall puts each listener around the next, the first outermost, and the last around what would have been done. A listener hands on the event or another in its place, changes what comes back, or does not go on, and then nothing after it runs. With no listener it is what would have been done and nothing else. |
+| KERNEL-14 | A plugin listens through its context until it is unmounted. The plugins of a kernel have one set of events, and to listen needs no service. |
+| KERNEL-15 | A mount that fails leaves no listener. |
 
 **The grace** (Richard, 2026-12-02: "Do that", of a grace period with a default of ten seconds). `Kernel(plugins, grace=10.0)`, or `--grace` from a shell. It came from a question of his: two deliberate breaks had been left out because they hung, and looking at why showed that the real kernel would wait for ever for a task whose `stop` did not end it. The web server was such a case: uvicorn waits for an open request with no limit unless it is given one, and a stream of events never ends.
+
+## Events
+
+How the parts of a deployment signal each other. Richard, 2026-12-04, had asked how the plugins of Cordis "interact with each other and whether there was any sort of signalling/interception so that a plugin can change the behaviour of an existing part of the application", and then: "make a pass over the plugin machinery ... consolidate the signaling". Claude read Cordis's sources for it (`events.ts`, `reflect.ts`, `context.ts`, `service.ts`, version 4.0.5 as DeepSeek's harness installs it, MIT). Nothing of them is copied.
+
+```python
+@dataclass(frozen=True)
+class TurnParked:                      # an event is an object; its class names it
+    parked: Parked
+
+class Pager(Plugin):
+    async def mount(self, ctx: Context) -> None:
+        ctx.on(TurnParked, self.page)  # until this plugin is unmounted
+
+await events.parallel(TurnParked(parked))      # whoever owns the event fires it
+```
+
+Whoever owns a thing fires its events, and says how by the way it fires. The five ways are Cordis's, by Cordis's names:
+
+| Way | What it does | For |
+|---|---|---|
+| `emit` | Every listener, in order. Nothing is awaited. | Telling, from code that cannot wait |
+| `parallel` | Every listener; what they return is awaited together. Each is told whatever another raised. | Telling |
+| `serial` | In order, each awaited, until one answers | Asking |
+| `bail` | In order, nothing awaited, until one answers | Asking, from code that cannot wait |
+| `waterfall` | Each listener is around the next, and the last is around what the owner would have done | Changing what is there |
+
+A listener of a waterfall is handed the event and `next`:
+
+```python
+async def around(asking: Asking, next: Next) -> Any:
+    given = await next()                         # the rest, and at last what the owner would have done
+    return given                                 # or something else; or do not call next at all
+```
+
+**To listen is not to intercept.** The first two ways tell, and Tinderbox's own plugins use those: the recorder of trajectories hears what the agents do, and a stream ends when the app says that it closes. A waterfall is how a plugin changes what another part does. Tinderbox has one such event, `Asking`, around each ask of a filler ([runtime.md](runtime.md)), and no listener of its own for it: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9). Richard: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
+
+**What there is of Cordis, and what was left out.**
+
+| In Cordis's source | Here |
+|---|---|
+| `ctx.on(name, listener, {prepend})`, removed when the plugin unloads; `once` | `ctx.on(Class, listener, prepend=)`, removed at unmount; `Events.once` |
+| An event is a name, typed by an interface that plugins add to | An event is an object of a class of its owner's: a dataclass |
+| `emit`, `parallel`, `serial`, `bail`, `waterfall`, chosen by whoever fires | The same five. `emit` and `bail` refuse a coroutine function, where Cordis lets its promise go. |
+| In a waterfall, `next()` takes nothing, and a listener changes the arguments in place | `next()` or `next(another)`: an event is not changed in place |
+| A second provider of a service **in one scope is an error** ("has been registered at"). A service is swapped by a scope of its own (`ctx.isolate`), or because services come and go while it runs, and whoever injects one is then started again. | Two providers are a `Clash`, as before. Nothing comes or goes while the kernel runs, and there are no scopes. |
+| Reading a service is itself a waterfall (`internal/get`), so a plugin can put itself around any service | Not built |
+| `ctx.intercept(name, config)`: settings for a service within a scope | Not built: a patch of the deployment file changes settings |
+| Events about the framework itself: a listener registered, an event fired, a plugin's state | Not built |
+| A filter on who hears an event, by scope | Not built |
+
+**Which of Tinderbox's own hooks became events** (2026-12-04), and which did not:
+
+| Before | Now |
+|---|---|
+| `Runtime.tell(function)` | `TurnParked`, fired with `parallel` |
+| `Runtime.observe(observer)`, with `event` and `ended` | `AgentEvent` and `AskEnded`, fired with `parallel`, quietly: what a listener raises fails no turn |
+| `RestApp.closing(function)`, `RestApp.close()` | `AppClosing`, fired with `emit` by the web server |
+| Nothing | `Asking`, a waterfall around each ask of a filler |
+| `Toolsets.offer`, `Runtime.fill`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | As they were. Each is a list of things that a plugin adds to a service, and not a signal: Cordis keeps such lists in its services too. |
+| `ctx.ready` | As it was: it is the kernel's own order of starting. |
 
 ## A deployment file
 
@@ -188,6 +256,8 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 - **uvicorn and the kernel give up at the same moment.** The web server hands uvicorn the grace, rounded up to a whole second. Either uvicorn ends by itself or the kernel cancels it; both unmount.
 - **A plugin is trusted.** It runs in the process, with everything that the process can do. Nothing keeps it from a store or a secret.
 - **A patch cannot take a member of the settings away,** so it cannot put another plugin under an id whose settings the new plugin does not have: it disables the entry and adds another ("Patches"). The id that an operator sees is then another one.
+- **No scopes, and nothing comes or goes while the kernel runs:** no `isolate`, no `intercept`, no event about the kernel itself, and no listener around the reading of a service ("Events").
+- **One waterfall in Tinderbox:** `Asking`. Nothing is around a tool call, a request to a model, a send by a person or an HTTP request but Starlette's middleware.
 - **No bundles.** In DeepSeek's harness a package brings entries of its own, and the profile patches them. Here every entry is written in the root or a patch.
 - **Nothing checks that a plugin fits this version of Tinderbox.**
 - **Nothing enforces "no secret in a file".** It is a convention.

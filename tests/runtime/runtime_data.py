@@ -28,7 +28,7 @@ from tinderbox.fillers import TurnContext
 from tinderbox.host import Filler, StateStore, Turn
 from tinderbox.kernel import Context, Plugin, PluginConfig
 from tinderbox.log import Log
-from tinderbox.runtime import AgentRole, DecisionRole, ProtocolRuntime, Runtime, Toolsets
+from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, Toolsets
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT = ROOT / "examples" / "returns-desk" / "refund.protocol.json"
@@ -269,6 +269,19 @@ class Offers(Plugin[OffersConfig]):
     async def mount(self, ctx: Context) -> None:
         tools: FunctionToolset[TurnContext] = FunctionToolset([stock])
         await ctx.enter(ctx.get(Toolsets).offer(self.config.roles, tools))
+
+
+HEARD: list[str] = []
+"""The role of each ask that ``Hears`` was told of."""
+
+
+class Hears(Plugin):
+    """A plugin of a deployment that listens to an event of the runtime,
+    through its context.  It needs nothing: an event is listened to, and
+    no service is asked for."""
+
+    async def mount(self, ctx: Context) -> None:
+        ctx.on(AskEnded, lambda event: HEARD.append(event.asked["role"]))
 
 
 CLOSED: list[str] = []

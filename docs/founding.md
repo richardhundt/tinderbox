@@ -726,7 +726,35 @@ Richard had another model read Cordis for how plugins signal each other and chan
 
 Claude said that middleware around the sending of a message is what the principles forbid, a refusal between a message that is enabled and its entry, and that the question was where it is allowed. Richard: "Allowed everywhere. As Larry Wall said 'Perl doesn't have an infatuation with enforced privacy. It would prefer that you stayed out of its living room because you weren't invited, not because it has a shotgun.' What I mean is, if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
 
-So the rule is about what Tinderbox itself does, and not about what a plugin may do. Tinderbox's own pieces add no refusal on the way of a message; a plugin of a deployment may put itself anywhere, and answers for it. Tripwires 2 and 3 in `PRINCIPLES.md` are written as if nothing may; their words are Richard's to change. Nothing is built: the kernel has no events yet, and the four hand-written places to register are the first thing that one event of the kernel would replace.
+So the rule is about what Tinderbox itself does, and not about what a plugin may do. Tinderbox's own pieces add no refusal on the way of a message; a plugin of a deployment may put itself anywhere, and answers for it. Tripwires 2 and 3 in `PRINCIPLES.md` were written as if nothing may. Richard, the same day: "I think we can separate kernel features, from Tinderbox's own implementation. Tinderbox itself doesn't need to use interceptions, but someone building an app like Kindling might want to have the flexibility." On his "Yes, put it in": principle 13, "the kernel offers; Tinderbox's own pieces abstain"; tripwires 2 and 3 are about Tinderbox's own code; and tripwire 9 asks whether a part of Tinderbox's own needs an interception to work. To listen is not to intercept: the bridge and the recorder hear, and change nothing on a message's way. One case of Tinderbox's own still trips tripwire 2 as it is written: the `session` plugin refuses a write by cookie from a page that is not trusted. Nothing is built: the kernel has no events yet, and the four hand-written places to register are the first thing that one event of the kernel would replace.
+
+## Events in the kernel, and the hand-written hooks moved onto them (2026-12-04)
+
+Richard: "Then make a pass over the plugin machinery. Don't take Sonnet's words as final. Check the Cordis sources yourself to understand how these features work. Then consolidate the signaling as you suggested accordingly, perhaps looking for opportunity to use that for the Pydantic AI trajectory recording (which is what lead me to investigate this in the first place)."
+
+**What Cordis's source says** (version 4.0.5, as DeepSeek's harness has it; MIT; nothing copied). The other model's account of the events was right: a listener by `ctx.on`, removed when its plugin unloads, and five ways of firing that whoever fires chooses, `emit`, `parallel`, `serial`, `bail` and `waterfall`. Its account of services was not: it said that a second provider takes the place of the first. `reflect.ts` raises an error for a second provider in one scope ("has been registered at"). A service changes hands by a scope of its own (`ctx.isolate`), or because services come and go while Cordis runs and whoever injects one is started again; and reading a service is itself a waterfall (`internal/get`), which is the way to put oneself around one.
+
+**What Claude had said that was not so:** that `tell`, `attach`, `offer` and `observe` were four versions of one thing. Two are signals, `tell` and `observe`. `attach` and `offer` are lists that a plugin adds to, as `include` and `fill` are, and Cordis keeps such lists in its services too. They stay.
+
+**What is there** ([kernel.md](kernel.md), "Events"; KERNEL-10 to 15). `tinderbox.kernel.Events`, with the five ways; a plugin listens with `ctx.on(Class, listener)` until it is unmounted, and fires with `ctx.events`. An event is an object of a class of its owner's.
+
+| Was | Is |
+|---|---|
+| `Runtime.tell` | `TurnParked` |
+| `Runtime.observe` and the `Observer` | `AgentEvent`, `AskEnded`; the recorder of trajectories listens to them |
+| `RestApp.closing`, `RestApp.close` | `AppClosing` |
+| Nothing | `Asking`: a waterfall around each ask of a filler. Tinderbox has no listener for it (principle 13, tripwire 9). RUNTIME-12. |
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| An event is named by its class, not by a text. | As a service is. A listener is typed, and an owner's events are found in its module. |
+| `emit` and `bail` refuse a coroutine function. | Cordis lets the promise go; in Python what a coroutine function returned would never run. |
+| `next` takes another event. | Cordis's listeners change the arguments in place; an event here is not changed in place. |
+| One waterfall, `Asking`, and none around a tool call or a request to a model. | It is the dispatch, which Richard named. Pydantic AI has hooks around a tool call and a request, which could be fired as events; nobody needs them yet. |
+| No scopes, no service that comes or goes, no event about the kernel itself. | The kernel mounts at start and unmounts at stop (a choice of 2026-12-02), and has no tree of plugins. |
+| What a listener of `TurnParked` raises ends the run, as one group. | As a function of `tell` did; an operator who cannot be told should be noticed. |
+
+**Run.** 408 tests of Tinderbox, and Kindling's 12; pyright finds nothing. Thirty-one deliberate breaks: 28 failed a test at once, and three showed an assertion that was missing and fail one now.
 
 ## How decisions are kept
 

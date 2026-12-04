@@ -5,7 +5,7 @@ called with the turn and one event, for each thing that the model was
 sent and each thing that it answered.  An event is one of AG-UI's, as
 JSON: the words that a page for agents already reads.
 
-    def heard(turn: Turn, event: Mapping[str, Any]) -> None: ...
+    async def heard(turn: Turn, event: Mapping[str, Any]) -> None: ...
     support = AgentFiller(protocol, model, observe=heard)
 
 ``AgUi`` makes the events.  A text is three events, a start, the whole
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal
 
 from ag_ui.core import (
@@ -45,9 +45,10 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart,
 
 from tinderbox.fillers.turns import Turn
 
-Observe = Callable[[Turn, Mapping[str, Any]], None]
+Observe = Callable[[Turn, Mapping[str, Any]], Awaitable[None] | None]
 """Who is told of each thing that an agent does in a turn: the turn, and
-one event of AG-UI as JSON."""
+one event of AG-UI as JSON.  It may be a coroutine function, and is
+awaited then: the model is asked again when it has been told."""
 
 REFUSED = "refused"
 """The name of the custom event for a decision that the engine did not

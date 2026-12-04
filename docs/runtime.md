@@ -180,7 +180,7 @@ await runtime.operating(held).consumers()     # how far each consumer of the log
 | `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
 | `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
 | `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
-| `runtime.observe(observer)` | Names who is told what the agents do in a turn and what came of each ask, until the block is left: the recorder of trajectories, for one. An observer that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). `runtime.observed` is what the filler of an agent is handed. |
+| `runtime.events` | Where the runtime fires its events ([kernel.md](kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). `Asking`: a waterfall around each ask of a filler, with no listener of Tinderbox's own. |
 | `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
 
 A role that has a filler can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.
@@ -236,7 +236,7 @@ A token for a role that is no role of a protocol here is 403, in the runtime's w
 
 ## The operator
 
-A turn that failed is asked again under the retry policy, or parked ([host.md](host.md)). The runtime writes a line `PARKED Refund/support {...}` at the level of an error, and calls each function that `tell` was given.
+A turn that failed is asked again under the retry policy, or parked ([host.md](host.md)). The runtime writes a line `PARKED Refund/support {...}` at the level of an error, and fires `TurnParked`.
 
 ```bash
 python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
@@ -329,11 +329,12 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | RUNTIME-4 | It keeps nothing: a runtime made on the same log, with nothing of the one before, goes on to the end. An ask that is cut off wrote nothing, and is made again. |
 | RUNTIME-5 | A stop waits for the ask that is open, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
 | RUNTIME-6 | A runtime that runs has the fillers that it began with: one more is `Running`, and so is a second run. When the run has ended, a role is given a filler and it runs again. |
-| RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each function of `tell`, which may be a coroutine. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
+| RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each listener of `TurnParked`, which may be a coroutine function. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
 | RUNTIME-8 | An error of a filler that the policy does not name ends the run and is raised. Nothing is written for it, and the runtime can run again. |
 | RUNTIME-9 | Each ask is one step that a subclass changes. By default a failed ask, an answer that the engine does not accept, and a parked turn are each a line, with the role by its name. |
 | RUNTIME-10 | From a shell, for a deployment that does not run: the parked turns, each with its role by its name, and the release of one. What is not parked, keys that are no object, a role and a log that are not there are said. With the state file of the deployment, the parked turns are read from it and a release is written to it; a state of another log is said. |
 | RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
+| RUNTIME-12 | The runtime fires its events: what came of each ask, and `Asking` as a waterfall around each ask of a filler. A listener that goes on changes nothing; one that hands another turn on has the filler asked with it; one that does not go on keeps the filler from being asked, and nothing is sent; one that answers in the filler's place has its answer submitted. |
 | OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
 | ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
 | ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
@@ -344,6 +345,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | ROLE-7 | `decision` is made with the ontology, the threshold and the settings of its entry, and its model is at the endpoint of the entry. |
 | ROLE-8 | The plugins are named by entry points, and the plan puts them in order from what each needs. |
 | ROLE-9 | `sqlite-state` provides the state of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A deployment that starts again finds its state level with its log, with the same rows; with the file deleted, the next start makes it again from the log. A state that is not of the log starts nothing, and a file that is no state is refused. `memory-state` keeps the rows in the process. |
+| ROLE-10 | Under the kernel the runtime fires among the kernel's events, and a plugin listens through its context, whatever the order of the entries, until it is unmounted. |
 | ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
 | ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
 | ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
@@ -421,7 +423,7 @@ One run of one model. A stop in the middle and a start again were not done by ha
 | **The stream is of the log, and waits for no consumer.** | See "What a nudge does not promise". Richard was shown the other way, `?behind=bridge`, and said "Build it" of this one, 2026-12-03. |
 | **With `runtime.log:read` a role sees each entry; without it, its own.** | The runtime's rule for a role is that it sees its own record and nothing of another role; the stream keeps it. The cost: a role's offsets have gaps, which say that other entries exist. |
 | **No filter by kind or protocol.** | The reader filters. A role's token narrows already. The cost: an operator's reader that wants one kind is sent all. |
-| **The web server tells the app before it stops.** | A stream is a request that does not end, and uvicorn waits for an open request for its whole grace. `RestApp.closing` names what to call; the feed's `stop` is one. The cost: whoever serves the app in another way calls `RestApp.close()` too. |
+| **The web server tells the app before it stops.** | A stream is a request that does not end, and uvicorn waits for an open request for its whole grace. The web server fires `AppClosing`, and the plugin of a stream listens and stops its feed. The cost: whoever serves the app in another way fires it too. |
 | **The model of an event is written into the OpenAPI document by hand.** | FastAPI names the model of a streamed item only when the item has no `id`. The cost: a few lines in `rest/events.py`, built from the model `EntryEvent`, so that the two cannot differ. |
 | **Loading a protocol into the gate stays the operator's command.** | The runtime and the knowledge service do not know each other. The cost: a deployment with both has the protocol named twice, once in its file and once at `python -m tinderbox.service load`. |
 

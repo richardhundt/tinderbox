@@ -261,7 +261,6 @@ primitives:
     code:
       - src/tinderbox/trajectory/
       - src/tinderbox/runtime/trajectory.py
-      - src/tinderbox/runtime/observing.py
       - src/tinderbox/fillers/observing.py
       - src/tinderbox/rest/trajectories.py
     docs:
@@ -320,8 +319,10 @@ primitives:
     name: Kernel, plugins and the deployment file
     summary: >-
       Mounts plugins in the order of the services that they need and provide,
-      and undoes what each registered when it is unmounted. A deployment is a
-      YAML list of entries with patches over it by id.
+      and undoes what each registered when it is unmounted. Events are how the
+      parts signal each other: a plugin listens, and an owner fires to tell,
+      to ask, or to let a listener put itself around what it does. A
+      deployment is a YAML list of entries with patches over it by id.
     code:
       - src/tinderbox/kernel/
     docs:

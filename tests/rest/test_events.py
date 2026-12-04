@@ -25,7 +25,7 @@ from test_turns import begun, desk, keys  # noqa: F401  (``keys`` is a fixture)
 
 from tinderbox.kernel import Entry, Kernel, Unmet, plugins
 from tinderbox.log import Log
-from tinderbox.rest import EventRoutes, RestApp, WebServer, events
+from tinderbox.rest import AppClosing, EventRoutes, RestApp, WebServer, events
 from tinderbox.runtime import Feed, Runtime
 
 Headers = dict[str, dict[str, str]]
@@ -205,13 +205,8 @@ async def test_event_7_the_plugin_and_a_deployment_that_stops_ends_each_open_str
     # Unmounted: the route and the feed are taken away, and the feed gives nothing more.
     assert rest.routers == [] and rest.services == {}
     assert [kept async for kept in feed.follow(0)] == []
-    # What is called when the app closes is called for as long as its block lasts, and not after.
-    calls: list[str] = []
-    with rest.closing(lambda: calls.append("closed")):
-        rest.close()
-        rest.close()
-    rest.close()
-    assert calls == ["closed", "closed"]
+    # The plugins that listened for the closing of the app do not listen any more.
+    assert kernel.events.listeners(AppClosing) == []
 
     # Without the app or the runtime there is no stream.
     for missing, said in (("rest", "RestApp"), ("runtime", "Runtime")):

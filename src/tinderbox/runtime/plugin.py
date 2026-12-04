@@ -59,6 +59,7 @@ from tinderbox.host import Filler, MemoryState, RetryPolicy, SqliteState, StateS
 from tinderbox.kernel import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime.runtime import Runtime, protocol_of
+from tinderbox.runtime.signals import AgentEvent, AskEnded
 from tinderbox.runtime.toolsets import Toolsets
 from tinderbox.runtime.trajectory import Recorder
 from tinderbox.trajectory import SqliteTrajectories, Trajectories
@@ -165,6 +166,8 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
 
     async def mount(self, ctx: Context) -> None:
         runtime = self.runtime(ctx.get(Log), ctx.get(StateStore), [protocol_of(ctx.root / path) for path in self.config.protocols])
+        # The runtime fires its events among the kernel's, so that a plugin listens to them.
+        runtime.events = ctx.events
         ctx.provide(Runtime, runtime)
         ctx.provide(Toolsets, Toolsets(runtime))
         ctx.spawn(runtime.run, stop=runtime.stop)
@@ -409,7 +412,8 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
             logger.warning("%s runs were open when the deployment last stopped: each is ended as cut off", left)
         recorder.prune()
         ctx.provide(Recorder, recorder)
-        await ctx.enter(runtime.observe(recorder))
+        ctx.on(AgentEvent, recorder.heard)
+        ctx.on(AskEnded, recorder.ended)
 
     def store(self, path: Path) -> Trajectories:
         """The trajectories in the file at *path*, which is made when it

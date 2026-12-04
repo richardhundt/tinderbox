@@ -32,6 +32,7 @@ their errors.  Nothing imports it.
 from tinderbox.rest.app import app_over, create_app
 from tinderbox.rest.browser import CrossSite, NotAnOrigin, Origins, Sessions
 from tinderbox.rest.plugin import (
+    AppClosing,
     Cors,
     CorsConfig,
     EventRoutes,
@@ -52,6 +53,7 @@ from tinderbox.rest.plugin import (
 )
 
 __all__ = [
+    "AppClosing",
     "Cors",
     "CorsConfig",
     "CrossSite",

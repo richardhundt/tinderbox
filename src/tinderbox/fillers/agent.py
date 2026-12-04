@@ -25,6 +25,7 @@ gave the tool.
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -138,25 +139,27 @@ class AgentFiller(ModelFiller):
         told in the step and what each node shows: what the model is sent,
         and what it answered.  The model is
         asked as it was, and not as a stream."""
-        self.told(context, self.events.started(step, self.prompts.instructions(context)))
+        await self.told(context, self.events.started(step, self.prompts.instructions(context)))
         try:
             async with agent.iter(prompt, deps=context, **given) as run:
                 async for node in run:
                     if Agent.is_model_request_node(node):
-                        self.told(context, self.events.asked(node.request))
+                        await self.told(context, self.events.asked(node.request))
                     elif Agent.is_call_tools_node(node):
-                        self.told(context, self.events.answered(node.model_response))
+                        await self.told(context, self.events.answered(node.model_response))
             if run.result is None:
                 raise UnexpectedModelBehavior("the run ended with no result")
             return run.result
         finally:
-            self.told(context, self.events.finished(step))
+            await self.told(context, self.events.finished(step))
 
-    def told(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
+    async def told(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
         """Tell who observes of *events*, in order."""
         if self.observe is not None:
             for event in events:
-                self.observe(context.turn, as_json(event))
+                given = self.observe(context.turn, as_json(event))
+                if inspect.isawaitable(given):
+                    await given
 
     # -- work --------------------------------------------------------------------------
 

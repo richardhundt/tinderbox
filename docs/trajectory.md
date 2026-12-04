@@ -109,12 +109,12 @@ id: 41
 | `TurnName`, `Run`, `Kept` | `tinderbox.trajectory` | The name of a turn; a run with its events; one event as it is kept |
 | `Trajectories`, `SqliteTrajectories` | `tinderbox.trajectory` | The port, and the store in one SQLite file. A piece: it imports no other package of Tinderbox. |
 | `Observe`, `AgUi` | `tinderbox.fillers` | Who an agent's filler tells; and what makes AG-UI's events from a run of Pydantic AI, one method for each thing that a subclass might say otherwise |
-| `Observer`, `Runtime.observe`, `Runtime.observed` | `tinderbox.runtime` | Who is told what the agents do and what came of each ask; `observed` is what the filler of an agent is handed |
-| `Recorder` | `tinderbox.runtime` | An observer that keeps what it is told, and lets many readers follow it. Steps that a subclass can change: `kept`, `fitted`, `outcome`. |
+| `AgentEvent`, `AskEnded`, `Runtime.observed` | `tinderbox.runtime` | The two events that the runtime fires ([kernel.md](kernel.md), "Events"): what an agent did in a turn, and what came of an ask. `observed` fires the first, and is what the filler of an agent is handed. |
+| `Recorder` | `tinderbox.runtime` | A listener of those two that keeps what it hears, and lets many readers follow it. Steps that a subclass can change: `kept`, `fitted`, `outcome`. |
 
 ```python
 recorder = Recorder(runtime, SqliteTrajectories.create("desk.trajectories"), keep=timedelta(days=30))
-with runtime.observe(recorder):
+with recorder.listening(runtime.events):
     await runtime.run()
 recorder.runs("Refund/support", {"returnId": "R-1"})
 ```
@@ -131,7 +131,7 @@ recorder.runs("Refund/support", {"returnId": "R-1"})
 | TRAJ-6 | The file is made or opened, and a file that is something else is refused. |
 | TRAJ-7 | What an agent did is kept under its turn, and the run ends with the entry that caused the ask, which ask it was, and the offset of the message that was sent. A function at a role has no run. |
 | TRAJ-8 | An ask that failed ends its run as an error, with when it is asked again; the next ask is a new run, and so is the ask after a release. |
-| TRAJ-9 | An observer that fails fails no turn: what it raised is in the log of the program, and each other observer is told. |
+| TRAJ-9 | A listener that fails fails no turn: what it raised is in the log of the program, and each other listener is told. |
 | TRAJ-10 | The recorder keeps the turns of the roles that it is given, of what a tool gave so many characters at most, and a run for so long after it ended; with nothing given, every role, the whole, and for ever. A reader that waits is woken by an event. |
 | TRAJ-11 | The plugin keeps a file beside the log, ends what a stopped deployment left open, and closes the file when it is unmounted. A role that the runtime does not have starts nothing. |
 | TRAJ-12 | `GET /trajectories` gives the runs of one turn to who holds `trajectory.events:read`, and is 403 otherwise. The gate is told of the noun. |
@@ -158,7 +158,7 @@ Tried by hand on 2026-12-04, with Kindling's agent at the worker and an endpoint
 |---|---|
 | **AG-UI's events are the form.** | It is what the page of `knap` read, and a common form for what an agent does. The cost: one more dependency, `ag-ui-protocol` (MIT, needs Pydantic only), and a text is three events. |
 | **The filler goes through a run step by step, and does not listen to Pydantic AI's event stream.** | A listener on that stream makes Pydantic AI ask the model for a streamed answer: another request to every endpoint, and the function model of the tests cannot answer it. Step by step, what is told is whole: a model's answer when it has answered, a tool's result when the tool has run. The cost: nothing letter by letter, and Pydantic AI's own AG-UI adapter is not used; `AgUi` makes the events. |
-| **`Runtime.observe`, and no port of its own as `Toolsets` is.** | The shape that was shown had an `Observers` port. An observer is told of every role's asks, so it is the runtime's, beside `tell` and `attach`. |
+| **The recorder listens to two events of the runtime.** | The shape that was shown had an `Observers` port, and the first build a `Runtime.observe`. Since the kernel has events (2026-12-04) it is `ctx.on(AgentEvent, ...)` and `ctx.on(AskEnded, ...)`, and any other plugin hears the same. |
 | **The first event opens a run; the runtime's word ends it.** | The filler does not know which ask it is, and the dispatcher does. One ask is under way at a time for a turn, so the two meet in the open run. |
 | **The outcome of an ask is in the run's last event.** | A page then needs nothing else to join a run to the log. |
 | **What a tool gave is kept whole unless `longest` says otherwise.** | Richard's "episodic memory by default". The cost: a search of 34,000 characters is kept as it is. |
@@ -168,7 +168,7 @@ Tried by hand on 2026-12-04, with Kindling's agent at the worker and an endpoint
 ## Known limits
 
 - **A store that the log cannot make again.** That is the decision ([record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md)), with what would reopen it: something that must be decided from a trajectory.
-- **Only an agent tells.** A decision model and a function have no trajectory. A function of a deployment's own can call `Runtime.observed`.
+- **Only an agent tells.** A decision model and a function have no trajectory. A function of a deployment's own can call `Runtime.observed`, or fire `AgentEvent`.
 - **Keeping is in the turn's way.** An event is written before the model is asked again: a write to SQLite, about a millisecond. A store that is slow slows the agent; one that fails does not fail it.
 - **An agent does not read its own trajectories.** As episodic memory it would need a tool, and scopes for it. If an agent reads them, they sway which message it picks, as the knowledge base does, and never what it may send.
 - **No tokens and no cost.** AG-UI's events have a place for usage; nothing fills it.

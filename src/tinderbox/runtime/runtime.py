@@ -13,7 +13,6 @@ log goes on.  An ask that was cut off wrote nothing, and is made again.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 from collections.abc import Iterable, Iterator, Mapping
@@ -29,12 +28,13 @@ from flint.document.types import Verdict
 from flint.model.protocol import Protocol
 
 from tinderbox.fillers import PERMANENT, TRANSIENT
-from tinderbox.host import Asked, Dispatcher, Escalate, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
+from tinderbox.host import Asked, Dispatcher, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
+from tinderbox.kernel import Events
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
 from tinderbox.runtime.acting import LOG, Acting, MayNotAct, Operating
 from tinderbox.runtime.consuming import Consumer, TwoConsumers, UnknownConsumer
-from tinderbox.runtime.observing import Observer
+from tinderbox.runtime.signals import AgentEvent, AskEnded, Asking, TurnParked
 from tinderbox.trajectory import TurnName
 
 logger = logging.getLogger(__name__)
@@ -134,12 +134,14 @@ class Runtime:
     ``attach`` names a consumer of the log, the bridge for one, so that an
     operator sees how far it has come.  The runtime asks nothing of it.
 
-    ``observe`` names who is told what the agents do in a turn and what
-    came of each ask: the recorder of trajectories, for one.  An observer
-    that fails fails no turn.
+    *events* is where the runtime fires its events (``signals``): a turn
+    that is parked, what an agent does in a turn, what came of each ask,
+    and, as a waterfall, each ask of a filler.  Under the kernel they are
+    the kernel's, so that a plugin listens; with none, the runtime has its
+    own.
 
     A subclass can change a step: ``asked`` is what is done with each ask,
-    and ``told`` with each parked turn.
+    and ``told`` with each parked turn, before its event is fired.
     """
 
     def __init__(
@@ -150,8 +152,10 @@ class Runtime:
         state: StateStore | None = None,
         policy: RetryPolicy | None = None,
         idle: float = IDLE,
+        events: Events | None = None,
     ) -> None:
         self.log = log
+        self.events = events if events is not None else Events()
         self.policy = policy if policy is not None else RetryPolicy(transient=TRANSIENT, permanent=PERMANENT)
         self.idle = idle
         self.protocols: dict[str, Protocol] = {}
@@ -167,9 +171,7 @@ class Runtime:
         """The dispatcher, while the runtime runs."""
         self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
         self._fillers: dict[str, Filler] = {}
-        self._tellers: list[Escalate] = []
         self._consumers: dict[str, Consumer] = {}
-        self._observers: list[Observer] = []
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
         self._busy = False
@@ -217,7 +219,7 @@ class Runtime:
             return Operating(self, scopes)
         return self.acting(role)
 
-    # -- who fills a role, and who is told ---------------------------------------------
+    # -- who fills a role --------------------------------------------------------------
 
     @contextmanager
     def fill(self, role: str, filler: Filler) -> Iterator[None]:
@@ -241,17 +243,6 @@ class Runtime:
     def filled(self) -> list[str]:
         """The roles that have a filler."""
         return list(self._fillers)
-
-    @contextmanager
-    def tell(self, escalate: Escalate) -> Iterator[None]:
-        """Have *escalate* called for each turn that is parked, until the
-        block is left.  It is called when the turn is parked, and again
-        when a run begins on a log in which the turn is parked."""
-        self._tellers.append(escalate)
-        try:
-            yield
-        finally:
-            self._tellers.remove(escalate)
 
     # -- who consumes the log ----------------------------------------------------------
 
@@ -279,36 +270,23 @@ class Runtime:
             raise UnknownConsumer(f"there is no consumer '{name}': the consumers are {', '.join(self._consumers) or 'none'}")
         return self._consumers[name]
 
-    # -- who observes ------------------------------------------------------------------
+    # -- what an agent does ------------------------------------------------------------
 
-    @contextmanager
-    def observe(self, observer: Observer) -> Iterator[None]:
-        """Have *observer* told what the agents do and what came of each
-        ask, until the block is left."""
-        self._observers.append(observer)
+    async def observed(self, turn: Turn, event: Mapping[str, Any]) -> None:
+        """Fire ``AgentEvent``: *event*, which an agent did in *turn*.  The
+        filler of an agent is handed this."""
+        await self._quietly(AgentEvent(turn, event), self.name(turn["protocol"], turn["role"]))
+
+    async def _quietly(self, event: object, role: str) -> None:
+        """Tell each listener of *event*.  What one raises is written to
+        the log of the program and goes no further: what is told this way
+        is telemetry, and a trajectory that cannot be kept does not fail
+        the turn that it is of (decision 0002)."""
         try:
-            yield
-        finally:
-            self._observers.remove(observer)
-
-    def observed(self, turn: Turn, event: Mapping[str, Any]) -> None:
-        """Tell each observer of *event*, which an agent did in *turn*.
-        The filler of an agent is handed this.  What an observer raises is
-        written to the log of the program and goes no further: a
-        trajectory that cannot be kept does not fail the turn that it is
-        of (decision 0002)."""
-        for observer in list(self._observers):
-            try:
-                observer.event(turn, event)
-            except Exception:
-                logger.exception("an observer could not take an event of %s; the turn goes on", self.name(turn["protocol"], turn["role"]))
-
-    def _ended(self, asked: Asked) -> None:
-        for observer in list(self._observers):
-            try:
-                observer.ended(asked)
-            except Exception:
-                logger.exception("an observer could not take the end of an ask of %s", self.name(asked["protocol"], asked["role"]))
+            await self.events.parallel(event)
+        except ExceptionGroup as failed:
+            for error in failed.exceptions:
+                logger.error("a listener of %s failed for %s; the turn goes on", type(event).__name__, role, exc_info=error)
 
     def turn_name(self, turn: Turn) -> TurnName:
         """What names *turn*: the hash of its protocol, its role, and the
@@ -325,7 +303,7 @@ class Runtime:
         """Ask the fillers as the log says, until ``stop``."""
         if self.dispatcher is not None:
             raise Running("the runtime runs already")
-        registrations: list[Registration] = [(*self._roles[name], self._asks(filler)) for name, filler in self._fillers.items()]
+        registrations: list[Registration] = [(*self._roles[name], self._asks(name, filler)) for name, filler in self._fillers.items()]
         self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._told)
         self._task = asyncio.current_task()
         try:
@@ -334,7 +312,7 @@ class Runtime:
                 async with aclosing(dispatcher.run(idle=self.idle)) as asks:
                     async for asked in asks:
                         self.asked(asked)
-                        self._ended(asked)
+                        await self._quietly(AskEnded(asked), self.name(asked["protocol"], asked["role"]))
                         if self._stopping:
                             break
         except asyncio.CancelledError:
@@ -358,14 +336,15 @@ class Runtime:
             self._cut = True
             self._task.cancel()
 
-    def _asks(self, filler: Filler) -> Filler:
-        """*filler*, noted as being asked while it is."""
+    def _asks(self, role: str, filler: Filler) -> Filler:
+        """*filler* of *role*, noted as being asked while it is, and with
+        each listener of ``Asking`` around it.  With no listener it is the
+        filler and nothing else."""
 
         async def ask(turn: Turn) -> Any:
             self._busy = True
             try:
-                given = filler(turn)
-                return await given if inspect.isawaitable(given) else given
+                return await self.events.waterfall(Asking(role, turn), lambda asking: filler(asking.turn))
             finally:
                 self._busy = False
 
@@ -397,12 +376,10 @@ class Runtime:
 
     async def told(self, parked: Parked) -> None:
         """What is done with each parked turn.  Here: a line in the log of
-        the program, and then each function that ``tell`` was given."""
+        the program, and then ``TurnParked`` is fired: each listener is
+        told, and what one raises ends the run."""
         logger.error("PARKED %s %s", self.name(parked["protocol"], parked["role"]), json.dumps(parked, ensure_ascii=False))
-        for tell in list(self._tellers):
-            done = tell(parked)
-            if inspect.isawaitable(done):
-                await done
+        await self.events.parallel(TurnParked(parked))
 
     # -- the operator ------------------------------------------------------------------
 

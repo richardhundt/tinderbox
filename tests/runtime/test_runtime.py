@@ -1,4 +1,4 @@
-"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-10 and OFFER-1).
+"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-12 and OFFER-1).
 
 Each test is over a log in a file and the protocol of the returns desk,
 with the functions of ``examples/returns-desk/desk.py`` as fillers.  No
@@ -13,6 +13,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,8 @@ from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, done, filled, se
 from tinderbox.fillers import PERMANENT, TRANSIENT, TurnContext
 from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
+from tinderbox.kernel import Next
+from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.__main__ import main
 
 R1 = {"returnId": "R-1"}
@@ -261,7 +263,8 @@ async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_o
     with SqliteLog.create(path) as log, caplog.at_level(logging.ERROR, logger="tinderbox.runtime.runtime"):
         first = Runtime(log, [refund], idle=QUICK, policy=policy)
         DESK.begin(first.host, refund, 1)
-        with filled(first, {**FILLERS, "support": support}), first.tell(told.append):
+        off = first.events.on(TurnParked, lambda event: told.append(event.parked))
+        with filled(first, {**FILLERS, "support": support}):
             async with running(first):
                 await until(lambda: len(told) == 1)
         # Asked as often as the policy says, then parked: in the log, and told.
@@ -269,18 +272,19 @@ async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_o
         assert told[0]["role"] == "support" and told[0]["keys"] == R1 and told[0]["reason"] == "exhausted" and told[0]["attempts"] == 2 and told[0]["error"] == "Flaky"
         # The operator is told in the log of the program as well, with the role by its name.
         assert [record.getMessage().split(" {")[0] for record in caplog.records] == ["PARKED Refund/support"]
-        # A function that ``tell`` was given is told until its block is left.
-        assert first._tellers == []  # pyright: ignore[reportPrivateUsage]
+        # A listener is told until it is taken away.
+        assert off() is True and first.events.listeners(TurnParked) == []
 
-    # A runtime that begins on the log does not ask the turn, and tells the operator of it again; a teller may be a coroutine.
+    # A runtime that begins on the log does not ask the turn, and tells the operator of it again; a listener may be a coroutine function.
     later: list[Parked] = []
 
-    async def tell(parked: Parked) -> None:
-        later.append(parked)
+    async def tell(event: TurnParked) -> None:
+        later.append(event.parked)
 
     with SqliteLog.open(path) as log:
         second = Runtime(log, [refund], idle=QUICK, policy=policy)
-        with filled(second, {**FILLERS, "support": support}), second.tell(tell):
+        second.events.on(TurnParked, tell)
+        with filled(second, {**FILLERS, "support": support}):
             async with running(second):
                 await until(lambda: len(later) == 1)
                 await asyncio.sleep(0.05)
@@ -485,3 +489,91 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
     assert main(["compile", str(tmp_path / "bad.charter")]) == 1 and capsys.readouterr().err.startswith("CharterError: CHA-1 at line 1, column 1")
     assert main(["compile", str(tmp_path / "nowhere.charter")]) == 1 and "FileNotFoundError" in capsys.readouterr().err
     assert not (tmp_path / "bad.protocol.json").exists()
+
+
+async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_around_each_ask(tmp_path: Path, log: SqliteLog, refund: Protocol) -> None:
+    # A listener of ``Asking`` is around each ask of each filler: it sees the role and the turn, and what the filler gives.
+    runtime = Kept(log, [refund], idle=QUICK)
+    around: list[tuple[str, str | None]] = []
+    ended: list[Asked] = []
+
+    async def watches(asking: Asking, next: Next) -> Any:
+        assert asking.turn["role"] == asking.role.split("/")[1]
+        given = await next()
+        around.append((asking.role, None if given is None else given["message"]))
+        return given
+
+    runtime.events.on(Asking, watches)
+    runtime.events.on(AskEnded, lambda event: ended.append(event.asked))
+    DESK.begin(runtime.host, refund, 1)
+    with filled(runtime, FILLERS):
+        async with running(runtime):
+            await until(lambda: done(refund, log) == ["R-1"])
+    assert ("Refund/support", "Approve") in around and len(around) == len(runtime.asks)
+    # What came of each ask is an event too, the same that the runtime's own step is handed.
+    assert ended == runtime.asks
+    # The messages are the ones that the fillers gave: a listener that goes on changes nothing.
+    plain = [(role, message) for role, message, _ in sent(log)]
+
+    with SqliteLog.create(tmp_path / "plain.sqlite") as other:
+        without = Runtime(other, [refund], idle=QUICK)
+        DESK.begin(without.host, refund, 1)
+        with filled(without, FILLERS):
+            async with running(without):
+                await until(lambda: done(refund, other) == ["R-1"])
+        assert [(role, message) for role, message, _ in sent(other)] == plain
+
+    # A listener that does not go on keeps the filler from being asked: nothing is sent for that role, and the return stops there.
+    with SqliteLog.create(tmp_path / "kept.sqlite") as third:
+        held = Kept(third, [refund], idle=QUICK)
+        called: list[str] = []
+
+        def carrier(turn: Turn) -> Any:
+            called.append("carrier")
+            return FILLERS["carrier"](turn)
+
+        def keeps(asking: Asking, next: Next) -> Any:
+            return None if asking.role == "Refund/carrier" else next()
+
+        held.events.on(Asking, keeps)
+        DESK.begin(held.host, refund, 1)
+        with filled(held, {**FILLERS, "carrier": carrier}):
+            async with running(held):
+                await until(lambda: any(asked["role"] == "carrier" for asked in held.asks))
+                await asyncio.sleep(0.05)
+        assert called == [] and not any(role == "carrier" for role, _, _ in sent(third)) and done(refund, third) == []
+        assert [asked["submitted"] for asked in held.asks if asked["role"] == "carrier"] == [None]
+
+    # A listener that hands another turn on: the filler is asked with that one.
+    with SqliteLog.create(tmp_path / "marked.sqlite") as fifth:
+        marking = Runtime(fifth, [refund], idle=QUICK)
+        marked: list[bool] = []
+
+        def support(turn: Turn) -> Any:
+            marked.append(bool(turn.get("marked")))
+            return FILLERS["support"](turn)
+
+        async def marks(asking: Asking, next: Next) -> Any:
+            changed: Any = {**asking.turn, "marked": True}
+            return await next(replace(asking, turn=changed))
+
+        marking.events.on(Asking, marks)
+        DESK.begin(marking.host, refund, 1)
+        with filled(marking, {**FILLERS, "support": support}):
+            async with running(marking):
+                await until(lambda: done(refund, fifth) == ["R-1"])
+        assert marked != [] and all(marked)
+
+    # A listener that answers in the filler's place: the filler that the role was given is not asked, and the message is the listener's.
+    with SqliteLog.create(tmp_path / "instead.sqlite") as fourth:
+        swapped = Runtime(fourth, [refund], idle=QUICK)
+
+        def never(turn: Turn) -> Any:
+            raise AssertionError("the filler of support is not asked")
+
+        swapped.events.on(Asking, lambda asking, next: FILLERS["support"](asking.turn) if asking.role == "Refund/support" else next())
+        DESK.begin(swapped.host, refund, 1)
+        with filled(swapped, {**FILLERS, "support": never}):
+            async with running(swapped):
+                await until(lambda: done(refund, fourth) == ["R-1"])
+        assert [(role, message) for role, message, _ in sent(fourth)] == plain

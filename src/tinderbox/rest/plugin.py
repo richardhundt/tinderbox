@@ -37,8 +37,9 @@ own, for a deployment with no knowledge server.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import uvicorn
@@ -49,13 +50,23 @@ from starlette.middleware.cors import CORSMiddleware
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import Context, Plugin, PluginConfig
+from tinderbox.kernel import Context, Events, Plugin, PluginConfig
 from tinderbox.rest import consumers, events, session, trajectories, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
 from tinderbox.rest.browser import COOKIE, Origins, Sessions, origin
 from tinderbox.runtime import NOUNS, OWNER, Feed, Recorder, Runtime
 from tinderbox.runtime import trajectory as kept
 from tinderbox.service import KnowledgeService
+
+
+@dataclass(frozen=True)
+class AppClosing:
+    """The app is about to stop being served.  Whoever serves it fires
+    this, with ``emit``, before it stops.  It is for a route that holds a
+    request open, a stream: its listener ends the request then, so that
+    the server does not wait for it."""
+
+    app: RestApp
 
 
 class RestApp:
@@ -70,7 +81,6 @@ class RestApp:
         self.routers: list[APIRouter] = []
         self.services: dict[type, object] = {}
         self.middleware: list[Middleware] = []
-        self._closing: list[Callable[[], object]] = []
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
@@ -106,25 +116,6 @@ class RestApp:
             yield
         finally:
             self.middleware.remove(middleware)
-
-    @contextmanager
-    def closing(self, call: Callable[[], object]) -> Iterator[None]:
-        """Have *call* called when the app is about to stop being served,
-        until the block is left.  It is for a route that holds a request
-        open, a stream: it ends the request then, so that the server
-        does not wait for it."""
-        self._closing.append(call)
-        try:
-            yield
-        finally:
-            self._closing.remove(call)
-
-    def close(self) -> None:
-        """Say that the app is about to stop being served: each function
-        of ``closing`` is called.  Whoever serves the app calls this
-        before it stops."""
-        for call in list(self._closing):
-            call()
 
     def build(self) -> FastAPI:
         """The app, with its sign-in, each router that was added, and each
@@ -197,7 +188,7 @@ class EventRoutes(Plugin):
         rest, feed = ctx.get(RestApp), self.feed(ctx.get(Runtime))
         await ctx.enter(rest.share(Feed, feed))
         await ctx.enter(rest.include(events.router))
-        await ctx.enter(rest.closing(feed.stop))
+        ctx.on(AppClosing, lambda closing: feed.stop())
         # With no stop of its own, the task is cancelled when the deployment stops: its readers end with it.
         ctx.spawn(feed.run)
 
@@ -220,7 +211,7 @@ class TrajectoryRoutes(Plugin):
         await ctx.enter(rest.gate.own(kept.OWNER, kept.NOUNS))
         await ctx.enter(rest.share(Recorder, recorder))
         await ctx.enter(rest.include(trajectories.router))
-        await ctx.enter(rest.closing(recorder.stop))
+        ctx.on(AppClosing, lambda closing: recorder.stop())
 
 
 class SessionConfig(PluginConfig):
@@ -335,9 +326,11 @@ class WebServer(Plugin[WebServerConfig]):
         super().__init__(config)
         self.server: uvicorn.Server | None = None
         self.rest: RestApp | None = None
+        self.events: Events | None = None
 
     async def mount(self, ctx: Context) -> None:
         self.rest = rest = ctx.get(RestApp)
+        self.events = ctx.events
         grace = ctx.grace
         ctx.spawn(lambda: self.serve(rest, grace), stop=self.stop)
 
@@ -353,8 +346,8 @@ class WebServer(Plugin[WebServerConfig]):
     def stop(self) -> None:
         """Have the server end.  The app is told first, so that a stream
         which is open ends now and is not waited for."""
-        if self.rest is not None:
-            self.rest.close()
+        if self.rest is not None and self.events is not None:
+            self.events.emit(AppClosing(self.rest))
         if self.server is not None:
             self.server.should_exit = True
 

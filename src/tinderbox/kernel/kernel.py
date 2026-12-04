@@ -35,6 +35,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
 
+from tinderbox.kernel.events import Events
 from tinderbox.kernel.plugin import Context, Plugin
 
 GRACE = 10.0
@@ -79,6 +80,10 @@ class Kernel:
         self.grace = grace
         """How long a task has to end when it is asked to, and again when
         it is cancelled."""
+        self.events = Events()
+        """The events between the plugins of this kernel.  A plugin listens
+        through its context, so that it stops listening when it is
+        unmounted."""
         self._services: dict[type, object] = {}
         self._mounted: list[Context] = []
         self._ready: list[Callable[[], object]] = []

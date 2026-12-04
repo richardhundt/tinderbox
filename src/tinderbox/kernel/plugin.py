@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_or
 
 from pydantic import BaseModel, ConfigDict
 
+from tinderbox.kernel.events import Events, Next
+
 if TYPE_CHECKING:
     from tinderbox.kernel.kernel import Kernel
 
@@ -85,7 +87,8 @@ class Context:
 
     Everything that a plugin adds goes through here, and is taken away in
     the reverse order when the plugin is unmounted: a service that it
-    provided, whatever it entered, each undo that it deferred.  A task that
+    provided, whatever it entered, each undo that it deferred, each event
+    that it listened to.  A task that
     it spawned has ended by then: the tasks of every plugin end before any
     plugin is unmounted.
     """
@@ -120,6 +123,22 @@ class Context:
         if isinstance(managed, AbstractAsyncContextManager):
             return await self._stack.enter_async_context(managed)
         return self._stack.enter_context(managed)
+
+    @property
+    def events(self) -> Events:
+        """The events between the plugins of this kernel: a plugin fires
+        its own here."""
+        return self._kernel.events
+
+    def on[E](self, kind: type[E], listener: Callable[[E], Any] | Callable[[E, Next], Any], *, prepend: bool = False) -> Callable[[], bool]:
+        """Have *listener* called for each event of the class *kind*,
+        until this plugin is unmounted: after the listeners that are
+        there, or with *prepend* before them.  How it is called is as the
+        owner of the event fires it (``Events``): for a waterfall, with
+        ``next`` as well.  What comes back takes it away sooner."""
+        off = self._kernel.events.on(kind, listener, prepend=prepend)
+        self._stack.callback(off)
+        return off
 
     def defer(self, undo: Callable[[], object]) -> None:
         """Call *undo* when this plugin is unmounted.  It may be a

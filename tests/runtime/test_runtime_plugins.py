@@ -1,4 +1,4 @@
-"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-9): a
+"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-10): a
 deployment of the returns desk under the kernel, over a log in a temporary
 directory.  No test reaches a model: ``runtime_data`` has the agent and
 the decision plugin with a model of the tests in place of an endpoint.
@@ -26,7 +26,7 @@ from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
 from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
 from tinderbox.kernel import BadEntry, Context, Entry, Kernel, NotProvided, Unmet, plugins, resolve
 from tinderbox.log import Log, NotALog, SqliteLog
-from tinderbox.runtime import AgentConfig, AgentRole, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
+from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
 
@@ -387,3 +387,16 @@ async def test_role_9_the_state_plugin_provides_the_state_of_a_file_and_a_deploy
             assert isinstance(state, MemoryState)
             await until(lambda: done(protocol, log) == ["R-1"])
             assert len(state.rows(protocol.content_hash, "support")) == 1
+
+
+async def test_role_10_the_runtime_fires_among_the_events_of_the_kernel_and_a_plugin_listens(tmp_path: Path) -> None:
+    runtime_data.HEARD.clear()
+    # The listener is named before the runtime: to listen is not to need.
+    entries = [Entry(id="hears", name="runtime_data:Hears"), *desk(begin(1))]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        runtime, log = kernel.get(Runtime), kernel.get(Log)
+        assert runtime.events is kernel.events and len(kernel.events.listeners(AskEnded)) == 1
+        await until(lambda: done(runtime.role("Refund/support")[0], log) == ["R-1"])
+        assert "support" in runtime_data.HEARD and "carrier" in runtime_data.HEARD
+    # Unmounted, the plugin listens no more.
+    assert kernel.events.listeners(AskEnded) == []

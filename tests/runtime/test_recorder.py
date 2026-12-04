@@ -1,7 +1,8 @@
 """What the agents of a runtime did, kept by turn (``docs/trajectory.md``,
 TRAJ-7 to TRAJ-11).  No test reaches a model: the agent of a deployment
 has the model of ``runtime_data``, and a filler of a test tells the
-runtime of what it does as an agent's would."""
+runtime of what it does as an agent's would.  The recorder listens to
+the runtime's events."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from runtime_data import DESK, FILLERS, QUICK, Flaky, Support, done, filled, unt
 from tinderbox.host import Asked, RetryPolicy, Turn
 from tinderbox.kernel import Entry, Kernel, plugins
 from tinderbox.log import Log, SqliteLog
-from tinderbox.runtime import Recorder, Runtime, UnknownRole
+from tinderbox.runtime import AgentEvent, AskEnded, Recorder, Runtime, UnknownRole
 from tinderbox.trajectory import SqliteTrajectories, TurnName
 
 R1 = {"returnId": "R-1"}
@@ -46,9 +47,9 @@ def telling(runtime: Runtime, filler: Any, *events: Mapping[str, Any]) -> Any:
     """*filler*, which tells the runtime of *events* first, as the filler
     of an agent does."""
 
-    def told(turn: Turn) -> Any:
+    async def told(turn: Turn) -> Any:
         for event in events:
-            runtime.observed(turn, event)
+            await runtime.observed(turn, event)
         return filler(turn)
 
     return told
@@ -119,7 +120,7 @@ async def test_traj_8_an_ask_that_failed_ends_its_run_as_an_error_and_the_next_a
         runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01))
         recorder = Recorder(runtime, store)
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": telling(runtime, support, custom("tried"))}), runtime.observe(recorder):
+        with filled(runtime, {**FILLERS, "support": telling(runtime, support, custom("tried"))}), recorder.listening(runtime.events):
             task = asyncio.create_task(runtime.run())
             await until(lambda: len(runtime.parked()) == 1)
             # Two asks, two runs: the first is asked again, and the second is parked.
@@ -140,42 +141,34 @@ async def test_traj_8_an_ask_that_failed_ends_its_run_as_an_error_and_the_next_a
                 await task
 
 
-async def test_traj_9_an_observer_that_fails_fails_no_turn(tmp_path: Path, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
-    class Broken:
-        def __init__(self) -> None:
-            self.asks: list[Asked] = []
-
-        def event(self, turn: Turn, event: Mapping[str, Any]) -> None:
-            raise OSError("the disk is full")
-
-        def ended(self, asked: Asked) -> None:
-            self.asks.append(asked)
-            raise OSError("the disk is full")
-
+async def test_traj_9_a_listener_that_fails_fails_no_turn(tmp_path: Path, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
+    asks: list[Asked] = []
     heard: list[Mapping[str, Any]] = []
 
-    class Hears:
-        def event(self, turn: Turn, event: Mapping[str, Any]) -> None:
-            heard.append(event)
+    def broken(did: AgentEvent) -> None:
+        raise OSError("the disk is full")
 
-        def ended(self, asked: Asked) -> None:
-            pass
+    def broken_end(ended: AskEnded) -> None:
+        asks.append(ended.asked)
+        raise OSError("the disk is full")
 
     with SqliteLog.create(tmp_path / "desk.sqlite") as log, caplog.at_level(logging.ERROR, logger="tinderbox.runtime.runtime"):
         runtime = Runtime(log, [refund], idle=QUICK)
-        broken = Broken()
+        offs = [runtime.events.on(AgentEvent, broken), runtime.events.on(AskEnded, broken_end), runtime.events.on(AgentEvent, lambda did: heard.append(did.event))]
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": telling(runtime, FILLERS["support"], custom("tried"))}), runtime.observe(broken), runtime.observe(Hears()):
+        with filled(runtime, {**FILLERS, "support": telling(runtime, FILLERS["support"], custom("tried"))}):
             task = asyncio.create_task(runtime.run())
             await until(lambda: done(refund, log) == ["R-1"])
             runtime.stop()
             async with asyncio.timeout(5):
                 await task
-        # The return ran to its end, the other observer was told, and the program's log has what went wrong.
-        assert runtime.parked() == [] and len(broken.asks) > 0 and heard == [custom("tried"), custom("tried")]
-        assert "an observer could not take an event of Refund/support; the turn goes on" in caplog.text and "the disk is full" in caplog.text
-        # An observer that was taken away is told no more.
-        runtime.observed({"protocol": refund.content_hash, "role": "support", "templates": [], "record": {}}, custom("late"))  # type: ignore[typeddict-item]
+        # The return ran to its end, the other listener was told, and the program's log has what went wrong.
+        assert runtime.parked() == [] and len(asks) > 0 and heard == [custom("tried"), custom("tried")]
+        assert "a listener of AgentEvent failed for Refund/support; the turn goes on" in caplog.text and "the disk is full" in caplog.text
+        assert "a listener of AskEnded failed for Refund/" in caplog.text
+        # A listener that was taken away is told no more.
+        assert all(off() for off in offs)
+        await runtime.observed({"protocol": refund.content_hash, "role": "support", "templates": [], "record": {}}, custom("late"))  # type: ignore[typeddict-item]
         assert len(heard) == 2
 
 
@@ -187,12 +180,14 @@ async def test_traj_10_which_roles_are_kept_how_much_of_a_result_and_for_how_lon
         recorder = Recorder(runtime, store, roles=["Refund/support"], longest=10, keep=timedelta(days=1), clock=lambda: now[0])
         fillers = {**FILLERS, "support": telling(runtime, FILLERS["support"], result), "carrier": telling(runtime, FILLERS["carrier"], custom("carried"))}
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, fillers), runtime.observe(recorder):
+        with filled(runtime, fillers), recorder.listening(runtime.events):
             task = asyncio.create_task(runtime.run())
             await until(lambda: done(refund, log) == ["R-1"])
             runtime.stop()
             async with asyncio.timeout(5):
                 await task
+        # The recorder listened for as long as its block lasted.
+        assert runtime.events.listeners(AgentEvent) == [] and runtime.events.listeners(AskEnded) == []
         # Only the turns of support are kept, and of what a tool gave only so much, with what was left out.
         assert recorder.runs("Refund/carrier", R1) == [] and len(recorder.runs("Refund/support", R1)) == 2
         [kept, _] = [one.event for run in recorder.runs("Refund/support", R1) for one in run.events if one.event["type"] == "TOOL_CALL_RESULT"]
@@ -206,7 +201,7 @@ async def test_traj_10_which_roles_are_kept_how_much_of_a_result_and_for_how_lon
         await asyncio.sleep(0.01)
         assert not waiting.done()
         turn: Any = {"protocol": refund.content_hash, "role": "support", "templates": [], "record": {"seed": {}, "entry": {"returnId": "R-7"}}}
-        recorder.event(turn, custom("working"))
+        recorder.heard(AgentEvent(turn, custom("working")))
         async with asyncio.timeout(5):
             first = await waiting
         assert first.event["type"] == "RUN_STARTED" and first.turn == TurnName(refund.content_hash, "support", {"returnId": "R-7"})

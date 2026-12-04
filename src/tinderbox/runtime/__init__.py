@@ -27,9 +27,11 @@ operator then sees how far it has come (``Operating.consumers``).
 each from its own offset; ``Runtime.watching`` says which entries a reader
 sees.
 
-``Runtime.observe`` names who is told what the agents do in a turn; the
-``Recorder`` keeps it by turn, as events of AG-UI, and many readers follow
-it (``docs/trajectory.md``).
+The runtime fires events (``tinderbox.kernel.Events``): ``TurnParked``,
+``AgentEvent``, ``AskEnded``, and ``Asking`` as a waterfall around each ask
+of a filler.  Under the kernel a plugin listens with ``ctx.on``.  The
+``Recorder`` listens to what the agents do and keeps it by turn, as events
+of AG-UI, and many readers follow it (``docs/trajectory.md``).
 
 ``Toolsets`` is where tools are offered to roles.  An agent is made with
 what was offered to its role; ``tinderbox.tools`` offers the knowledge
@@ -68,7 +70,7 @@ from tinderbox.runtime.plugin import (
 from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Operating, ParkedTurn
 from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retried, SetAside, TwoConsumers, UnknownConsumer
 from tinderbox.runtime.feed import Feed
-from tinderbox.runtime.observing import Observer
+from tinderbox.runtime.signals import AgentEvent, AskEnded, Asking, TurnParked
 from tinderbox.runtime.trajectory import Recorder
 from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoFillers, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
@@ -76,6 +78,6 @@ from tinderbox.runtime.toolsets import Toolsets
 __all__ = [
     "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
     "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
-    "Observer", "Recorder", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
+    "AgentEvent", "AskEnded", "Asking", "Recorder", "TurnParked", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
     "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
 ]

@@ -2,21 +2,22 @@
 followed by many readers.
 
     recorder = Recorder(runtime, SqliteTrajectories.create("trajectories.sqlite"))
-    with runtime.observe(recorder):
+    with recorder.listening(runtime.events):
         await runtime.run()
     recorder.runs("Refund/support", {"returnId": "R-1"})     # each ask of that turn, with its events
     async for kept in recorder.follow(recorder.start("latest")): ...
 
-It is an observer of the runtime (``Runtime.observe``).  The filler of an
-agent tells it each thing that the model was sent and answered, as events
-of AG-UI; the first event of a turn opens a run.  The runtime tells it
-what came of each ask, and that ends the run: with the entry that caused
+It listens to two events of the runtime (``signals``).  ``AgentEvent`` is
+each thing that the model of an agent was sent and answered, as an event
+of AG-UI; the first of a turn opens a run.  ``AskEnded`` is what came of
+an ask, and that ends the run: with the entry that caused
 the ask, which ask it was, and the offset of the message that was sent or
 why the ask failed.  So a trajectory is joined to the log by what both
 have, and not by time.
 
 It is telemetry (decision 0002).  Nothing is decided from what it keeps,
-a failure to keep something fails no turn (``Runtime.observed``), and
+a failure to keep something fails no turn (the runtime fires both
+events so), and
 what is older than ``keep`` is removed; with no ``keep`` everything
 stays.
 
@@ -28,11 +29,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, Callable, Collection, Mapping
+from collections.abc import AsyncGenerator, Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from tinderbox.host import Asked, Turn
+from tinderbox.host import Asked
+from tinderbox.kernel import Events
+from tinderbox.runtime.signals import AgentEvent, AskEnded
 from tinderbox.trajectory import Kept, Run, Trajectories, TurnName
 
 if TYPE_CHECKING:
@@ -95,19 +99,32 @@ class Recorder:
         # Set, and replaced by a new one, each time something is kept and when the recorder is stopped.
         self._pulse = asyncio.Event()
 
-    # -- an observer of the runtime ----------------------------------------------------
+    # -- a listener of the runtime's events ---------------------------------------------
 
-    def event(self, turn: Turn, event: Mapping[str, Any]) -> None:
-        """Something that an agent did in *turn*."""
+    @contextmanager
+    def listening(self, events: Events) -> Iterator[None]:
+        """Listen to *events* until the block is left: to what the agents
+        do, and to what came of each ask."""
+        offs = [events.on(AgentEvent, self.heard), events.on(AskEnded, self.ended)]
+        try:
+            yield
+        finally:
+            for off in offs:
+                off()
+
+    def heard(self, did: AgentEvent) -> None:
+        """Something that an agent did in a turn."""
+        turn = did.turn
         if not self.kept(turn["protocol"], turn["role"]):
             return
-        self.store.add(self.runtime.turn_name(turn), self.fitted(event), at=self.clock())
+        self.store.add(self.runtime.turn_name(turn), self.fitted(did.event), at=self.clock())
         self.wake()
 
-    def ended(self, asked: Asked) -> None:
+    def ended(self, ended: AskEnded) -> None:
         """What came of an ask.  It ends the run of the turn, when the
         turn has one: a function at a role tells of nothing, and has no
         run."""
+        asked = ended.asked
         if not self.kept(asked["protocol"], asked["role"]):
             return
         if self.store.finish(TurnName(asked["protocol"], asked["role"], asked["keys"]), self.outcome(asked), at=self.clock()) is not None:
