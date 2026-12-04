@@ -319,10 +319,13 @@ primitives:
     name: Kernel, plugins and the deployment file
     summary: >-
       Mounts plugins in the order of the services that they need and provide,
-      and undoes what each registered when it is unmounted. Events are how the
-      parts signal each other: a plugin listens, and an owner fires to tell,
-      to ask, or to let a listener put itself around what it does. A
-      deployment is a YAML list of entries with patches over it by id.
+      and undoes what each registered when it is unmounted. A plugin mounts a
+      group of plugins under itself, with services of their own: the means for
+      a bundle, a tenant, or a part that comes and goes while the rest runs.
+      Events are how the parts signal each other: a plugin listens, and an
+      owner fires to tell, to ask, or to let a listener put itself around what
+      it does. A deployment is a YAML list of entries with patches over it by
+      id.
     code:
       - src/tinderbox/kernel/
     docs:

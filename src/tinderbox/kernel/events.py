@@ -14,12 +14,12 @@ its own:
 
     Told        emit        every listener, in order; nothing is awaited
                 parallel    every listener; what they return is awaited together
-    Question    serial      in order, each awaited, until one answers
+    Asked       serial      in order, each awaited, until one answers
                 bail        in order, nothing awaited, until one answers
     Around      waterfall   each listener is around the next, and the last is
                             around what the owner would have done
 
-An event that is ``Told`` tells.  A ``Question`` asks: the first listener
+An event that is ``Told`` tells.  One that is ``Asked`` asks: the first listener
 that answers with something other than ``None`` or ``False`` is the
 answer.  ``Around`` is how a listener changes what is there: it is handed
 ``next``, and it may call it, change what it is handed or what comes back,
@@ -37,6 +37,12 @@ before them: the first one hears first, and is outermost in a waterfall.
 Nothing here knows the kernel.  A kernel has one ``Events`` for its
 plugins (``Context.on``, ``Context.events``), and anything else can have
 its own.
+
+Events can be put one above another, as the groups of a kernel are: an
+event is then heard along its own line, by the listeners of the events
+that fired it, of each one above, and of each one below; never across, by
+those of another that is beside it.  The ones above hear first, and are
+outermost in a waterfall.
 """
 
 from __future__ import annotations
@@ -55,7 +61,7 @@ class Told:
     __slots__ = ()
 
 
-class Question[R]:
+class Asked[R]:
     """An event that asks: its listeners are called with it in order, and
     the first that answers with something other than ``None`` or ``False``
     has answered, with an *R*.  Fired with ``serial`` or ``bail``."""
@@ -72,7 +78,7 @@ class Around[R]:
     __slots__ = ()
 
 
-WAYS: dict[type, tuple[str, ...]] = {Told: ("emit", "parallel"), Question: ("serial", "bail"), Around: ("waterfall",)}
+WAYS: dict[type, tuple[str, ...]] = {Told: ("emit", "parallel"), Asked: ("serial", "bail"), Around: ("waterfall",)}
 """The ways in which an event of each kind is fired."""
 
 
@@ -95,12 +101,12 @@ def answered(value: object) -> bool:
 
 
 def kind_of(event: type) -> type:
-    """Which of ``Told``, ``Question`` and ``Around`` the class *event*
+    """Which of ``Told``, ``Asked`` and ``Around`` the class *event*
     is: an event is one of the three, and only one."""
     found = [kind for kind in WAYS if isinstance(event, type) and issubclass(event, kind)]
     if len(found) != 1:
         name = event.__name__ if isinstance(event, type) else repr(event)
-        raise TypeError(f"an event is named by its class, which is Told, a Question or Around: {name} is {'none' if len(found) == 0 else 'more than one'} of them")
+        raise TypeError(f"an event is named by its class, which is Told, Asked or Around: {name} is {'none' if len(found) == 0 else 'more than one'} of them")
     return found[0]
 
 
@@ -119,15 +125,33 @@ def takes(listener: Callable[..., Any], count: int) -> bool:
 
 
 class Events:
-    """The listeners of some events, and the five ways to fire one."""
+    """The listeners of some events, and the five ways to fire one.
+    *above* are the events that these are below."""
 
-    def __init__(self) -> None:
+    def __init__(self, above: Events | None = None) -> None:
+        self.above: Events | None = None
+        self._below: list[Events] = []
         self._listeners: dict[type, list[Callable[..., Any]]] = {}
+        if above is not None:
+            self.join(above)
+
+    def join(self, above: Events) -> None:
+        """Be below *above* from now on, and below nothing else."""
+        self.leave()
+        self.above = above
+        above._below.append(self)
+
+    def leave(self) -> None:
+        """Be below nothing any more: what is fired above is not heard
+        here, and what is fired here is not heard above."""
+        if self.above is not None and self in self.above._below:
+            self.above._below.remove(self)
+        self.above = None
 
     # -- listening ---------------------------------------------------------------------
 
     @overload
-    def on[E: Told | Question[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
+    def on[E: Told | Asked[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
 
     @overload
     def on[E: Around[Any]](self, kind: type[E], listener: Callable[[E, Next[E]], object], *, prepend: bool = False) -> Off: ...
@@ -143,7 +167,7 @@ class Events:
         return self._put(kind, listener, prepend)
 
     @overload
-    def once[E: Told | Question[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
+    def once[E: Told | Asked[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
 
     @overload
     def once[E: Around[Any]](self, kind: type[E], listener: Callable[[E, Next[E]], object], *, prepend: bool = False) -> Off: ...
@@ -160,8 +184,19 @@ class Events:
         return off
 
     def listeners(self, kind: type) -> list[Callable[..., Any]]:
-        """The listeners of *kind* now, the first to hear first."""
+        """Who hears an event of *kind* that is fired here, the first to
+        hear first: the listeners above, the topmost first; then the ones
+        here; then the ones below."""
+        return [*self._up(kind), *self._own(kind), *self._down(kind)]
+
+    def _own(self, kind: type) -> list[Callable[..., Any]]:
         return list(self._listeners.get(kind, ()))
+
+    def _up(self, kind: type) -> list[Callable[..., Any]]:
+        return [] if self.above is None else [*self.above._up(kind), *self.above._own(kind)]
+
+    def _down(self, kind: type) -> list[Callable[..., Any]]:
+        return [listener for below in self._below for listener in (*below._own(kind), *below._down(kind))]
 
     @staticmethod
     def _fits(kind: type, listener: Callable[..., Any]) -> None:
@@ -232,11 +267,11 @@ class Events:
 
     # -- asking ------------------------------------------------------------------------
 
-    async def serial[R](self, event: Question[R]) -> R | None:
+    async def serial[R](self, event: Asked[R]) -> R | None:
         """Ask each listener of *event* in order, awaiting what it
         returns, until one answers: its answer, or ``None`` when none
         did.  The listeners after it are not asked."""
-        self._fired(event, Question, "serial")
+        self._fired(event, Asked, "serial")
         for listener in self.listeners(type(event)):
             given = listener(event)
             if inspect.isawaitable(given):
@@ -245,10 +280,10 @@ class Events:
                 return given
         return None
 
-    def bail[R](self, event: Question[R]) -> R | None:
+    def bail[R](self, event: Asked[R]) -> R | None:
         """As ``serial``, with nothing awaited: a listener that is a
         coroutine function is a ``TypeError``."""
-        self._fired(event, Question, "bail")
+        self._fired(event, Asked, "bail")
         for listener in self.listeners(type(event)):
             given = self._plain(event, listener(event), "bail")
             if answered(given):

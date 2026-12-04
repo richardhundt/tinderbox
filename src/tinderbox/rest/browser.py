@@ -118,12 +118,14 @@ class Sessions:
     def keep(self, response: Response, request: Request, token: Token, now: float) -> None:
         """Write the cookie of *token* into *response*.  A page cannot
         read it, another site's page does not send it, it ends when the
-        token does, and it goes over HTTPS only when it came over HTTPS."""
+        token does, and it goes over HTTPS only when it came over HTTPS.
+        It is a cookie of the path that the app is served under, so that
+        a browser sends it to this app and to no app beside it."""
         response.set_cookie(
             self.cookie,
             token.text,
             max_age=max(0, round(token.expires - now)),
-            path="/",
+            path=self.path(request),
             httponly=True,
             samesite="strict",
             secure=request.url.scheme == "https",
@@ -131,4 +133,10 @@ class Sessions:
 
     def forget(self, response: Response, request: Request) -> None:
         """Have the browser drop the cookie."""
-        response.delete_cookie(self.cookie, path="/", httponly=True, samesite="strict", secure=request.url.scheme == "https")
+        response.delete_cookie(self.cookie, path=self.path(request), httponly=True, samesite="strict", secure=request.url.scheme == "https")
+
+    @staticmethod
+    def path(request: Request) -> str:
+        """The path that the app of *request* is served under: ``/`` at
+        the top, and ``/acme`` for an app that is mounted there."""
+        return request.scope.get("root_path") or "/"

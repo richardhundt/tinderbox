@@ -1,4 +1,4 @@
-"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-11): a
+"""The runtime as plugins (``docs/runtime.md``, ROLE-1 to ROLE-12): a
 deployment of the returns desk under the kernel, over a log in a temporary
 directory.  No test reaches a model: ``runtime_data`` has the agent and
 the decision plugin with a model of the tests in place of an endpoint.
@@ -413,3 +413,34 @@ async def test_role_11_a_plugin_is_around_a_tool_of_the_agent_of_a_deployment(tm
         await until(lambda: done(protocol, log) == ["R-1"])
     # The agent's plugin gave the filler what fires on the kernel's events: the listener answered, and the tool did not run.
     assert ("stock", "none left") in runtime_data.SUPPORT.returned and ("stock", "7 pairs") not in runtime_data.SUPPORT.returned
+
+
+async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_path: Path) -> None:
+    runtime_data.HEARD.clear()
+    for name in ("acme", "globex"):
+        (tmp_path / name).mkdir()
+
+    def tenant(name: str, returns: int) -> Entry:
+        """A group with a log, a state, a runtime and its fillers, in a directory of its own."""
+        inner = [entry.model_dump() for entry in desk(begin(returns))]
+        return Entry(id=name, name="group", config={"root": name, "entries": inner})
+
+    entries = [Entry(id="hears", name="runtime_data:Hears"), tenant("acme", 1), tenant("globex", 2)]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        acme, globex = kernel.groups()
+        # Each group has a log and a runtime of its own; the top has none.
+        assert acme.get(Log) is not globex.get(Log) and acme.get(Runtime) is not globex.get(Runtime)
+        with pytest.raises(NotProvided):
+            kernel.get(Runtime)
+        protocol = acme.get(Runtime).role("Refund/support")[0]
+        await until(lambda: done(protocol, acme.get(Log)) == ["R-1"] and done(protocol, globex.get(Log)) == ["R-1", "R-2"])
+        # Each runtime fires in its own group, and a listener at the top hears both.
+        assert acme.get(Runtime).events is acme.events and globex.get(Runtime).events is globex.events
+        heard: list[str] = []
+        acme.events.on(AskEnded, lambda ended: heard.append("acme"))
+        asks = len(runtime_data.HEARD)
+        assert asks > 0
+    # Each kept its own files, in its own directory.
+    assert sorted(path.name for path in (tmp_path / "acme").iterdir() if path.suffix in (".sqlite", ".state")) == ["desk.sqlite", "desk.state"]
+    with SqliteLog.open(tmp_path / "acme" / "desk.sqlite") as one, SqliteLog.open(tmp_path / "globex" / "desk.sqlite") as two:
+        assert done(protocol, one) == ["R-1"] and done(protocol, two) == ["R-1", "R-2"] and two.end() > one.end()

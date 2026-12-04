@@ -47,6 +47,7 @@ python -m tinderbox.kernel run tinderbox.yml      # mount, run until a task ends
 | **Service** | A thing that one plugin provides and others need, named by its type: `KnowledgeService`, `RestApp` | A service on the context |
 | **Plugin** | A class that says what it needs and provides, has settings of a type of its own, and has one step, `mount` | A plugin, with what it injects |
 | **Context** | What a plugin is handed. What it does through it is undone when the plugin is unmounted. | `ctx`, with its effects |
+| **Group** | Some plugins that a plugin mounts under itself, with services of their own; the kernel is the group at the top ("Groups", below) | A plugin's subtree, `group` and `include`, `isolate` |
 | **Event** | How the parts signal each other: a plugin listens, and whoever owns a thing fires its events, to tell, to ask, or to let a listener put itself around what it does ("Events", below) | `ctx.on`, and the five ways of firing |
 | **Kernel** | Mounts the plugins in the order of what they need, tells each when all are mounted, and starts their tasks. Stopping is the reverse: the tasks end, then the plugins are unmounted. | The loader |
 | **Deployment file** | A YAML list of entries: `id`, `name`, `config`. A root, with patches over it by id. | `cordis.yml` and `cordis.patch.yml` |
@@ -96,9 +97,61 @@ It is a piece: `tinderbox.kernel` imports no other package of Tinderbox, and no 
 | KERNEL-13 | A waterfall puts each listener around the next, the first outermost, and the last around what would have been done. A listener hands on the event or another in its place, changes what comes back, or does not go on, and then nothing after it runs. With no listener it is what would have been done and nothing else. |
 | KERNEL-14 | A plugin listens through its context until it is unmounted, and the log of the program says that it listens to an event, answers it, or is around it. The plugins of a kernel have one set of events, and to listen needs no service. |
 | KERNEL-15 | A mount that fails leaves no listener. |
-| KERNEL-16 | The class of an event says how it is fired and what a listener takes: it is `Told`, a `Question` or `Around`, and only one. A listener of another shape is refused when it is put on; an event that is fired in a way of another kind is refused; a class that is none of the three is no event. |
+| KERNEL-16 | The class of an event says how it is fired and what a listener takes: it is `Told`, `Asked` or `Around`, and only one. A listener of another shape is refused when it is put on; an event that is fired in a way of another kind is refused; a class that is none of the three is no event. |
+| KERNEL-17 | A plugin mounts a group of plugins under itself. They are mounted in the order of what they need, each named with its group; while the kernel starts they are told and their tasks begin with everybody's, and each task has ended before any plugin is unmounted. The group is stopped with the plugin that mounted it. `run` waits on the tasks of the groups too. |
+| KERNEL-18 | What a group provides is its own. A need is met in the group, or else in the nearest group above; two groups side by side each provide the same service; a group that provides what is provided above has its own in place of that one, which is said in the log. A need that neither the group nor one above provides is `Unmet`, and nothing starts. |
+| KERNEL-19 | A group that is mounted while the kernel runs is told and begins at once, and is stopped by itself with nothing else touched. One whose mount fails is undone, and the kernel runs on. |
+| KERNEL-20 | An event is heard along its line: in the group that fired it, above it and below it, the topmost first, and never in a group beside it. In a waterfall the topmost listener is outermost. A group that is stopped hears no more. |
+| KERNEL-21 | The plugin `group` mounts a list of entries as a group: its own, or those of a file with its own laid over by id. It needs what its entries need from above, so it is mounted after that; a path in the settings of its entries is taken from the group's directory. `plan` shows the entries of each group under it. |
 
 **The grace** (Richard, 2026-12-02: "Do that", of a grace period with a default of ten seconds). `Kernel(plugins, grace=10.0)`, or `--grace` from a shell. It came from a question of his: two deliberate breaks had been left out because they hung, and looking at why showed that the real kernel would wait for ever for a task whose `stop` did not end it. The web server was such a case: uvicorn waits for an open request with no limit unless it is given one, and a stream of events never ends.
+
+## Groups
+
+A plugin can mount some plugins under itself, as a group, and what the group provides is the group's own.
+
+Richard, 2026-12-04, on what Tinderbox is for: "Imagine a software company who takes client projects ... This boutique company wants to write bespoke systems which can apply agentic AI to help automate parts of their business processes, at the lowest possible engineering cost while keeping the customer happy with tailor made solutions. This would require something exactly like Cordis: a lego box of components and a well designed plugin system to assemble the building blocks." And on tenants, which Tinderbox itself does not have: "that shouldn't preclude someone from being able to build it through the plugin architecture if they wanted. I would very much like to provide mechanisms." On the shape that Claude showed: "Build it, allow shadowing and log it, and events travelling both up and down as you suggest".
+
+```yaml
+- {id: rest, name: rest}
+- id: acme
+  name: group
+  config:
+    root: tenants/acme            # what a path in the settings of its entries is taken from
+    include: tenant.yml           # a list of entries, written once
+    entries:                      # laid over the included ones by id, as a patch is
+      - {id: runtime, config: {protocols: [claims.protocol.json]}}
+- id: globex
+  name: group
+  config: {root: tenants/globex, include: tenant.yml}
+```
+
+```python
+class Tenants(Plugin[TenantsConfig]):
+    async def mount(self, ctx: Context) -> None:
+        for name in self.config.names:
+            self.groups[name] = await ctx.group(plugins(self.entries(name)), name=name, root=ctx.root / name)
+```
+
+| | The rule |
+|---|---|
+| **Services** | A need is met by a plugin of the group, or else by the nearest group above. Two plugins of one group that provide one service are a `Clash`; two groups side by side are not. A group that provides what a group above provides too has its own in place of that one, for its plugins and the groups below, and the log says so: `'acme/gate' provides Gate for its group, in place of the one above`. |
+| **Events** | An event is heard along its line: in the group that fired it, above it, and below it, the topmost first. Never in a group beside it. So a listener at the top hears every group, and a plugin in a group hears what is fired at the top: the web server saying that the app closes, for one. |
+| **Lifetime** | A group that is mounted while the kernel starts is part of the start: every plugin of every group is mounted before any is told, and told before any task begins. One that is mounted while the kernel runs is told and begins at once. A group is stopped with the plugin that mounted it, or sooner by `group.stop()`: its tasks end, its plugins are unmounted, and nothing else is touched. |
+| **Names** | A plugin of a group is named with its group, in the log and in what is refused: `acme/runtime`, `acme/eu/runtime`. |
+
+**The kernel is the group at the top.** `Kernel` is a `Group` with nothing above it and with `run`. Every rule of the kernel holds within a group as it holds at the top, and a deployment with no group is as it was.
+
+**A tenant is a directory, not a column.** A group with a log, a state, a knowledge base and a gate of its own, each in the group's directory, is a tenant in every way that matters: no row of any store says whose it is, and no query filters by it (`PRINCIPLES.md`, 9). Tinderbox has no tenants of its own; this is the means for a deployment that wants them.
+
+**A plugin that mounts a group says what the group needs from above,** so that it is mounted after whatever provides that. `Plugin.needed(root)` is `needs` unless a plugin says otherwise; the plugin `group` says it from its entries. A plugin of a deployment's own that mounts groups names it in `needs`.
+
+| In Cordis | Here |
+|---|---|
+| Every plugin is in a tree, and a service is the whole tree's unless a subtree is isolated for it by name (`ctx.isolate`) | A service is its group's and the groups' below: what is beside is never seen, and nothing has to be named |
+| `cordis-plugin-group`, and `include` for a file of entries with patches over it, which it also writes back | The plugin `group`, with `include` and `entries`. Nothing is written back. |
+| A plugin is loaded and unloaded while it runs, and whoever injects its service is started again | A group is mounted and stopped while the kernel runs. What depends on a service of a group is in that group or below it, so it goes with it. |
+| A filter on who hears an event, by scope | Along the line, always |
 
 ## Events
 
@@ -122,7 +175,7 @@ Whoever owns a thing fires its events. The five ways of firing are Cordis's, by 
 |---|---|---|---|
 | `Told` | `emit` | Every listener, in order. Nothing is awaited. | The event |
 | | `parallel` | Every listener; what they return is awaited together. Each is told whatever another raised. | |
-| `Question[R]` | `serial` | In order, each awaited, until one answers | The event |
+| `Asked[R]` | `serial` | In order, each awaited, until one answers | The event |
 | | `bail` | In order, nothing awaited, until one answers | |
 | `Around[R]` | `waterfall` | Each listener is around the next, and the last is around what the owner would have done | The event and `next` |
 
@@ -143,14 +196,14 @@ async def around(asking: Asking, next: Next) -> Any:
 | In Cordis's source | Here |
 |---|---|
 | `ctx.on(name, listener, {prepend})`, removed when the plugin unloads; `once` | `ctx.on(Class, listener, prepend=)`, removed at unmount; `Events.once` |
-| An event is a name, typed by an interface that plugins add to | An event is an object of a class of its owner's: a dataclass that is `Told`, a `Question` or `Around` |
+| An event is a name, typed by an interface that plugins add to | An event is an object of a class of its owner's: a dataclass that is `Told`, `Asked` or `Around` |
 | `emit`, `parallel`, `serial`, `bail`, `waterfall`, chosen by whoever fires, each time | The same five, and the class of the event says which: an owner does not fire one event two ways. `emit` and `bail` refuse a coroutine function, where Cordis lets its promise go. |
 | In a waterfall, `next()` takes nothing, and a listener changes the arguments in place | `next()` or `next(another)`: an event is not changed in place |
-| A second provider of a service **in one scope is an error** ("has been registered at"). A service is swapped by a scope of its own (`ctx.isolate`), or because services come and go while it runs, and whoever injects one is then started again. | Two providers are a `Clash`, as before. Nothing comes or goes while the kernel runs, and there are no scopes. |
+| A second provider of a service **in one scope is an error** ("has been registered at"). A service is swapped by a scope of its own (`ctx.isolate`), or because services come and go while it runs, and whoever injects one is then started again. | Two providers are a `Clash`, as before. Nothing comes or goes within a group while it runs; a group has services of its own ("Groups"). |
 | Reading a service is itself a waterfall (`internal/get`), so a plugin can put itself around any service | Not built |
 | `ctx.intercept(name, config)`: settings for a service within a scope | Not built: a patch of the deployment file changes settings |
 | Events about the framework itself: a listener registered, an event fired, a plugin's state | Not built |
-| A filter on who hears an event, by scope | Not built |
+| A filter on who hears an event, by scope | An event is heard along the line of its group, and never beside it ("Groups") |
 
 **Which of Tinderbox's own hooks became events** (2026-12-04), and which did not:
 
@@ -170,7 +223,7 @@ The form is Cordis's, as DeepSeek's harness uses it: a list of entries, composed
 | Member of an entry | |
 |---|---|
 | `id` | The name of the entry. A patch finds an entry by it, and a plugin has it as `ctx.id`. |
-| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `session`, `cors`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, `trajectory`, `trajectory-routes`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
+| `name` | The plugin. A short name is an entry point of the group `tinderbox.plugins`: `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `runtime-routes`, `event-routes`, `session`, `cors`, `webserver`, `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision`, `knowledge-tools`, `bridge`, `trajectory`, `trajectory-routes`, `group`, `mount`, and whatever another installed package names. `module:Class` is a class by its module. In a patch it can be left out for an id that is there. |
 | `config` | The plugin's settings. |
 | `disabled` | `true`: the entry is not mounted. |
 
@@ -237,7 +290,7 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 | **No piece imports the kernel.** A plugin is an adapter beside a package, in a service or a surface. | A piece keeps one concern and knows nothing of how it is mounted. The cost: a piece with no service over it (the log, the host, the fillers) has no plugin yet. |
 | **A kernel of our own, and Python's entry points to find plugins.** Not `pluggy`. | `pluggy` has hooks and no services, no "needs" and no undo. This is about 300 lines over the standard library. The cost: it is ours to keep. |
 | **`needs` and `provides` are written on the class,** and the order is found before anything is mounted. | A deployment that cannot work is refused whole, with a sentence, before a store is opened. Cordis lets a plugin wait until a service appears; here nothing appears later. |
-| **Mount at start, unmount at stop.** No plugin is replaced while the kernel runs. | Cordis starts a dependent again when what it depends on changes. Left out as said. The cost: a change of a deployment file is a restart. |
+| **Mount at start, unmount at stop.** No plugin is replaced while the kernel runs. | Cordis starts a dependent again when what it depends on changes. Left out as said. The cost: a change of a deployment file is a restart. Since 2026-12-04 a whole group can be mounted and stopped while the kernel runs; within a group it is as it was. |
 | **A service is named by its type.** | `ctx.get(RestApp)` is checked by pyright, and a name cannot be written wrong. The cost: two services of one type need two types. |
 | **`ctx.get` gives only what the plugin says it needs.** | So the order that the kernel found is the true one. |
 | **A task starts when every plugin is mounted.** | The web server then serves an app that has the routes of each plugin, whatever the order of the list. |
@@ -259,11 +312,14 @@ Three were put to Richard before the build; his "Yes, build it" is taken for the
 - **uvicorn and the kernel give up at the same moment.** The web server hands uvicorn the grace, rounded up to a whole second. Either uvicorn ends by itself or the kernel cancels it; both unmount.
 - **A plugin is trusted.** It runs in the process, with everything that the process can do. Nothing keeps it from a store or a secret.
 - **A patch cannot take a member of the settings away,** so it cannot put another plugin under an id whose settings the new plugin does not have: it disables the entry and adds another ("Patches"). The id that an operator sees is then another one.
-- **No scopes, and nothing comes or goes while the kernel runs:** no `isolate`, no `intercept`, no event about the kernel itself, and no listener around the reading of a service ("Events").
+- **Not of Cordis:** no `intercept`, no event about the kernel itself, and no listener around the reading of a service ("Events"). Within a group nothing comes or goes while it runs.
 - **Three waterfalls in Tinderbox:** `Asking`, `ModelRequesting`, `ToolCalling`. Nothing is around a send by a person, a decision model's request, or an HTTP request but Starlette's middleware.
 - **Who listens to what is said when a deployment starts, and not by `plan`.** A line of the program's log for each: `INFO tinderbox.kernel.plugin: 'around' is around ToolCalling`, or `'recorder' listens to AskEnded`. `plan` mounts nothing, and a listener is put on when its plugin is mounted. Whoever names a plugin answers for what it does (Richard, 2026-12-04: "The developer remains accountable. Know what the plugin does, or don't install it."); nothing in Python keeps a plugin from changing a part by other means.
 - **What a listener returns is not held to the event's class.** Its shape is. Pyright takes any result from a listener, and from what a waterfall is around.
-- **No bundles.** In DeepSeek's harness a package brings entries of its own, and the profile patches them. Here every entry is written in the root or a patch.
+- **A bundle is a file of entries that a `group` includes.** Nothing installs one from a package, and nothing writes a deployment file back.
+- **Two groups do not add the same routes to one app.** Each has an app of its own, and the plugin `mount` serves it under a path of the app above ([server.md](server.md), "An app under a path of another"): whoever mounts decides the path.
+- **`run` waits on the tasks that there are when the kernel has started.** A task of a group that is mounted later is not waited on: when it ends, nothing stops.
+- **A plugin of a deployment's own that mounts groups must name what they need from above.** One that does not may be mounted before what provides it, and its group then finds nothing there.
 - **Nothing checks that a plugin fits this version of Tinderbox.**
 - **Nothing enforces "no secret in a file".** It is a convention.
 - **Two ways to serve.** `python -m tinderbox.rest DIR` serves a directory with no kernel and no plugin of another's; `python -m tinderbox.kernel run` serves a deployment file.

@@ -772,16 +772,57 @@ Claude had left these two out of the first pass: "Nothing wraps a tool call or a
 
 Claude had named two things that the events lacked: nothing showed who is around what, and a listener of the wrong shape failed when its event was fired. Richard, on the first: "The developer remains accountable. Know what the plugin does, or don't install it. However, something informative during startup in the stdout logs might be good", and later, "Python doesn't stop you from monkey patching anything anyway, so those guarantees are weak regardless." So each listener is one line of the program's log when its plugin is mounted, and no more. On the second he asked for the shape, and then: "Typed event classes".
 
-**What is there** ([kernel.md](kernel.md), KERNEL-16). An event is `Told`, a `Question[R]` or `Around[R]`. That says which of the five ways it is fired with and what a listener takes: the event, or the event and `next`. Pyright refuses a listener of another shape and an event fired another way; `on` refuses the first when a plugin is mounted, and each way of firing the second. The log says `listens to`, `answers` or `is around`.
+**What is there** ([kernel.md](kernel.md), KERNEL-16). An event is `Told`, `Asked[R]` (first written as `Question[R]`) or `Around[R]`. That says which of the five ways it is fired with and what a listener takes: the event, or the event and `next`. Pyright refuses a listener of another shape and an event fired another way; `on` refuses the first when a plugin is mounted, and each way of firing the second. The log says `listens to`, `answers` or `is around`.
 
 | Choice of Claude's | Why, and what it costs |
 |---|---|
 | An owner does not fire one event in two ways. | Cordis lets whoever fires choose each time. No event here needed that, and the shape of a listener could not be known otherwise. |
-| `Question`, not `Asked`. | The host has an `Asked` already: what came of an ask of a filler. |
+| `Question`, not `Asked`. | The host has an `Asked` already: what came of an ask of a filler. **Changed the same day** at Richard's word: "rename `Question` to `Asked` to get naming in line with `Told` (a question is a noun, not an event)". The kernel's is `tinderbox.kernel.Asked` and the host's `tinderbox.host.Asked`; no module names both yet, and one that does names one of them otherwise. |
 | What a listener returns is not held to `R`. | Python's types cannot say "a listener of this class of event returns its `R`" without a second mechanism. The result of firing is typed by the class. |
 | A function whose arguments Python cannot read is taken. | Some that are built in are so. |
 
 **Run.** 411 tests; pyright finds nothing. Twelve deliberate breaks: eleven failed a test at once, and one showed an assertion that used a function whose arguments can be read after all.
+
+## Who Tinderbox is for, and groups in the kernel (2026-12-04)
+
+Claude had left Cordis's tree out of the events, and had said that `isolate` was not needed: "whoever wants two runs two". Richard asked why there is no tree, "Aren't we limiting ourselves there?", and then said who Tinderbox is for:
+
+- "Regarding multi-tenancy: I wanted to skip that specifically to avoid complexity for the 'lite' version, but that shouldn't preclude someone from being able to build it through the plugin architecture if they wanted. I would very much like to provide mechanisms."
+- "Imagine a software company who takes client projects, perhaps in a given industry (e-commerce, finance, or insurance, say). This boutique company wants to write bespoke systems which can apply agentic AI to help automate parts of their business processes, at the lowest possible engineering cost while keeping the customer happy with tailor made solutions. This would require something exactly like Cordis: a lego box of components and a well designed plugin system to assemble the building blocks."
+- "Kindling is there to demonstrate what this feels like, but should not be the only use case we consider."
+
+So the question for a part of the kernel is whether a deployment could build a thing without changing Tinderbox, and not whether Tinderbox itself has a use for it. "No tenants" and "lite" say what Tinderbox ships, as principle 13 says of refusals. Their words in `PRINCIPLES.md` are as they were.
+
+**What is there** ([kernel.md](kernel.md), "Groups"; KERNEL-17 to 21, ROLE-12). A plugin mounts a group of plugins under itself, `ctx.group(plugins)`. A need is met in the group or else above; two groups side by side each have their own; the kernel is the group at the top. The plugin `group` mounts a list of entries, its own or a file's. On the shape, Richard: "Build it, allow shadowing and log it, and events travelling both up and down as you suggest".
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| "Group", not "scope". | A scope is the gate's: `Task:read`. Cordis's word for some entries together is a group. |
+| What a group provides is its own, always; nothing is named to be so. | Cordis shares a service with the whole tree unless a subtree isolates it by name. Here two tenants cannot see each other by forgetting a word. The cost: a service that every group is to share is provided above them. |
+| `Plugin.needed(root)`, for a plugin whose needs follow from its settings. | The kernel finds the order before anything is mounted, and a group of entries needs what its entries need. |
+| A group that starts with the kernel is told and begins with everybody. | So that a plugin of a group has what the others registered, as at the top. One that is mounted later starts by itself. |
+| The events of a group are joined to the ones above when it is mounted. | `plan` makes groups to show them, and mounts nothing. |
+
+**Not built.** The HTTP surface does not mount the app of a group under a path of its own, so two groups cannot both have routes yet. Richard's lean for it: "I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace." Nothing writes a deployment file back, and nothing mounts a group from a route.
+
+**Run.** 417 tests; pyright finds nothing. Thirty deliberate breaks, each of which failed a test at once.
+
+## An app under a path of another (2026-12-04)
+
+With groups, two tenants could each run their protocols and could not both be served: one app has one `/turns`. Claude named two ways, a prefix on the route plugins or an app for each group under a path. Richard: "The effect is the same: prefix or path mount still ends up describing prefixed routes. I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace." Then: "Build path mounting".
+
+**What is there** ([server.md](server.md), MOUNT-1 to 5). `RestApp.mount(path, app)`, and the plugin `mount`: `group` with a `path`. A group names a `rest` of its own, with its identity and its gate, and the entry that mounts it says where it is served. The cookie of a session is of the path of its app.
+
+| Choice of Claude's | Why, and what it costs |
+|---|---|
+| The whole app of a group is mounted, with its own sign-in. | A tenant's people are its own, and a token of one is nothing to another. The cost: the app at the top needs an identity and a gate too. |
+| The cookie's path is the app's. | Otherwise two desks on one host would overwrite each other's session. |
+| `Group.own(service)`. | What is mounted is the group's own app: a group with none must not have the app above mounted under itself. |
+| An app can be mounted after the one above was built. | For a plugin that adds a tenant while the deployment runs. |
+
+**What Claude had said that was not so.** That a stream in a group ends because its plugin hears the web server at the top say that the app closes. It can hear it; but the tasks of a group end before those of the group above, so the group's feed has stopped before the server is asked to. A deliberate break showed it: with nothing heard below, the stream still ended.
+
+**Run.** 422 tests; pyright finds nothing. Seventeen deliberate breaks: fifteen failed a test at once, one showed a case that a test lacked, and one changes nothing that this deployment can see, as said above.
 
 ## How decisions are kept
 

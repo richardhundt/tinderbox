@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tinderbox.kernel import Around, Context, Events, Kernel, Next, Plugin, Question, Told, answered
+from tinderbox.kernel import Around, Asked, Context, Events, Kernel, Next, Plugin, Told, answered
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class Other(Told):
 
 
 @dataclass(frozen=True)
-class Who(Question[str]):
+class Who(Asked[str]):
     """Something that is asked: who takes a turn."""
 
     turn: str
@@ -349,7 +349,7 @@ async def test_kernel_16_the_class_of_an_event_says_how_it_is_fired_and_what_a_l
     class Plain:
         turn: str
 
-    class Both(Told, Question[str]):
+    class Both(Told, Asked[str]):
         pass
 
     with pytest.raises(TypeError, match="Plain is none of them"):

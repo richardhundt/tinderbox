@@ -260,7 +260,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 
 | Rule | |
 |---|---|
-| SESSION-1 | `POST /session` takes the form of `POST /token` and answers who signed in. The token is in a cookie and not in the answer: a page cannot read it, another site's page does not send it, it is for each path, it ends when the token does, and it is held back to HTTPS when it came over HTTPS. A wrong key is 401 and no cookie. |
+| SESSION-1 | `POST /session` takes the form of `POST /token` and answers who signed in. The token is in a cookie and not in the answer: a page cannot read it, another site's page does not send it, it is of the path that its app is served under, `/` at the top (MOUNT-2), it ends when the token does, and it is held back to HTTPS when it came over HTTPS. A wrong key is 401 and no cookie. |
 | SESSION-2 | The cookie signs a request that has no `Authorization` header, on each route, the stream of events too; a header signs before the cookie. `DELETE /session` has the browser drop it. A cookie with no good token is 401. |
 | SESSION-3 | A write by cookie is taken from a page of the app's own origin or of an origin of `cors`, and from what is no browser; otherwise it is 403, `CrossSite`, and nothing is written. Signing in and out are held to the same. A read is not asked, and neither is a write that a header signs. |
 | SESSION-4 | `session` needs the app, shares the sessions with it by the name of its cookie and adds the two routes, until it is unmounted. Without it a cookie signs nothing. A subclass changes what reads and writes the cookie. |
@@ -272,6 +272,44 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 - **`localhost` and `127.0.0.1` are two sites.** A page at `http://localhost:5173` that calls `http://127.0.0.1:8765` is another site's page, so the cookie is neither kept nor sent. Name the same host for both.
 - **Cookies are kept by host and not by port.** Two deployments on one host with sessions take two names for the cookie (`cookie:` in the settings of `session`).
 
+## An app under a path of another
+
+A group of a deployment ([kernel.md](kernel.md), "Groups") can have an app of its own, with its own sign-in, and the app above serves it under a path. Richard, 2026-12-04: "The effect is the same: prefix or path mount still ends up describing prefixed routes. I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace."
+
+```yaml
+- {id: identity, name: identity, config: {directory: who}}
+- {id: gate, name: gate, config: {directory: scopes}}
+- {id: rest, name: rest}
+- {id: webserver, name: webserver}
+- id: acme
+  name: mount                     # a group of entries, whose app is served under a path of the app above
+  config:
+    path: /acme
+    root: tenants/acme
+    include: desk.yml             # names a `rest` of its own, its routes, its identity and its gate; no path
+- id: globex
+  name: mount
+  config: {path: /clients/globex, root: tenants/globex, include: desk.yml}
+```
+
+`/turns` of the desk of `acme` is then `/acme/turns`, its sign-in `/acme/token`, and what it says of itself `/acme/openapi.json` and `/acme/docs`. A key and a token of one desk are nothing to the other or to the app above: each has its own identity.
+
+| | |
+|---|---|
+| `mount` | `tinderbox.rest.MountedGroup`: the plugin `group` with a `path`. It needs the app above, and what its entries need from above. |
+| `RestApp.mount(path, app)` | The same from code, until its block is left: for a plugin of a deployment's own that mounts groups while the deployment runs. An app that is mounted or taken away after the app above was built is there, or gone, at the next request. |
+| A path | Begins with a slash, does not end with one, and has no part that is empty or of dots. One path, one app. |
+| The cookie of a session | Is of the path that its app is served under: a browser sends the cookie of `/acme` to that app and to no app beside it. |
+| What is around the app above | Is around each app under it too: `cors` at the top lets its origins call every desk. A desk can name `cors` and `session` of its own as well. |
+
+| | |
+|---|---|
+| MOUNT-1 | An app is served under a path of another, with its own sign-in: its routes are over its own services, a token of it is nothing to an app beside it or above it, and it describes itself under its path. |
+| MOUNT-2 | The cookie of a session is of the path that its app is served under: it is sent there and nowhere beside, and signing out of one app drops that app's cookie. |
+| MOUNT-3 | An app is mounted and taken away while the app above is served, and is there or gone at the next request. A path is of the form `/acme`, and is taken once. |
+| MOUNT-4 | The entry that mounts a group says the path, and the entries of the group do not. It is mounted after the app above, wherever it is listed. A path that is none, a path that two entries name, and a group with no app of its own start nothing. |
+| MOUNT-5 | A stream of a mounted app ends when the deployment stops, and the server does not wait for it. |
+
 ## Choices that Claude made
 
 | Choice | Why, and what it costs |
@@ -279,6 +317,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 | The secret that signs tokens is a file in the directory, mode 0600, made at `create`. | Nothing to configure, and it survives a restart. It is in no store, so a store can move to another database. The cost: whoever reads the directory can make tokens. FastAPI's guide keeps it in configuration; `KnowledgeService(…, Identity(store, Tokens(secret)))` takes it from wherever a deployment keeps it. |
 | The administration's nouns must be named; `*` does not reach them. | So "may write every type" is not "may grant itself anything". Since 2026-12-04 the form says it: such a noun has its owner before a dot, and a `*` is every entity type. |
 | The id of one entity is the rest of the path (2026-12-04). | An id is any text, a protocol's key among them, and a path with `%2F` in it is a path with a `/` by the time a route is looked for. The cost: `/entities/Order/` is the entity with the empty id and no more the list, and `PUT` there makes it; nothing can stand under an entity's path, as `/entities/{type}/{id}/links` would. |
+| An app is mounted whole, with its own sign-in, and a router is not given a prefix (2026-12-04). | Richard's lean: whoever mounts decides, and a plugin does not know where it is served. A prefix on a router would put two tenants' routes in one app with one identity. The cost: the app above needs an identity and a gate of its own, also when it only serves others. |
 | The operator's commands ask for no token. | Somebody makes the first principal. Whoever can write the files could change them anyway. |
 | `load` takes a protocol's document and asks flint-lang's loader, which wants a verdict. | The founding note: a protocol is loaded only with a safe verdict. The gate itself only needs the names of the roles. |
 | `GatedAdministration` is a second class with the same methods, as `GatedKnowledge` is. | Every refusal is in the service, so a second surface is held to the same rules. The cost: each method is written twice. |
@@ -295,6 +334,8 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 ## Known limits
 
 - **Three ids that a path does not carry.** A client takes `.` and `..` out of a path before it sends it, so an entity with such an id is not reached by its route: `/entities/Order/.` asks for the list. The empty id is the path with a slash at its end, `/entities/Order/`. And what stands in front of a deployment may change a path on its way: some proxies make `//` one slash, and some refuse `%2F`. An id in a query or a body has none of this: such an entity is read by a list, `?order_id=in.("..")`, and written by `POST /batch`.
+- **The app above signs nobody of a mounted app in.** Each app has its own identity; there is no sign-in at the top that is good under a path, and no list of what is mounted.
+- **A route of the app above beside a mounted path is found first.** An app at `/acme` is not reached for a path that the app above has itself.
 - **No access to one's own data.** A scope is for a whole type. Parked by Richard.
 - **The host does not use any of this.** Who may submit as a role is still the host's own question.
 - **One process.** The gate's nouns are set in the process that replaced the ontology; another process over the same directory has the old ones until it starts again.

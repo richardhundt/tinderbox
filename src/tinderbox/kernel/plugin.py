@@ -17,19 +17,19 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast, get_args, get_origin, overload
 
 from pydantic import BaseModel, ConfigDict
 
-from tinderbox.kernel.events import Around, Events, Next, Off, Question, Told, kind_of
+from tinderbox.kernel.events import Around, Asked, Events, Next, Off, Told, kind_of
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from tinderbox.kernel.kernel import Kernel
+    from tinderbox.kernel.kernel import Group
 
 
 class NotDeclared(LookupError):
@@ -79,6 +79,13 @@ class Plugin[C: PluginConfig = PluginConfig]:
     def __init__(self, config: C | None = None) -> None:
         self.config: C = config if config is not None else cast(C, self.Config())
 
+    def needed(self, root: Path) -> tuple[type, ...]:
+        """The services that this plugin must be given, when it is mounted
+        with *root* as the directory of its paths.  It is ``needs``, but
+        for a plugin whose needs follow from its settings: one that mounts
+        a group needs what the plugins of its group need from above."""
+        return self.needs
+
     async def mount(self, ctx: Context) -> None:
         """Take what is needed from *ctx*, and register what this plugin
         adds through it."""
@@ -91,35 +98,39 @@ class Context:
     Everything that a plugin adds goes through here, and is taken away in
     the reverse order when the plugin is unmounted: a service that it
     provided, whatever it entered, each undo that it deferred, each event
-    that it listened to.  A task that
+    that it listened to, each group that it mounted.  A task that
     it spawned has ended by then: the tasks of every plugin end before any
     plugin is unmounted.
     """
 
-    def __init__(self, kernel: Kernel, id: str, plugin: Plugin[Any]) -> None:
-        self._kernel = kernel
+    def __init__(self, group: Group, id: str, plugin: Plugin[Any]) -> None:
+        self._group = group
         self._plugin = plugin
         self._stack = AsyncExitStack()
         self.id = id
         """The id of the entry that mounted this plugin."""
-        self.root: Path = kernel.root
+        self.name = group.path(id)
+        """The id with the names of the groups that the plugin is in:
+        ``acme/runtime``.  At the top it is the id."""
+        self.root: Path = group.root
         """The directory that a path in the settings is taken from."""
-        self.grace: float = kernel.grace
+        self.grace: float = group.grace
         """How long a task of this plugin has to end when it is asked to.
         A plugin hands it on to what it runs, so that both give up
         together."""
 
     def get[T](self, service: type[T]) -> T:
-        """The service, which this plugin says it needs."""
-        if service not in self._plugin.needs:
-            raise NotDeclared(f"'{self.id}' asks for {service.__name__} and does not say that it needs it")
-        return self._kernel.get(service)
+        """The service, which this plugin says it needs: the one of its
+        own group, or else of the nearest group above."""
+        if service not in self._plugin.needed(self.root):
+            raise NotDeclared(f"'{self.name}' asks for {service.__name__} and does not say that it needs it")
+        return self._group.get(service)
 
     def provide[T](self, service: type[T], it: T) -> None:
         """Give *it* as the service, until this plugin is unmounted."""
         if service not in self._plugin.provides:
-            raise NotDeclared(f"'{self.id}' provides {service.__name__} and does not say that it provides it")
-        self._stack.callback(self._kernel.offer(service, it))
+            raise NotDeclared(f"'{self.name}' provides {service.__name__} and does not say that it provides it")
+        self._stack.callback(self._group.offer(service, it, self.name))
 
     async def enter[T](self, managed: AbstractAsyncContextManager[T] | AbstractContextManager[T]) -> T:
         """Enter *managed*, and leave it when this plugin is unmounted."""
@@ -129,12 +140,12 @@ class Context:
 
     @property
     def events(self) -> Events:
-        """The events between the plugins of this kernel: a plugin fires
-        its own here."""
-        return self._kernel.events
+        """The events of this plugin's group: a plugin fires its own
+        here.  They are heard in the group, above it and below it."""
+        return self._group.events
 
     @overload
-    def on[E: Told | Question[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
+    def on[E: Told | Asked[Any]](self, kind: type[E], listener: Callable[[E], object], *, prepend: bool = False) -> Off: ...
 
     @overload
     def on[E: Around[Any]](self, kind: type[E], listener: Callable[[E, Next[E]], object], *, prepend: bool = False) -> Off: ...
@@ -149,10 +160,10 @@ class Context:
         It is said in the log of the program, so that whoever starts a
         deployment sees which plugin listens to what, and which is around
         a thing that another part does."""
-        events: Any = self._kernel.events
+        events: Any = self._group.events
         off: Off = events.on(kind, listener, prepend=prepend)
-        does = {Told: "listens to", Question: "answers", Around: "is around"}[kind_of(kind)]
-        logger.info("'%s' %s %s%s", self.id, does, kind.__name__, ", before the others" if prepend else "")
+        does = {Told: "listens to", Asked: "answers", Around: "is around"}[kind_of(kind)]
+        logger.info("'%s' %s %s%s", self.name, does, kind.__name__, ", before the others" if prepend else "")
         self._stack.callback(off)
         return off
 
@@ -174,7 +185,7 @@ class Context:
         there, whatever the order of the plugins.  What it does through
         this context then is undone at unmount like the rest, and a call
         that fails is as a mount that fails: nothing starts."""
-        self._kernel.when_ready(call)
+        self._group.when_ready(call)
 
     def spawn(self, run: Callable[[], Coroutine[Any, Any, None]], *, stop: Callable[[], object] | None = None) -> None:
         """Run the coroutine of *run* as a task, once every plugin is
@@ -182,8 +193,29 @@ class Context:
         the task has ``grace`` seconds to end before it is cancelled; with
         no *stop*, the task is cancelled at once.  That is before any
         plugin is unmounted, so the task ends on what it started on."""
-        self._kernel.task(self, run, stop)
+        self._group.task(self, run, stop)
+
+    async def group(self, plugins: Mapping[str, Plugin[Any]], *, name: str | None = None, root: str | Path | None = None) -> Group:
+        """Mount *plugins* as a group under this plugin, now.  It is
+        stopped when this plugin is unmounted, or sooner by its ``stop``.
+
+        A plugin of the group is given a service of the group, or else of
+        the nearest group above: so what the group provides is its own,
+        and two groups side by side can each have theirs.  *name* is the
+        group's, under which its plugins are said in the log; with none,
+        the id of this plugin.  *root* is what a path in the settings of
+        its plugins is taken from; with none, this plugin's.
+
+        While the kernel starts, the plugins of the group are told and
+        their tasks begin with everybody's.  Under a group that runs
+        already, they are told and begin at once."""
+        return await self._group.below(self, plugins, name if name is not None else self.id, self.root if root is None else Path(root))
 
     async def close(self) -> None:
         """Undo what the plugin did through this context, last first."""
         await self._stack.aclose()
+
+    def at_close(self, undo: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Await *undo* when this plugin is unmounted.  The kernel uses
+        this for a group that the plugin mounted."""
+        self._stack.push_async_callback(undo)

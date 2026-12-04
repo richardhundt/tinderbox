@@ -21,7 +21,8 @@ from typing import Annotated
 import typer
 
 from tinderbox.kernel.config import load, plugins
-from tinderbox.kernel.kernel import GRACE, Kernel
+from tinderbox.kernel.group import GroupOf
+from tinderbox.kernel.kernel import GRACE, Group, Kernel
 
 PROGRAM = "python -m tinderbox.kernel"
 ERRORS = (OSError, LookupError, ValueError, RuntimeError)
@@ -50,15 +51,26 @@ def kernel_of(file: str | Path, patches: Sequence[str | Path], grace: float = GR
     return Kernel(plugins(load(file, *patches)), root=Path(file).resolve().parent, grace=grace)
 
 
+def planned(group: Group) -> list[str]:
+    """A line for each plugin of *group* in the order of mounting, with
+    what it needs and provides; under a plugin that mounts a group of
+    entries, the same for those, each by its id with the group's name."""
+    lines: list[str] = []
+    for id in group.order():
+        plugin = group.plugins[id]
+        needs = ", ".join(one.__name__ for one in plugin.needed(group.root)) or "nothing"
+        provides = ", ".join(one.__name__ for one in plugin.provides) or "nothing"
+        lines.append(f"{group.path(id)}: {type(plugin).__name__}, needs {needs}, provides {provides}")
+        if isinstance(plugin, GroupOf):
+            lines += planned(Group(plugin.plugins(group.root), root=plugin.within(group.root), above=group, name=group.path(id)))
+    return lines
+
+
 @app.command()
 def plan(file: File, patch: Patches = None, grace: Grace = GRACE) -> None:
     """Print the plugins in the order of mounting, with what each needs and provides."""
-    kernel = kernel_of(file, patch or [], grace)
-    for id in kernel.order():
-        plugin = kernel.plugins[id]
-        needs = ", ".join(one.__name__ for one in plugin.needs) or "nothing"
-        provides = ", ".join(one.__name__ for one in plugin.provides) or "nothing"
-        print(f"{id}: {type(plugin).__name__}, needs {needs}, provides {provides}")
+    for line in planned(kernel_of(file, patch or [], grace)):
+        print(line)
 
 
 @app.command()

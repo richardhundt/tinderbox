@@ -21,6 +21,12 @@
       config:
         host: 127.0.0.1
         port: 8765
+    - id: acme
+      name: mount                   # a group of entries, whose own app is served under a path of this one
+      config:
+        path: /acme
+        root: tenants/acme
+        include: tenant.yml
 
 ``Rest`` provides ``RestApp``: the app with its sign-in, to which another
 plugin adds its routes and shares the service that they are over.  Which
@@ -37,6 +43,7 @@ own, for a deployment with no knowledge server.
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -47,10 +54,11 @@ from fastapi import APIRouter, FastAPI
 from pydantic import Field, field_validator
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.routing import Mount
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from tinderbox.kernel import Context, Events, Plugin, PluginConfig, Told
+from tinderbox.kernel import Context, Events, GroupConfig, GroupOf, Plugin, PluginConfig, Told
 from tinderbox.rest import consumers, events, session, trajectories, turns
 from tinderbox.rest.app import KNOWLEDGE_ROUTERS, SUMMARY, TITLE, app_over
 from tinderbox.rest.browser import COOKIE, Origins, Sessions, origin
@@ -69,9 +77,35 @@ class AppClosing(Told):
     app: RestApp
 
 
+class NotAPath(ValueError):
+    """What an app is to be mounted under is not a path of the form
+    ``/acme`` or ``/clients/acme``."""
+
+
+class PathTaken(ValueError):
+    """An app is mounted under that path already."""
+
+
+def mount_path(text: str) -> str:
+    """*text*, when it is a path that an app can be mounted under: it
+    begins with a slash, does not end with one, and has no part that is
+    empty, ``.`` or ``..``."""
+    parts = text.split("/")[1:]
+    if not text.startswith("/") or len(parts) == 0 or any(part in ("", ".", "..") for part in parts):
+        raise NotAPath(f"an app is mounted under a path such as /acme, not under {text!r}")
+    return text
+
+
 class RestApp:
     """The app of a deployment, to which routes are added.  The app is
-    built when it is asked for, with the routes that are there then."""
+    built when it is asked for, with the routes that are there then.
+
+    Another app can be mounted under a path of this one (``mount``): its
+    routes are then served there, with its own sign-in and whatever is put
+    around it.  Whoever mounts says the path; the app that is mounted does
+    not know it.  An app that is mounted or taken away after this one was
+    built is there, or gone, at the next request.
+    """
 
     def __init__(self, identity: Identity, gate: Gate, *, title: str = TITLE, summary: str = SUMMARY) -> None:
         self.identity = identity
@@ -81,6 +115,9 @@ class RestApp:
         self.routers: list[APIRouter] = []
         self.services: dict[type, object] = {}
         self.middleware: list[Middleware] = []
+        self.mounted: dict[str, RestApp] = {}
+        """Each app that is mounted under a path of this one."""
+        self._built: weakref.WeakSet[FastAPI] = weakref.WeakSet()
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
@@ -117,10 +154,37 @@ class RestApp:
         finally:
             self.middleware.remove(middleware)
 
+    @contextmanager
+    def mount(self, path: str, app: RestApp) -> Iterator[None]:
+        """Serve *app* under *path* of this app, until the block is left:
+        ``/turns`` of *app* is then ``/acme/turns`` here.  A path that
+        another app has is ``PathTaken``.  A path beside which this app
+        has a route of its own is not looked for: the route is found
+        first."""
+        path = mount_path(path)
+        if path in self.mounted:
+            raise PathTaken(f"an app is mounted under {path} already")
+        if app is self:
+            raise NotAPath("an app is not mounted under itself")
+        self.mounted[path] = app
+        for built in list(self._built):
+            built.mount(path, app.build())
+        try:
+            yield
+        finally:
+            self.mounted.pop(path, None)
+            for built in list(self._built):
+                built.router.routes[:] = [route for route in built.router.routes if not (isinstance(route, Mount) and route.path == path)]
+
     def build(self) -> FastAPI:
-        """The app, with its sign-in, each router that was added, and each
-        middleware around it."""
-        return app_over(self.identity, self.gate, self.services, self.routers, title=self.title, summary=self.summary, middleware=self.middleware)
+        """The app, with its sign-in, each router that was added, each
+        middleware around it, and each app that is mounted under a path
+        of it."""
+        app = app_over(self.identity, self.gate, self.services, self.routers, title=self.title, summary=self.summary, middleware=self.middleware)
+        for path, mounted in self.mounted.items():
+            app.mount(path, mounted.build())
+        self._built.add(app)
+        return app
 
 
 class RestConfig(PluginConfig):
@@ -212,6 +276,37 @@ class TrajectoryRoutes(Plugin):
         await ctx.enter(rest.share(Recorder, recorder))
         await ctx.enter(rest.include(trajectories.router))
         ctx.on(AppClosing, lambda closing: recorder.stop())
+
+
+class MountConfig(GroupConfig):
+    path: str
+    """The path of the app above under which the app of the group is
+    served: ``/acme``."""
+
+    @field_validator("path")
+    @classmethod
+    def is_a_path(cls, path: str) -> str:
+        return mount_path(path)
+
+
+class MountedGroup(GroupOf[MountConfig]):
+    """Mounts its entries as a group, as ``group`` does, and serves the
+    app of the group under a path of the app above.
+
+    The path is this entry's to say.  The entries of the group name a
+    ``rest`` of their own and add their routes to it as any deployment
+    does, and do not know where they are served: one file of entries is
+    mounted under as many paths as there are entries that include it.
+    """
+
+    def needed(self, root: Path) -> tuple[type, ...]:
+        # What its entries need from above, and the app above, which is this plugin's own need.
+        return tuple(dict.fromkeys((*super().needed(root), RestApp)))
+
+    async def mount(self, ctx: Context) -> None:
+        await super().mount(ctx)
+        assert self.group is not None
+        await ctx.enter(ctx.get(RestApp).mount(self.config.path, self.group.own(RestApp)))
 
 
 class SessionConfig(PluginConfig):
