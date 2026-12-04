@@ -1,6 +1,6 @@
 # Principles
 
-**Status: proposed by Claude on 2026-12-02. Richard has not accepted them.** They are drawn from the conversation that the founding note records. Until he accepts them, a principle is a proposal, and a tripwire is a reason to ask.
+**Status: proposed by Claude on 2026-12-02. Richard has not accepted them.** They are drawn from the conversation that the founding note records. Until he accepts them, a principle is a proposal, and a tripwire is a reason to ask. Principle 13, the words "of Tinderbox's own" in tripwires 2 and 3, and tripwire 9 were added on 2026-12-04 at his word ("Yes, put it in").
 
 Read this before any design discussion and before changing behaviour.
 
@@ -18,16 +18,18 @@ Read this before any design discussion and before changing behaviour.
     **Familiar tools** (Richard, 2026-12-02; this replaces "the standard library where it does the work", which was Claude's and which he did not want): a well-known library comes before a thing of our own. Pydantic AI, Pydantic and FastAPI are named. Classes that a deployment can subclass, not nested functions. Every text that a model is shown can be replaced without editing a source. Coroutines first.
 11. **A check across pieces is a finding.** It is a function that returns data, and a deployment can require it. It is not a refusal that welds two pieces.
 12. **Fail loud.** No mocks. No GPL code or dependency.
+13. **The kernel offers; Tinderbox's own pieces abstain.** What the kernel lets a plugin do and what Tinderbox's own code does are two things (Richard, 2026-12-04: "I think we can separate kernel features, from Tinderbox's own implementation. Tinderbox itself doesn't need to use interceptions, but someone building an app like Kindling might want to have the flexibility."). The kernel may give a plugin ways to listen to, answer for, wrap or replace any part, the dispatch of a protocol too. Tinderbox's own pieces, services, surfaces and plugins may listen. They use none of these ways to refuse or change a message: as it is shipped, a message that is enabled and sent is recorded. A plugin of a deployment that does otherwise answers for it (Richard, the same day: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it").
 
 ## Tripwires
 
 Ask these before a design change. A "yes" means stop and talk first.
 
 1. Does it add a second synchronous write, or need two stores to commit together?
-2. Does it make one piece import another package of Tinderbox, give a service or a surface a store of its own, or put a refusal in a surface?
-3. Does it let anything but the record change what a role may send?
+2. Does it make one piece import another package of Tinderbox, give a service or a surface a store of its own, or put a refusal in a surface of Tinderbox's own?
+3. Does Tinderbox's own code let anything but the record change what a role may send? A way for a deployment's plugin to do so is not this (principle 13).
 4. Does it need an order between two agents, or one place that holds a whole enactment? flint-lang has neither.
 5. Does it keep something in a projection that the log cannot build again?
 6. Does it add a tenant column or a tenant filter?
 7. Does it need a change in flint-lang?
 8. Does it bring over a part of the platform that nobody asked for?
+9. Does a part of Tinderbox's own need an interception to work, or behave differently when nobody listens?
