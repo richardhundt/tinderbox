@@ -127,6 +127,12 @@ class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig is a Rol
         return RuleSet(protocol, self.config.rules)
 ```
 
+`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the role's name within it, and the result is a `tinderbox.host.Actor`: a function from a turn to a transaction or nothing, plain or a coroutine.
+
+**A kind of actor may need more than the runtime, and do more when it is mounted.** A subclass widens `needs`, calls `await super().mount(ctx)` first, which gives the role its actor, and then does its own: it listens to an event, or adds a route to the app. Kindling's `Workshop` needs `Runtime` and `RestApp`, puts a workspace back before each ask of another role (`Asking`), and serves a route (its note 031).
+
+**A role type is a name for a reader of the charter.** A charter gives each role a role type, such as `User` or `Service`. Tinderbox reads none of them: every role is asked, asked again, parked and shown alike (flint-lang's specification, 5.2). What makes a role a service is its actor, and how it is written with its protocol. Richard, 2026-12-05: "We designed this from the start to have oracles and other deterministic roles participate. They just need to be written - along with the protocol - to either never fail, or when they do to communicate failure via a protocol message, so everything stays in band." So each way that a service role's work can fail in its domain is a message of the protocol, and only a bug raises (Kindling's note 030).
+
 `AgentRole` and `DecisionRole` have two more steps, `model` and `prompts`, and `kind`, the class of the actor: a deployment that wants its own subclass of `AgentActor` sets it.
 
 ## Tools are offered to roles

@@ -190,6 +190,10 @@ The files were 3.4 MB for the log and 2.5 MB for the state. A start in memory wa
 
 ## Dispatch by the log
 
+**A message is enabled when the role's record has a value of each of its inputs** (flint-lang's specification, 9.6, TPL-3). A role is asked only when it has a message enabled. So an input is how a protocol orders two roles: a role whose message has `in workspace` is not asked before the message that binds `workspace` has reached it. Nothing else holds a role back.
+
+**What a role needs when it acts comes with a message.** Richard, 2026-12-05: "when message B follows message A and information is needed at B, then that can be passed in-band. If you need to be able to read your writes out-of-band then you're racing, and should either do something at the time of A so that you can pass in a reference through to B, or pass through what you need so that B can initialize what you need. [...] Don't prepare something asynchronous in A and hope it's ready by the time B arrives." Work that another role depends on is therefore the work of a role, whose message carries the result or a reference to it. A deployment does not make a role wait for a consumer of the log ([record 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). Kindling's iterations 5 and 6 are the case: the first made a workspace in a consumer and raced, and the second made it the work of a service role (its notes 024 and 029).
+
 **Decided by Richard, 2026-12-02:** "we can have a record change, which triggers a dispatch, which writes to the log, which changes the record, which triggers a dispatch... […] It's still not `poll` until no more emissions. […] So everything still runs by the log."
 
 ```text
