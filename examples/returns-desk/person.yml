@@ -8,7 +8,7 @@
 #   python -m tinderbox.gate create scopes
 #   python -m tinderbox.gate grant scopes operator runtime.parked:read
 #   python -m tinderbox.gate grant scopes operator runtime.parked:write
-#   python -m firebox run tinderbox.yml --patch person.yml  # then http://127.0.0.1:8765/docs
+#   python -m firebox run tinderbox.yml --strict --patch person.yml  # then http://127.0.0.1:8765/docs
 #
 # On that page, "Authorize" signs alice in.  GET /turns shows what support can send now, and
 # POST /messages sends a filled template as support.  olga's role holds the two scopes on the

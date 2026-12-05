@@ -1,6 +1,6 @@
 # Shape: what ends a run (G7)
 
-**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("Continue with G7"). Built the same day on his "Yes, build it": firebox commit `008375e`, under "Unreleased" in its changelog, not released. "As built" at the end lists what differs and what it means for Tinderbox. It follows [the gap analysis](firebox-cordis-gaps.md), G7. The paper is arXiv 2608.25512. The other half of G7, the guidance on `ctx.ready`, is already in firebox's reference (commit `e85f448`) and is not part of this shape.
+**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("Continue with G7"). Built the same day on his "Yes, build it": firebox commit `008375e`, released in firebox 0.6.0. "As built" at the end lists what differs and what it means for Tinderbox. It follows [the gap analysis](firebox-cordis-gaps.md), G7. The paper is arXiv 2608.25512. The other half of G7, the guidance on `ctx.ready`, is already in firebox's reference (commit `e85f448`) and is not part of this shape.
 
 ## What the paper has
 
@@ -119,5 +119,5 @@ Everything in "The shape" is built as written. Rules KERNEL-6, KERNEL-28 and KER
 
 - **The returns-desk example ends its own run.** Its `Returns` plugin calls `ctx.home.finish()` when each return is done, and `ctx.home.fail(error)` when a turn is parked. Before, it returned from its task, or raised from it.
 - **A fault no longer stops a deployment by default.** An error that the dispatcher's policy does not name, and a store that the bridge cannot write, end the task of their plugin with the error. Under the old rule the deployment then stopped. Now the plugin is `failed` and the others keep running, unless the deployment runs with `--strict` or under a supervisor with `give_up: stop`. [runtime.md](runtime.md), [bridge.md](bridge.md) and [plugins.md](plugins.md) say so now.
-- **Open for Richard:** whether Tinderbox's documented command and its examples should run with `--strict`, so that a fault stops a deployment as before. Nothing is changed for this.
+- **Tinderbox's documented command and its examples run with `--strict`** (Richard, 2026-12-05: "yes"), so that a fault stops a deployment as before. [plugins.md](plugins.md) says what `--strict` means. The tests that run an example's deployment use a strict run as well. Kindling is an app and not an example, and its deployment is not changed: it uses a supervisor with `give_up: leave`.
 - **uvicorn takes the signals while it serves.** `uvicorn.Server.serve` installs its own handlers for `SIGINT` and `SIGTERM`, ends the server, and raises the signal again afterwards. Under the old rule the end of the server's task ended the run by itself. Now the run ends when the signal that uvicorn raises again reaches the command. Kindling's suite stops each deployment with `SIGINT`, so it covers this path.

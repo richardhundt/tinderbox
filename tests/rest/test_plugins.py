@@ -75,7 +75,7 @@ async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_u
     webserver = made["webserver"]
     assert isinstance(webserver, WebServer)
     kernel = Kernel(made, root=example.parent)
-    running = asyncio.create_task(kernel.run())
+    running = asyncio.create_task(kernel.run(strict=True))
     for _ in range(200):
         if webserver.server is not None and webserver.server.started:
             break
@@ -142,7 +142,7 @@ async def test_plugin_4_the_web_server_ends_within_the_grace_with_a_request_stil
     webserver = made["webserver"]
     assert isinstance(webserver, WebServer)
     kernel = Kernel(made, root=example.parent, grace=1.0)
-    running = asyncio.create_task(kernel.run())
+    running = asyncio.create_task(kernel.run(strict=True))
     for _ in range(200):
         if webserver.server is not None and webserver.server.started:
             break
@@ -172,7 +172,7 @@ async def test_plugin_5_the_web_server_serves_the_app_as_it_is_at_each_request(e
     webserver = first["webserver"]
     assert isinstance(webserver, WebServer)
     kernel = Kernel(first, root=example.parent)
-    running = asyncio.create_task(kernel.run())
+    running = asyncio.create_task(kernel.run(strict=True))
     for _ in range(200):
         if webserver.server is not None and webserver.server.started:
             break

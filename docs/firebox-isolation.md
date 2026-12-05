@@ -1,6 +1,6 @@
 # Shape: isolation for each service (G3)
 
-**Status, 2026-12-05:** built on Richard's word ("Yes, build it"), in firebox (commit `9f07f92`, under "Unreleased" in its changelog) and in Tinderbox's `mount` plugin. Not released: it goes out with the next firebox release, together with the work that follows. "As built" at the end lists where the build differs from this shape. The shape follows [the gap analysis](firebox-cordis-gaps.md), G3. The paper is the authority: arXiv 2608.25512, sections 3.2.3, 4.4 ("Isolation"), 5.1.2 and 5.2.1 ("Managed realms"). A choice that the paper does not reach is marked as firebox's own.
+**Status, 2026-12-05:** built on Richard's word ("Yes, build it"), in firebox (commit `9f07f92`) and in Tinderbox's `mount` plugin. Released in firebox 0.6.0, together with G6 and G7. "As built" at the end lists where the build differs from this shape. The shape follows [the gap analysis](firebox-cordis-gaps.md), G3. The paper is the authority: arXiv 2608.25512, sections 3.2.3, 4.4 ("Isolation"), 5.1.2 and 5.2.1 ("Managed realms"). A choice that the paper does not reach is marked as firebox's own.
 
 Richard's rule decides the default: the paper's behaviour is the default, and another behaviour is an option or an addition.
 

@@ -35,8 +35,8 @@ Firebox 0.2.0 and 0.3.0 let a deployment change while it runs, make a service fo
 
 ```bash
 python -m firebox plan tinderbox.yml     # what would be mounted, in which order
-python -m firebox run tinderbox.yml      # mount, run until it is stopped (Ctrl-C or SIGTERM), unmount
-python -m firebox run tinderbox.yml --strict   # the same, and a plugin that is not mounted, or that fails later, ends the run
+python -m firebox run tinderbox.yml --strict   # mount, run until it is stopped (Ctrl-C or SIGTERM), unmount
+python -m firebox run tinderbox.yml            # the same, but a plugin that is not mounted, or that fails later, does not end the run
 ```
 
 ```python
@@ -128,7 +128,12 @@ Firebox has the five ways of firing an event ([kernel.md](https://github.com/ric
 
 Since firebox 0.4 a plugin that cannot be mounted does not stop the start ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping"). A plugin whose `mount` refuses is `failed`, a plugin whose service no plugin provides is `inactive` and waits, and the other plugins are mounted. The log names each. A deployment whose bridge may not write its facts therefore runs, with the bridge failed.
 
-**Run a deployment with `--strict` when every plugin must be mounted.** `python -m firebox run --strict` starts no task and unmounts everything again when a plugin is not active, and it names each such plugin with its error. Where a rule in these documents says that something "starts nothing", it speaks of a strict start. `Kernel.start(strict=True)` is the same for a program that starts a kernel itself, and Tinderbox's tests use it.
+**Tinderbox's deployments run with `--strict`** (Richard, 2026-12-05). The documents and the examples show the command with it. `--strict` means two things:
+
+- **At the start, every plugin must be mounted.** `python -m firebox run --strict` starts no task and unmounts everything again when a plugin is not active, and it names each such plugin with its error.
+- **While the deployment runs, a plugin that fails ends the run with its error,** unless a supervisor takes responsibility for it. Tinderbox treats an error that no policy names as a fault of the program ([runtime.md](runtime.md), [bridge.md](bridge.md)). A deployment whose runtime or bridge has failed does no work, so it stops.
+
+Without `--strict`, the process keeps running with the plugin `failed`, and only the log and `kernel.states()` say so. Where a rule in these documents says that something "starts nothing", it speaks of a strict start. `Kernel.start(strict=True)` is the same for a program that starts a kernel itself, and Tinderbox's tests use it.
 
 ## Choices that Claude made
 

@@ -21,14 +21,14 @@ _venv/bin/python -m tinderbox.rest kb --port 8765             # http://127.0.0.1
 
 # the same as plugins, with one of the deployment's own (examples/knowledge-server)
 _venv/bin/python -m firebox plan tinderbox.yml
-_venv/bin/python -m firebox run tinderbox.yml
+_venv/bin/python -m firebox run tinderbox.yml --strict
 
 # a protocol with its agents as plugins (examples/returns-desk, from that directory)
 python deployment.py kb --returns 4                              # the shop's knowledge base, once
-python -m firebox run tinderbox.yml --patch local.yml   # local.yml: the endpoint of the model
+python -m firebox run tinderbox.yml --strict --patch local.yml   # local.yml: the endpoint of the model
 
 # the same with a person at support, over HTTP (examples/returns-desk/person.yml says how)
-python -m firebox run tinderbox.yml --patch person.yml  # then http://127.0.0.1:8765/docs
+python -m firebox run tinderbox.yml --strict --patch person.yml  # then http://127.0.0.1:8765/docs
 ```
 
 ## What it is to be

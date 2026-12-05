@@ -99,9 +99,9 @@ async def test_tool_10_the_example_deployment_runs_the_returns_desk_with_an_agen
     )
     kernel = Kernel(plugins(entries), root=EXAMPLE)
     assert kernel.order() == ["log", "state", "runtime", "knowledge", "knowledge-tools", "bridge", "support", "customer", "carrier", "payments", "finance", "returns"]
-    # The run ends by itself when each return is done: the task of the example's own plugin ends.
+    # The example's own plugin ends the run when each return is done.  The run is strict, as the example's command is.
     async with asyncio.timeout(20):
-        await kernel.run()
+        await kernel.run(strict=True)
     with SqliteLog.open(tmp_path / "desk.sqlite") as log:
         desk = importlib.import_module("desk")
         records = desk.whole(desk.protocol(), log)

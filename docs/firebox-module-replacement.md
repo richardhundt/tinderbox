@@ -1,6 +1,6 @@
 # Shape: hot module replacement (G6)
 
-**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("commit and proceed"), before anything is built. Richard decided the order inside the reload the same day: "Import first" (choice 1). Built the same day on his "Yes, build it": firebox commit `df5327d`, under "Unreleased" in its changelog, not released. **"As built" at the end lists where the build differs from this shape. One difference replaces choice 2. Richard accepted it the same day: "Keep it".** It follows [the gap analysis](firebox-cordis-gaps.md), G6. The paper is the authority: arXiv 2608.25512, section 5.2.2 (Algorithms 8 to 10) and section 6.4. A choice that the paper does not reach is marked as firebox's own.
+**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("commit and proceed"), before anything is built. Richard decided the order inside the reload the same day: "Import first" (choice 1). Built the same day on his "Yes, build it": firebox commit `df5327d`, released in firebox 0.6.0. **"As built" at the end lists where the build differs from this shape. One difference replaces choice 2. Richard accepted it the same day: "Keep it".** It follows [the gap analysis](firebox-cordis-gaps.md), G6. The paper is the authority: arXiv 2608.25512, section 5.2.2 (Algorithms 8 to 10) and section 6.4. A choice that the paper does not reach is marked as firebox's own.
 
 ## What the paper has
 

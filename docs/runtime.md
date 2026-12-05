@@ -39,7 +39,7 @@ Until this, a protocol with its fillers was put together by hand in a script, as
 ```
 
 ```bash
-python -m firebox run tinderbox.yml
+python -m firebox run tinderbox.yml --strict
 ```
 
 ## It is a service
@@ -414,7 +414,7 @@ One run of one model. A stop in the middle and a start again were not done by ha
 | **A stop cuts a wait and lets an open ask end.** | A wait writes nothing, so it need not be waited for; an ask that is nearly done should not be thrown away. The cost: the runtime notes whether a filler is being asked, by a wrapper around each filler. |
 | **A stop that cuts a wait leaves a thread.** | The dispatcher waits for the log in a thread, which cannot be cut. It ends by itself within a second and its result is thrown away. The cost: the process can take up to a second longer to end. |
 | **A filler that is taken away while the runtime runs is asked until the run ends.** | The dispatcher has its fillers from its start. Under the kernel the run has ended before any plugin is unmounted, so it does not come up there. |
-| **An error that the policy does not name ends the run.** | It is the dispatcher's own rule: such an error is a fault of the program. Under the kernel the task of the runtime's plugin then ends with the error, and the plugin is `failed`. The deployment stops with the error when it runs with `--strict`, or under a supervisor with `give_up: stop`. Without either, the other plugins keep running. |
+| **An error that the policy does not name ends the run.** | It is the dispatcher's own rule: such an error is a fault of the program. Under the kernel the task of the runtime's plugin then ends with the error, and the plugin is `failed`. The deployment stops with the error when it runs with `--strict`, as Tinderbox's deployments do ([plugins.md](plugins.md)), or under a supervisor with `give_up: stop`. Without either, the other plugins keep running. |
 | **The operator's commands open the log themselves.** | They are for a deployment that does not run. The cost: used on one that runs, a release stops it. Nothing keeps the operator from that but the text of the command. |
 | **A token for a role is the right to act as it; no scope is asked.** | Richard, 2026-12-02, of the gate: "Why can't they just mean the same thing? If agents are principals anyway..." A principal that is bound to a role acts as it. The cost: reading a role's turns and sending its messages cannot be given apart. It answers open point 6 and is his to overrule. |
 | **To operate takes scopes, handed to the runtime as data** (2026-12-04; before, operators were named on the `runtime` entry). | The runtime reads the gate's `Scopes` and refuses by them; the surface asks the gate. So the two services still do not know each other, and who operates is a grant that is changed while the deployment runs. The cost: every deployment with the app needs a gate, its own or the knowledge server's. |
