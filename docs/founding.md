@@ -902,6 +902,12 @@ The fault was in Tinderbox's services. The Cordis paper puts an obligation on th
 
 **What is not done.** The app's middleware is still an ordered chain in the order of mounting, which the paper names as a service that does not commute. The stream of the log still ends when the runtime itself is replaced (Kindling's friction note 022).
 
+## Firebox 0.4.0: each plugin runs its own transitions (2026-12-05)
+
+On Richard's "start with G1 and G2" and, after the shape was shown, "Yes, build it" ([the shape](firebox-fiber-lifecycle.md)). Firebox's lifecycle is now the state machine of the Cordis paper's Algorithm 5: a plugin is inactive, loading, active, unloading or failed, and it runs its own transitions as a task. The lock over the whole kernel is gone.
+
+**What changed for Tinderbox.** A start no longer refuses a plugin that cannot be mounted: the plugin is failed or waits, and the others are mounted. Fifteen tests expected a wrong deployment to refuse the start. They now make a strict start, `Kernel.start(strict=True)`, or call `check()` for a missing provider, and nine rules in the documents say so. A deployment in which every plugin must be mounted is run with `python -m firebox run --strict` ([plugins.md](plugins.md), "A wrong deployment"). No source file of Tinderbox changed; Kindling's plugin and page took the new names.
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.
