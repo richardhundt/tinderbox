@@ -28,7 +28,7 @@ from flint.document.types import Verdict
 from flint.model.protocol import Protocol
 
 from tinderbox.fillers import PERMANENT, TRANSIENT
-from tinderbox.host import Asked, Dispatcher, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
+from tinderbox.host import Asked, Dispatcher, Fault, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
 from firebox import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
@@ -124,12 +124,17 @@ class Runtime:
 
     A role is named by its protocol, ``Refund/support``, as the gate names
     it.  ``fill`` gives a role its filler, and ``run`` asks the fillers as
-    the log says.  A role with no filler is not asked.
+    the log says.  A role with no filler is not asked.  A filler comes and
+    goes at any time, also while the runtime runs: one that comes is asked
+    each turn that its role is owed, so the order in which the fillers
+    come does not matter.
 
     *policy* says which errors of a filler are a failed turn and how such
     a turn is asked again; with none, it is the fillers' ``TRANSIENT`` and
     ``PERMANENT`` under the defaults of ``RetryPolicy``.  An error that the
-    policy does not name is a fault of the program, and it ends ``run``.
+    policy does not name is a fault of the filler's program.  It ends
+    ``run``, unless the filler was given with a *fault* to call: then the
+    filler is withdrawn, whoever gave it is told, and the runtime runs on.
 
     ``attach`` names a consumer of the log, the bridge for one, so that an
     operator sees how far it has come.  The runtime asks nothing of it.
@@ -170,7 +175,7 @@ class Runtime:
         self.dispatcher: Dispatcher | None = None
         """The dispatcher, while the runtime runs."""
         self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
-        self._fillers: dict[str, Filler] = {}
+        self._fillers: dict[str, tuple[Filler, Fault | None]] = {}
         self._consumers: dict[str, Consumer] = {}
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
@@ -222,23 +227,30 @@ class Runtime:
     # -- who fills a role --------------------------------------------------------------
 
     @contextmanager
-    def fill(self, role: str, filler: Filler) -> Iterator[None]:
-        """Have *filler* fill *role*, until the block is left.  A runtime
-        that runs has the fillers that it began with: one more is
-        ``Running``, and one that is taken away is asked until the run
-        ends."""
-        self.role(role)
+    def fill(self, role: str, filler: Filler, *, fault: Fault | None = None) -> Iterator[None]:
+        """Have *filler* fill *role*, until the block is left, also while
+        the runtime runs.  A filler that comes while it runs is asked
+        each turn that the role is owed then; one that goes is not asked
+        again, and a turn of its role is owed until the role has a
+        filler.  A second filler for a role is ``TwoFillers``.
+
+        With *fault*, an error of the filler that the policy does not
+        name does not end ``run``: the filler is withdrawn, *fault* is
+        called with the error, and the turn stays owed."""
+        protocol, name = self.role(role)
         if not callable(filler):
             raise ValueError(f"the filler of '{role}' is not a function")
-        if self.dispatcher is not None:
-            raise Running(f"the runtime runs: '{role}' cannot be given a filler now")
         if role in self._fillers:
             raise TwoFillers(f"'{role}' has a filler already")
-        self._fillers[role] = filler
+        self._fillers[role] = (filler, fault)
+        if self.dispatcher is not None:
+            self.dispatcher.fill(protocol, name, self._asks(role, filler), fault=fault)
         try:
             yield
         finally:
             self._fillers.pop(role, None)
+            if self.dispatcher is not None:
+                self.dispatcher.unfill(protocol, name)
 
     def filled(self) -> list[str]:
         """The roles that have a filler."""
@@ -303,8 +315,9 @@ class Runtime:
         """Ask the fillers as the log says, until ``stop``."""
         if self.dispatcher is not None:
             raise Running("the runtime runs already")
-        registrations: list[Registration] = [(*self._roles[name], self._asks(name, filler)) for name, filler in self._fillers.items()]
-        self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._told)
+        registrations: list[Registration] = [(*self._roles[name], self._asks(name, filler)) for name, (filler, _) in self._fillers.items()]
+        faults = {(self._roles[name][0].name, self._roles[name][1]): fault for name, (_, fault) in self._fillers.items() if fault is not None}
+        self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._told, faults=faults)
         self._task = asyncio.current_task()
         try:
             while not self._stopping:
@@ -365,7 +378,10 @@ class Runtime:
         role, keys = self.name(asked["protocol"], asked["role"]), json.dumps(asked["keys"], ensure_ascii=False)
         if asked["failed"] is not None:
             failed = asked["failed"]
-            then = "it is parked" if failed["again"] is None else f"it is asked again in {failed['again']:g} seconds"
+            if failed["kind"] == "fault":
+                then = "its filler is withdrawn, and the turn is asked when the role has a filler again"
+            else:
+                then = "it is parked" if failed["again"] is None else f"it is asked again in {failed['again']:g} seconds"
             logger.warning("%s %s failed at ask %s (%s: %s): %s", role, keys, asked["attempt"], failed["error"], failed["why"], then)
         elif asked["submitted"] is not None:
             outcome = asked["submitted"]["outcome"]

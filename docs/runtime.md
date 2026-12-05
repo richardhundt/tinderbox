@@ -71,9 +71,11 @@ with runtime.fill("Refund/support", support), runtime.fill("Refund/carrier", car
 | Moment | What happens |
 |---|---|
 | The runtime is mounted | The host reads from the log what it has got since its state was written; on a new state, the whole log. Any later plugin can use `runtime.host`. A state that is not of this log and these protocols is refused here. |
-| A filler plugin is mounted | A role that the runtime does not have is refused. |
-| Every plugin is mounted | Each filler is made and given to its role. An agent is made with the tools that were offered to its role, whatever the order of the entries. A second filler for a role is refused here. What fails here starts nothing. |
+| A filler plugin is mounted | The filler is made and given to its role. A role that the runtime does not have is refused, and so is a second filler for a role. At a start, what fails here starts nothing. |
 | The tasks start | The dispatcher is made with the fillers that are there. It first asks each role that has a message enabled, then goes on entry by entry. |
+| A filler plugin is mounted while the runtime runs | The runtime gives the dispatcher the filler. The filler is asked each turn that its role is owed then. |
+| A filler plugin is unmounted while the runtime runs | The runtime takes the filler away. The role is not asked, and its turns are owed until it has a filler again. |
+| An agent's turn begins | The agent has the tools that are offered to its role at that moment, whatever the order of the entries and whenever the offer was made. |
 | The kernel stops | The run ends before any plugin is unmounted. |
 
 ## Stopping
@@ -129,7 +131,7 @@ class RulesRole(RoleFiller[RulesConfig]):                  # RulesConfig is a Ro
 
 ## Tools are offered to roles
 
-`Toolsets` is a service that the runtime provides. Whatever has tools offers them to roles, and the agent of a role is made with what was offered to it:
+`Toolsets` is a service that the runtime provides. Whatever has tools offers them to roles, and the agent of a role has, in each turn, what is offered to its role when the turn begins. A plugin can therefore offer tools, or withdraw them, while the agent is mounted:
 
 ```python
 await ctx.enter(ctx.get(Toolsets).offer(["Refund/support"], KnowledgeTools(service)))
@@ -328,9 +330,9 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | RUNTIME-3 | The fillers are asked as the log says, until the runtime is stopped: what was there when it began, and what comes while it runs. A filler may be a coroutine function. Each message is sent once. |
 | RUNTIME-4 | It keeps nothing: a runtime made on the same log, with nothing of the one before, goes on to the end. An ask that is cut off wrote nothing, and is made again. |
 | RUNTIME-5 | A stop waits for the ask that is open, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
-| RUNTIME-6 | A runtime that runs has the fillers that it began with: one more is `Running`, and so is a second run. When the run has ended, a role is given a filler and it runs again. |
+| RUNTIME-6 | A role is given its filler, and the filler is taken away, also while the runtime runs. A filler that comes is asked each turn that its role is owed; when it has gone, its role is not asked. A filler that was given with a `fault` and raises an error which the policy does not name is withdrawn, the fault is called, the turn stays owed, and the run goes on. A second run of a runtime that runs is `Running`. |
 | RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each listener of `TurnParked`, which may be a coroutine function. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
-| RUNTIME-8 | An error of a filler that the policy does not name ends the run and is raised. Nothing is written for it, and the runtime can run again. |
+| RUNTIME-8 | An error that the policy does not name, of a filler that was given with no `fault`, ends the run and is raised. Nothing is written for it, and the runtime can run again. |
 | RUNTIME-9 | Each ask is one step that a subclass changes. By default a failed ask, an answer that the engine does not accept, and a parked turn are each a line, with the role by its name. |
 | RUNTIME-10 | From a shell, for a deployment that does not run: the parked turns, each with its role by its name, and the release of one. What is not parked, keys that are no object, a role and a log that are not there are said. With the state file of the deployment, the parked turns are read from it and a release is written to it; a state of another log is said. |
 | RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
@@ -339,16 +341,17 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
 | ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
 | ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
-| ROLE-3 | A filler plugin gives one role its filler until it is unmounted. A role that is not there is refused at mount; a second filler for a role when every plugin is mounted. Either starts nothing. A kind of filler is a subclass with one step and settings of its own. |
+| ROLE-3 | A filler plugin gives one role its filler from its mount until it is unmounted. A role that is not there, and a second filler for a role, are refused at mount. At a start, either starts nothing. A kind of filler is a subclass with one step and settings of its own. |
 | ROLE-4 | `function` names its function as `module:name`. What is not there, not of that form, or no function is refused. |
 | ROLE-5 | A deployment runs the returns desk to its end. Stopped while a filler is asked, the ask has the grace and is cut off; the run has ended before any plugin is unmounted. Started again on the same file, it goes on, and each message is sent once. Started a third time, it sends nothing. |
-| ROLE-6 | `agent` is made with the tools that were offered to its role, also by a plugin that is listed after it, and with the settings of its entry. With nothing offered it has no tools and is told of none. Its model is at the endpoint of the entry, with the key from the environment; a variable that is not set starts nothing. |
+| ROLE-6 | `agent` is made with the settings of its entry. In each turn it has the tools that are offered to its role when the turn begins: also those of a plugin that is listed after it, and of a plugin that is added while the agent is mounted. With nothing offered it has no tools and is told of none. Its model is at the endpoint of the entry, with the key from the environment; a variable that is not set starts nothing. |
 | ROLE-7 | `decision` is made with the ontology, the threshold and the settings of its entry, and its model is at the endpoint of the entry. |
 | ROLE-8 | The plugins are named by entry points, and the plan puts them in order from what each needs. |
 | ROLE-9 | `sqlite-state` provides the state of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A deployment that starts again finds its state level with its log, with the same rows; with the file deleted, the next start makes it again from the log. A state that is not of the log starts nothing, and a file that is no state is refused. `memory-state` keeps the rows in the process. |
 | ROLE-10 | Under the kernel the runtime fires among the kernel's events, and a plugin listens through its context, whatever the order of the entries, until it is unmounted. |
 | ROLE-11 | The plugin `agent` gives its filler what fires `ModelRequesting` and `ToolCalling` on the kernel's events: a plugin of the deployment is around a tool of the agent. |
 | ROLE-12 | Two groups of a deployment each run their protocols on a log, a state and a runtime of their own, in their own directories ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"). Each runtime fires its events in its group, and a listener at the top hears both. |
+| ROLE-13 | A filler plugin is added, replaced and removed while the runtime runs, and the runtime is not mounted again. A filler's error that the retry policy does not name is a fault of its own plugin: the kernel marks that plugin as failed, the runtime and every other plugin stay as they are, nothing is parked, and the turn is asked when the role has a filler again. |
 | ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
 | ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
 | ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
@@ -379,7 +382,6 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 
 | The shape said | What is built | Why |
 |---|---|---|
-| An agent's tools are the ones offered to its role at each turn. | An agent is made, once, when every plugin is mounted, with what was offered to its role by then. | The prompts tell a model whether it has tools, and that is fixed when the filler is made. A tool set that changes by turn would need the agent harness changed, and nothing is offered after the start in any case. The order of the entries still does not matter. |
 | One change in the kernel: tasks end before any plugin is unmounted. | That, and three smaller ones: `ctx.ready`, a settings type read through a base class, and `module:name` for any member. | `ready` is what makes the row above work, and is Cordis's `ready` event. The second came out of a test: a plugin of `RoleFiller` with no settings of its own got the wrong type. |
 | Releasing a parked turn needs the kernel stopped; no command was named. | `python -m tinderbox.runtime parked` and `release`, for a deployment that does not run. | Without them a parked turn could not be released at all from a deployment file. |
 | Nothing on the knowledge tools' roles. | `knowledge-tools` asks the knowledge service for the scopes of each role when it is mounted. | A role that the gate does not have would have every call refused. That is a deployment set up wrong, and it is said before anything starts. |

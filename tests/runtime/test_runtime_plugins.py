@@ -24,7 +24,7 @@ from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
 
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
 from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
-from firebox import BadEntry, Context, Entry, Kernel, NotProvided, Unmet, plugins, resolve
+from firebox import BadEntry, Context, Entry, Kernel, NotProvided, State, Unmet, plugins, resolve
 from tinderbox.log import Log, NotALog, SqliteLog
 from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
 
@@ -209,7 +209,7 @@ async def test_role_5_a_deployment_runs_the_desk_to_its_end_and_goes_on_from_the
         assert sent(kernel.get(Log)) == whole
 
 
-async def test_role_6_an_agent_is_made_with_the_tools_that_were_offered_to_its_role_whatever_the_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_role_6_an_agent_has_the_tools_that_are_offered_to_its_role_when_a_turn_begins_whatever_the_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime_data.SUPPORT = Support()
     runtime_data.MADE.clear()
     (tmp_path / "prompts").mkdir()
@@ -234,14 +234,15 @@ async def test_role_6_an_agent_is_made_with_the_tools_that_were_offered_to_its_r
     async with Kernel(plugins(desk(support, offers, begin(1), roles=roles)), root=tmp_path) as kernel:
         log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
         await until(lambda: done(protocol, log) == ["R-1"])
-        assert kernel.get(Toolsets).of("Refund/support") != []
+        assert kernel.get(Toolsets).of("Refund/support") != [] and runtime_data.MADE[0].has_tools
     model = runtime_data.SUPPORT
     # The model had the tool in each request, called it while it worked, and was given what it reads.
     assert all(tools == ["stock"] for tools in model.tools) and ("stock", "7 pairs") in model.returned
     assert ("support", "Approve", "R-1") in sent_of(tmp_path) and ("support", "Refund", "R-1") in sent_of(tmp_path)
     # The filler is the agent harness, made with the settings of the entry; a folder of prompts is taken from the root.
     [filler] = runtime_data.MADE
-    assert type(filler) is AgentFiller and filler.protocol is protocol and filler.has_tools
+    # The filler reads what is offered at each turn: the offer went with its plugin, so it has no tool now.
+    assert type(filler) is AgentFiller and filler.protocol is protocol and not filler.has_tools
     assert filler.brief == "You work at the returns desk." and filler.instructions == {"Approve": "Take the item back."}
     assert filler.limits == UsageLimits(request_limit=4, tool_calls_limit=9) and filler.attempts == 2 and filler.settings == {"temperature": 0.0}
     assert any("WORK, as this deployment says it." in text for text in model.said)
@@ -254,7 +255,14 @@ async def test_role_6_an_agent_is_made_with_the_tools_that_were_offered_to_its_r
     async with Kernel(plugins(desk(plain, begin(1), roles=roles)), root=tmp_path / "plain") as kernel:
         log = kernel.get(Log)
         await until(lambda: done(protocol, log) == ["R-1"])
-    assert all(tools == [] for tools in runtime_data.SUPPORT.tools) and not runtime_data.MADE[0].has_tools
+        assert all(tools == [] for tools in runtime_data.SUPPORT.tools) and not runtime_data.MADE[0].has_tools
+        # A plugin that offers a tool is added while the agent is mounted.  The agent is not made again,
+        # and it has the tool in its next turn.
+        asked = len(runtime_data.SUPPORT.tools)
+        await kernel.add("stock", plugins([offers])["stock"])
+        runtime_data.DESK.begin(kernel.get(Runtime).host, protocol, 2)
+        await until(lambda: done(protocol, log) == ["R-1", "R-2"])
+        assert len(runtime_data.MADE) == 1 and all(tools == ["stock"] for tools in runtime_data.SUPPORT.tools[asked:])
     # What the entry leaves out is the harness's own.
     assert runtime_data.MADE[0].limits == UsageLimits(request_limit=8) and runtime_data.MADE[0].attempts == 3 and runtime_data.MADE[0].settings is None
 
@@ -444,3 +452,33 @@ async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_pa
     assert sorted(path.name for path in (tmp_path / "acme").iterdir() if path.suffix in (".sqlite", ".state")) == ["desk.sqlite", "desk.state"]
     with SqliteLog.open(tmp_path / "acme" / "desk.sqlite") as one, SqliteLog.open(tmp_path / "globex" / "desk.sqlite") as two:
         assert done(protocol, one) == ["R-1"] and done(protocol, two) == ["R-1", "R-2"] and two.end() > one.end()
+
+
+async def test_role_13_a_filler_plugin_comes_and_goes_while_the_runtime_runs_and_its_fault_is_its_own(tmp_path: Path) -> None:
+    others = ("customer", "carrier", "payments", "finance")
+    async with Kernel(plugins(desk(begin(1), roles=others)), root=tmp_path) as kernel:
+        log, runtime = kernel.get(Log), kernel.get(Runtime)
+        protocol = runtime.role("Refund/support")[0]
+        await until(lambda: sent(log) == [("customer", "RequestReturn", "R-1")])
+
+        # A filler plugin is added while the runtime runs, and its function raises an error that the policy does not name.
+        # That is a fault of this plugin: the kernel marks it as failed, and the runtime and every other plugin stay as they are.
+        await kernel.add("support", plugins([function("support", "broken_support")])["support"])
+        await until(lambda: kernel.states()["support"].state is State.failed)
+        states = kernel.states()
+        assert isinstance(states["support"].error, RuntimeError) and str(states["support"].error) == "the support desk is broken"
+        assert all(standing.state is State.active for id, standing in states.items() if id != "support")
+        assert runtime.dispatcher is not None and runtime.parked() == [] and "Refund/support" not in runtime.filled()
+        assert sent(log) == [("customer", "RequestReturn", "R-1")]
+
+        # The plugin is replaced by one that works.  It is asked the turn that waited, and the return goes to its end.
+        await kernel.replace("support", plugins([function("support")])["support"])
+        await until(lambda: done(protocol, log) == ["R-1"])
+        assert kernel.states()["support"].state is State.active and kernel.get(Runtime) is runtime
+
+        # Removed, its role is not asked.
+        await kernel.remove("support")
+        assert "Refund/support" not in runtime.filled()
+        runtime_data.DESK.begin(runtime.host, protocol, 2)
+        await asyncio.sleep(0.2)
+        assert sent(log)[-1] == ("customer", "RequestReturn", "R-2")

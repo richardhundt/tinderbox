@@ -886,6 +886,22 @@ Richard on the direction, 2026-12-05, of Koishi, the framework that Cordis comes
 
 **What Tinderbox does not use yet.** No part of Tinderbox changes the plugins of a running kernel, and no deployment file has a `supervisor` entry. A hand run of the knowledge-server example showed that a replaced route plugin did not reach the served app. The web server now serves the app as it is at each request ([plugins.md](plugins.md), PLUGIN-5 and "Known limits").
 
+## A service takes a registration at any time (2026-12-05)
+
+Kindling's fourth iteration put a broken function at the worker, under a supervisor. The part that failed was the runtime, and seven parts went down with it. Claude first changed firebox to suit Tinderbox's plugins, and Richard stopped that: "can we please not depart from Cordis unless we have a better reason than 'it was different before'. I know it was static when we started. […] The life-cycle really matters." The analysis that he asked for is [firebox-cordis-gaps.md](firebox-cordis-gaps.md).
+
+The fault was in Tinderbox's services. The Cordis paper puts an obligation on the provider of a service (section 3.4.2): a registration takes effect when it is made and is withdrawn when its component unloads, in any order. Three of Tinderbox's services read their registrations once, when every plugin was mounted. Richard's rule for what follows: "it is no decision if the behaviour subsumes the paper"; a departure is an option, an addition, or at the boundary to the host.
+
+| Service | Before | Now |
+|---|---|---|
+| The app's routes | Built once, when the web server's task started | The web server serves the app as it is at each request ([plugins.md](plugins.md), PLUGIN-5) |
+| The runtime's fillers | Fixed when the runtime began to run; one more was `Running` | A filler comes and goes at any time, and one that comes is asked each turn that its role is owed ([runtime.md](runtime.md), RUNTIME-6; [host.md](host.md), DISP-24) |
+| An agent's tools | Read once, when every plugin was mounted | Read when each turn begins (ROLE-6) |
+
+**A filler's fault is its own plugin's** (DISP-25, ROLE-13). An error that the retry policy does not name used to end the runtime's run. Under the kernel it now fails the plugin that gave the filler, and no other: the runtime withdraws the filler and runs on, and the turn is asked when the role has a filler again. The paper does not cover an error at the time of a request, so this part is Tinderbox's own design.
+
+**What is not done.** The app's middleware is still an ordered chain in the order of mounting, which the paper names as a service that does not commute. The stream of the log still ends when the runtime itself is replaced (Kindling's friction note 022).
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

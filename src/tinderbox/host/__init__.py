@@ -31,7 +31,7 @@ This piece imports flint-lang and the standard library.  It does not import
 the log piece: it takes any log that has ``append`` and ``read``.
 """
 
-from tinderbox.host.dispatch import Asked, Dispatcher, Escalate, Failed, Filler, Registration
+from tinderbox.host.dispatch import Asked, Dispatcher, Escalate, Failed, Fault, Filler, Registration
 from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, Entry, LogDoesNotFit, Parked
 from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Turn, Undelivered
 from tinderbox.host.retries import RetryPolicy
@@ -40,6 +40,6 @@ from tinderbox.host.state import Mark, MemoryState, Row, StateDoesNotFit, StateS
 
 __all__ = [
     "FORM", "PARKED", "RECEIVED", "RELEASED", "SENT", "TURN_FORM",
-    "Asked", "Dispatcher", "Entry", "Escalate", "Failed", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "Mark", "MemoryState", "NotAState", "NotAlone", "Parked",
+    "Asked", "Dispatcher", "Entry", "Escalate", "Failed", "Fault", "Filler", "Host", "Kept", "Log", "LogDoesNotFit", "Mark", "MemoryState", "NotAState", "NotAlone", "Parked",
     "Received", "Registration", "RetryPolicy", "Row", "SqliteState", "StateDoesNotFit", "StateStore", "Submitted", "Turn", "Undelivered",
 ]

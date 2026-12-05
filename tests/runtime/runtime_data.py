@@ -306,3 +306,8 @@ class Closes(Plugin):
     async def mount(self, ctx: Context) -> None:
         runtime = ctx.get(Runtime)
         ctx.defer(lambda: CLOSED.append("running" if runtime.dispatcher is not None else "ended"))
+
+
+def broken_support(turn: Turn) -> Any:
+    """A filler of support that raises an error which no policy names."""
+    raise RuntimeError("the support desk is broken")

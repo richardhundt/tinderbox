@@ -28,7 +28,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from flint.engine.types import Transaction
@@ -95,7 +95,7 @@ class AgentFiller(ModelFiller):
         instructions: Mapping[str, str] | None = None,
         prompts: Prompts | None = None,
         tools: Sequence[Tool[TurnContext] | Callable[..., Any]] = (),
-        toolsets: Sequence[AbstractToolset[TurnContext]] = (),
+        toolsets: Sequence[AbstractToolset[TurnContext]] | Callable[[], Sequence[AbstractToolset[TurnContext]]] = (),
         limits: UsageLimits | None = None,
         attempts: int = 3,
         settings: ModelSettings | None = None,
@@ -113,16 +113,35 @@ class AgentFiller(ModelFiller):
         self.observe = observe
         self.events = events if events is not None else AgUi()
         self.capabilities = list(capabilities)
-        self.has_tools = len(tools) > 0 or len(toolsets) > 0
-        self.toolset: AbstractToolset[TurnContext] = CombinedToolset([FunctionToolset(list(tools)), *toolsets])
+        self._own: list[AbstractToolset[TurnContext]] = [FunctionToolset(list(tools))] if len(tools) > 0 else []
+        self._toolsets = toolsets
+        # The agent has no toolset of its own: each run is given the toolsets of its turn.
         self.worker: Agent[TurnContext, str] = Agent(
             model,
             output_type=str,
             deps_type=TurnContext,
             instructions=self._instructions,
-            toolsets=[self.toolset] if self.has_tools else None,
             model_settings=settings,
         )
+
+    def offered(self) -> list[AbstractToolset[TurnContext]]:
+        """The toolsets of the filler now: its own tools, and those that
+        were given, which may be a function that is asked at each turn.
+        A toolset that is offered or withdrawn after the filler was made
+        is therefore there, or gone, at the next turn."""
+        given = self._toolsets() if callable(self._toolsets) else self._toolsets
+        return [*self._own, *given]
+
+    @property
+    def has_tools(self) -> bool:
+        """Whether the filler has a tool now."""
+        return len(self.offered()) > 0
+
+    def context(self, turn: Turn) -> TurnContext:
+        """What the prompts and the tools read of *turn*, with the
+        toolsets that the role is offered as the turn begins."""
+        offered = self.offered()
+        return replace(super().context(turn), tools=len(offered) > 0, toolsets=tuple(offered))
 
     async def __call__(self, turn: Turn) -> Transaction:
         """The transaction of *turn*, or ``NoMessage``."""
@@ -175,7 +194,14 @@ class AgentFiller(ModelFiller):
             return []
         with capture_run_messages() as messages:
             try:
-                await self.ran(self.worker, context, "work", self.prompts.turn(context) + "\n\n" + self.prompts.work(context), usage_limits=self.limits)
+                await self.ran(
+                    self.worker,
+                    context,
+                    "work",
+                    self.prompts.turn(context) + "\n\n" + self.prompts.work(context),
+                    usage_limits=self.limits,
+                    toolsets=list(context.toolsets) or None,
+                )
             except UsageLimitExceeded:
                 # The model decides on what it has.  When it has read and said nothing, there is
                 # nothing to decide on: the turn failed, and another ask can go well.
@@ -216,7 +242,7 @@ class AgentFiller(ModelFiller):
             output_type=self.output(context),
             deps_type=TurnContext,
             instructions=self._instructions,
-            toolsets=[ClosedToolset(self.toolset, self.prompts)] if self.has_tools else None,
+            toolsets=[ClosedToolset(CombinedToolset(list(context.toolsets)), self.prompts)] if context.tools else None,
             retries=self.attempts - 1,
             model_settings=ModelSettings(**{**(self.settings or {}), "tool_choice": "none"}),
         )

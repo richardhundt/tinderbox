@@ -50,6 +50,11 @@ long.  What a filler returns is the engine's to judge."""
 Registration = tuple[Protocol, str, Filler]
 """A filler as it is given: the protocol, the role, the function."""
 
+Fault = Callable[[Exception], None]
+"""How whoever gave a filler is told that it raised an error which the
+policy does not name: a fault of the filler's program.  The dispatcher
+has withdrawn the filler when it calls this."""
+
 
 class Followed(Port):
     """What a dispatcher needs of the log that its host writes."""
@@ -64,11 +69,13 @@ class Followed(Port):
 class Failed(TypedDict):
     """A turn that failed: the name of the class of the filler's error,
     what it says, and its kind.  ``again`` is the seconds until the filler
-    is asked again; ``None`` when the turn is parked."""
+    is asked again; ``None`` when the turn is parked, and for a ``fault``:
+    the filler raised an error that the policy does not name, it is
+    withdrawn, and the turn is asked again when the role has a filler."""
 
     error: str
     why: str
-    kind: Literal["transient", "permanent"]
+    kind: Literal["transient", "permanent", "fault"]
     again: float | None
 
 
@@ -127,10 +134,18 @@ class Dispatcher:
     A role with no filler here is not asked.  What somebody else submits
     for it, a person at a form for one, is an entry like any other.
 
+    A role is given its filler, and the filler is taken away, at any
+    time: ``fill`` and ``unfill``.  A filler that is given while the
+    dispatcher runs is asked each turn that its role is owed then, so
+    the order in which fillers come does not matter.
+
     *policy* says which errors of a filler are a failed turn, of which
-    kind, and how such a turn is asked again.  With none, each error of a
-    filler comes out of ``run``.  *escalate* is called for each turn that
-    is parked.  ``parked`` lists those turns, and ``release`` has one asked
+    kind, and how such a turn is asked again.  An error that the policy
+    does not name is a fault of the filler's program: it comes out of
+    ``run``, unless the filler was given with a *fault* to call.  *escalate* is called for each turn that
+    is parked.  *faults* has, by the name of a protocol and a role, what is
+    called for a fault of a filler of *fillers*, as ``fill`` takes it.
+    ``parked`` lists those turns, and ``release`` has one asked
     again.  Both are in the log: a dispatcher that starts on a log with a
     parked turn does not ask it, and tells the operator of it again.
     """
@@ -143,33 +158,81 @@ class Dispatcher:
         *,
         policy: RetryPolicy | None = None,
         escalate: Escalate | None = None,
+        faults: Mapping[tuple[str, str], Fault] | None = None,
     ) -> None:
         self._host = host
         self._log = log
         self._policy = policy if policy is not None else RetryPolicy()
         self._escalate = escalate
         self._fillers: dict[tuple[str, str], Filler] = {}
+        self._faults: dict[tuple[str, str], Fault] = {}
         self._entry_keys: dict[str, list[str]] = {}
-        for protocol, role, filler in fillers:
-            if not isinstance(protocol, Protocol):
-                raise ValueError(f"a filler is given for a protocol, not for {protocol!r}")
-            if not callable(filler):
-                raise ValueError(f"the filler of '{role}' of protocol '{protocol.name}' is not a function")
-            if (protocol.content_hash, role) in self._fillers:
-                raise ValueError(f"'{role}' of protocol '{protocol.name}' has two fillers")
-            self._fillers[(protocol.content_hash, role)] = filler
-            self._entry_keys[protocol.content_hash] = sorted(protocol.entry_keys())
         # For each enactment of a role, the end of the log when its filler was last asked.
         self._asked_at: dict[_Key, int] = {}
         self._retries: dict[_Key, _Retry] = {}
         self._cursor = log.end()
-        self._told_at_start = False
-        parked_now = {(parked["protocol"], parked["role"], canonical_json(parked["keys"])) for parked in host.parked()}
+        # The roles whose parked turns the operator has not been told of since their filler came.
+        self._untold: list[tuple[str, str]] = []
         self._first: deque[tuple[str, str, dict[str, Any]]] = deque()
-        for found, role in self._fillers:
-            for turn in host.turns(found, role):
-                if (found, role, canonical_json(self._keys(turn))) not in parked_now:
-                    self._first.append((found, role, self._keys(turn)))
+        # Set when a filler is given, so that a wait for the next entry ends.
+        self._woken = asyncio.Event()
+        # The parked turns are read once for the fillers that the dispatcher begins with.
+        parked_now = self._parked_now()
+        for protocol, role, filler in fillers:
+            self._give(protocol, role, filler, None, parked_now)
+            if faults is not None and (protocol.name, role) in faults:
+                self._faults[(protocol.content_hash, role)] = faults[(protocol.name, role)]
+
+    # -- who fills a role --------------------------------------------------------------
+
+    def fill(self, protocol: Protocol, role: str, filler: Filler, *, fault: Fault | None = None) -> None:
+        """Give *role* of *protocol* its filler, also while the dispatcher
+        runs.  The filler is asked each turn that the role is owed now,
+        once for each enactment, and from then on as the log says.  A
+        turn that is parked is not asked, and the operator is told of it
+        again.  A second filler for a role is a ``ValueError``.
+
+        With *fault*, an error of the filler that the policy does not
+        name does not come out of ``run``: the filler is withdrawn and
+        *fault* is called with the error.  The turn stays owed."""
+        self._give(protocol, role, filler, fault, self._parked_now())
+
+    def _parked_now(self) -> set[_Key]:
+        return {(parked["protocol"], parked["role"], canonical_json(parked["keys"])) for parked in self._host.parked()}
+
+    def _give(self, protocol: Protocol, role: str, filler: Filler, fault: Fault | None, parked_now: set[_Key]) -> None:
+        if not isinstance(protocol, Protocol):
+            raise ValueError(f"a filler is given for a protocol, not for {protocol!r}")
+        if not callable(filler):
+            raise ValueError(f"the filler of '{role}' of protocol '{protocol.name}' is not a function")
+        key = (protocol.content_hash, role)
+        if key in self._fillers:
+            raise ValueError(f"'{role}' of protocol '{protocol.name}' has two fillers")
+        self._fillers[key] = filler
+        if fault is not None:
+            self._faults[key] = fault
+        self._entry_keys[protocol.content_hash] = sorted(protocol.entry_keys())
+        for turn in self._host.turns(*key):
+            if (*key, canonical_json(self._keys(turn))) not in parked_now:
+                self._first.append((*key, self._keys(turn)))
+        self._untold.append(key)
+        self._woken.set()
+
+    def unfill(self, protocol: Protocol, role: str) -> None:
+        """Take the filler of *role* of *protocol* away.  The role is not
+        asked from now on, and a turn of it that waited to be asked, a
+        failed one too, is owed until the role has a filler again.  An
+        ask that is under way is finished.  A role with no filler is
+        left as it is."""
+        self._withdraw((protocol.content_hash, role))
+
+    def _withdraw(self, key: tuple[str, str]) -> None:
+        self._fillers.pop(key, None)
+        self._faults.pop(key, None)
+        self._first = deque(owed for owed in self._first if (owed[0], owed[1]) != key)
+        for waiting in [waiting for waiting in self._retries if (waiting[0], waiting[1]) == key]:
+            del self._retries[waiting]
+        self._untold = [untold for untold in self._untold if untold != key]
 
     # -- the operator ------------------------------------------------------------------
 
@@ -196,16 +259,18 @@ class Dispatcher:
         not end.  It does not end while a turn that failed waits to be
         asked again.  A caller that stops reading can call ``run`` again:
         it goes on from where it was."""
-        if not self._told_at_start:
-            # The operator is told again of what the log has parked and nobody has released.
-            self._told_at_start = True
-            for parked in self._host.parked():
-                if (parked["protocol"], parked["role"]) in self._fillers:
-                    await self._tell(parked)
         while True:
+            if len(self._untold) > 0:
+                # The operator is told again of what the log has parked, and nobody has released, for each role that got a filler.
+                untold, self._untold = self._untold, []
+                for parked in self._host.parked():
+                    if (parked["protocol"], parked["role"]) in untold:
+                        await self._tell(parked)
+                continue
             if len(self._first) > 0:
                 found, role, keys = self._first.popleft()
-                turn = self._host.turn(found, role, keys)
+                # A released turn of a role that has no filler now is owed: it is asked when a filler comes.
+                turn = self._host.turn(found, role, keys) if (found, role) in self._fillers else None
                 if turn is not None:
                     yield await self._ask(None, turn, 1)
                 continue
@@ -227,11 +292,28 @@ class Dispatcher:
             if len(self._retries) > 0:
                 # An entry wakes the wait; else the time of a turn that failed comes.
                 soonest = min(retry.due for retry in self._retries.values()) - time.monotonic()
-                await asyncio.to_thread(self._log.wait, self._cursor, max(0.0, min(soonest, 1.0)))
+                await self._wait(max(0.0, min(soonest, 1.0)))
             elif idle is None:
-                await asyncio.to_thread(self._log.wait, self._cursor, 1.0)
-            elif idle <= 0 or not await asyncio.to_thread(self._log.wait, self._cursor, idle):
+                await self._wait(1.0)
+            elif idle <= 0 or not await self._wait(idle):
                 return
+
+    async def _wait(self, seconds: float) -> bool:
+        """Wait for an entry after the cursor, for *seconds* at most, and
+        say whether there is something to do.  A filler that is given
+        meanwhile ends the wait: its role may be owed a turn."""
+        self._woken.clear()
+        if len(self._first) > 0 or len(self._untold) > 0:
+            return True
+        entry = asyncio.ensure_future(asyncio.to_thread(self._log.wait, self._cursor, seconds))
+        woken = asyncio.ensure_future(self._woken.wait())
+        try:
+            await asyncio.wait({entry, woken}, return_when=asyncio.FIRST_COMPLETED)
+            return entry.result() if entry.done() else True
+        finally:
+            # The thread of the log's wait ends by its own time limit; nothing reads what it gives.
+            woken.cancel()
+            entry.cancel()
 
     def _due(self) -> _Retry | None:
         """A turn that failed and whose time has come, taken from those
@@ -271,6 +353,15 @@ class Dispatcher:
                 transaction = await transaction
         except self._policy.failures as error:
             asked["failed"] = await self._failed(asked, error)
+            return asked
+        except Exception as error:
+            fault = self._faults.get((found, role))
+            if fault is None:
+                raise
+            # A fault of the filler's program, and whoever gave the filler takes it.  The turn is owed.
+            self._withdraw((found, role))
+            asked["failed"] = {"error": type(error).__name__, "why": str(error), "kind": "fault", "again": None}
+            fault(error)
             return asked
         if transaction is not None:
             envelope: dict[str, Any] = {} if cause is None else {"cause": cause}

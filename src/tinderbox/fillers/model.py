@@ -54,7 +54,9 @@ class TurnContext:
     offers: list[Offer]
     """One for each template of the turn, in the same order."""
     tools: bool
-    """Whether the role has tools."""
+    """Whether the role has tools in this turn."""
+    toolsets: tuple[Any, ...] = ()
+    """The toolsets that the role is offered in this turn."""
 
     def variables(self) -> dict[str, Any]:
         """What a template can name."""

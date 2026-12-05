@@ -247,7 +247,7 @@ Three things that the runs showed:
 | No answer sends nothing. | Richard: the two steps are there "to remove the freedom from the model to return a response in prose which doesn't move the protocol forward". The cost: a message that the role should hold back is the protocol author's. |
 | `limits` is Pydantic AI's `UsageLimits`, not a number of steps. | It bounds requests, tool calls and tokens, and it is a type that people know. |
 | Anything that Pydantic AI calls unexpected behaviour of the model is `NoMessage`. | One error for a model that did not do its part. |
-| The filler raises, and has two lists of its errors by kind. | The fillers do not import the host: the deployment hands the lists to the dispatcher's policy. Any other error still ends `run`. |
+| The filler raises, and has two lists of its errors by kind. | The fillers do not import the host: the deployment hands the lists to the dispatcher's policy. Any other error is a fault of the filler's program: it ends `run`, or under the kernel it fails the filler's own plugin ([runtime.md](runtime.md), ROLE-13). |
 
 ### Known limits
 

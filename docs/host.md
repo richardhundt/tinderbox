@@ -220,7 +220,7 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-10 | `run` ends at the end of the log, or waits a given time for an entry, or does not end. An entry wakes it. |
 | DISP-11 | Several enactments go on side by side, and each ask is for the enactment of the entry that caused it. |
 | DISP-12 | A filler is asked once for a record, also when two entries made it before the dispatcher came to the first. |
-| DISP-13 | An error of a filler that the policy does not name comes out of `run`, and a second `run` goes on after it. |
+| DISP-13 | An error that the policy does not name, of a filler that was given with no `fault`, comes out of `run`, and a second `run` goes on after it. |
 | DISP-14 | A filler is a coroutine function or a plain one. |
 | DISP-15 | A transient failure is asked again under the policy, later each time. Each ask is of the same turn and names the same cause; a message that comes at a later ask says at which, in its envelope. `run` does not end while a turn waits. |
 | DISP-16 | A transient failure that the policy gives up is parked: the host writes an entry for it, and the operator is told. A parked turn is not asked again. |
@@ -231,6 +231,8 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-21 | A turn that waits to be asked again is dropped when its record changes: the role is asked for the new record. |
 | DISP-22 | A parked turn is a new turn when its record changes: it is not parked any more, and the role is asked. |
 | DISP-23 | A dispatcher that begins reads the rows in which a role can send and the parked ones, and no other row. |
+| DISP-24 | A role is given its filler, and the filler is taken away, while the dispatcher runs. A filler that comes is asked each turn that its role is owed, also one that arose before it came, so the order in which fillers come does not matter. A filler that is given while the dispatcher waits ends the wait. When the filler has gone, its role is not asked, and its turns are owed. |
+| DISP-25 | A filler that was given with a `fault` and raises an error which the policy does not name is withdrawn, and the fault is called with the error. The error does not come out of `run`. Nothing is written and nothing is parked: the turn is owed, and a filler that is given again is asked it. |
 
 ### A turn that failed
 
@@ -272,7 +274,7 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 | The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
 | One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow filler delays every role. Dispatch may delay; it does not choose. |
 | A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the filler or of the operator. The cost: a role whose filler gave a wrong transaction waits for the next change of its record. |
-| An error in a filler ends `run`, unless the policy names its class as a failed turn. | Fail loud. A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
+| An error in a filler ends `run`, unless the policy names its class as a failed turn, or the filler was given with a `fault` to call. | Fail loud. With a `fault`, the error goes to whoever gave the filler, which under the kernel is the filler's own plugin (DISP-25). A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
 | A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
 
 | A turn that waits to be asked again is in the dispatcher, not in the log. | Only what needs a person is kept: a parked turn. The cost: the count of asks does not outlive the process, and a new dispatcher asks such a turn as one that did not fail. |

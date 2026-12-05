@@ -545,3 +545,67 @@ async def test_disp_22_a_parked_turn_is_a_new_turn_when_its_record_changes(tmp_p
     # A host that reads the log again comes to the same: the message after the parked entry ends it.
     with SqliteLog.open(tmp_path / "log.sqlite") as log:
         assert Host(log, [(ping, "a"), (ping, "b")]).parked() == []
+
+
+async def test_disp_24_a_role_is_given_its_filler_and_loses_it_while_the_dispatcher_runs(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = desk_host(log, refund)
+    fillers = {role: filler for _, role, filler in desk.fillers(refund)}
+    dispatcher = Dispatcher(host, log, [(refund, role, filler) for role, filler in fillers.items() if role != "support"])
+    desk.begin(host, refund, 1)
+    # Support has no filler: its turn is owed, and nobody is asked.
+    assert await asked_by(dispatcher) == []
+    # Its filler comes after the turn did.  It is asked that turn, and the return goes to its end,
+    # as under a dispatcher that began with every filler: the order in which fillers come does not matter.
+    dispatcher.fill(refund, "support", fillers["support"])
+    asks = await asked_by(dispatcher)
+    assert sent(asks[0]) == (None, "support", "Approve") and Engine(refund).done(desk.whole(refund, log)["R-1"])
+    with pytest.raises(ValueError, match="'support' of protocol 'Refund' has two fillers"):
+        dispatcher.fill(refund, "support", fillers["support"])
+    with pytest.raises(ValueError, match="does not take the role 'nobody'"):
+        dispatcher.fill(refund, "nobody", fillers["support"])
+
+    # The filler is taken away: the next return waits for support.  Taking away what is not there does nothing.
+    dispatcher.unfill(refund, "support")
+    dispatcher.unfill(refund, "support")
+    desk.begin(host, refund, 2)
+    assert await asked_by(dispatcher) == [] and len(host.turns(refund.content_hash, "support")) == 1
+    # A filler that is given while the dispatcher waits for an entry ends the wait, and is asked.
+    waiting = asyncio.create_task(asked_by(dispatcher, 1, idle=None))
+    await asyncio.sleep(0.05)
+    dispatcher.fill(refund, "support", fillers["support"])
+    (first,) = await asyncio.wait_for(waiting, 5.0)
+    # The desk's support rejects the second return.
+    assert sent(first) == (None, "support", "Reject")
+    await asked_by(dispatcher)
+    assert Engine(refund).done(desk.whole(refund, log)["R-2"])
+
+
+async def test_disp_25_a_fault_of_a_filler_goes_to_whoever_gave_it_and_the_turn_stays_owed(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = desk_host(log, refund)
+    fillers = {role: filler for _, role, filler in desk.fillers(refund)}
+    others = [(refund, role, filler) for role, filler in fillers.items() if role != "support"]
+    faults: list[Exception] = []
+
+    def broken(turn: Turn) -> Any:
+        raise RuntimeError("a fault of the filler")
+
+    dispatcher = Dispatcher(host, log, others, policy=QUICK)
+    desk.begin(host, refund, 1)
+    dispatcher.fill(refund, "support", broken, fault=faults.append)
+    # The policy does not name the error.  It does not come out of ``run``: the filler is withdrawn, and whoever gave it is told.
+    (asked,) = await asked_by(dispatcher)
+    assert asked["failed"] == {"error": "RuntimeError", "why": "a fault of the filler", "kind": "fault", "again": None} and asked["submitted"] is None
+    assert [str(fault) for fault in faults] == ["a fault of the filler"]
+    # Nothing is written for the turn and nothing is parked: the turn is owed, and nobody is asked for it.
+    assert host.parked() == [] and len(host.turns(refund.content_hash, "support")) == 1
+    assert await asked_by(dispatcher) == []
+    # A filler that is given again is asked the turn.
+    dispatcher.fill(refund, "support", fillers["support"])
+    asks = await asked_by(dispatcher)
+    assert sent(asks[0]) == (None, "support", "Approve") and Engine(refund).done(desk.whole(refund, log)["R-1"])
+
+    # The fillers that a dispatcher begins with take a fault by the name of the protocol and the role.
+    desk.begin(host, refund, 2)
+    second = Dispatcher(host, log, [*others, (refund, "support", broken)], policy=QUICK, faults={("Refund", "support"): faults.append})
+    (asked,) = await asked_by(second)
+    assert asked["failed"] is not None and asked["failed"]["kind"] == "fault" and len(faults) == 2

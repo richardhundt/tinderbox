@@ -37,6 +37,7 @@ that are there.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -195,9 +196,16 @@ class RoleFiller[C: RoleConfig = RoleConfig](Plugin[C]):
     """Gives one role its filler.  A kind of filler is a subclass with one
     step, ``filler``.
 
-    A role that the runtime does not have is refused when the plugin is
-    mounted.  The filler is made when every plugin is mounted; a second
-    filler for a role is refused then, and nothing starts.
+    The filler is given to the runtime when the plugin is mounted and
+    taken away when it is unmounted, also while the runtime runs.  A role
+    that the runtime does not have, and a second filler for a role, fail
+    the mount.
+
+    An error of the filler that the retry policy does not name is a fault
+    of this plugin, and of no other: the runtime withdraws the filler and
+    runs on, and the plugin's task ends with the error, so the kernel
+    marks this plugin as failed.  The turn is asked when the role has a
+    filler again.
     """
 
     needs = (Runtime,)
@@ -205,11 +213,18 @@ class RoleFiller[C: RoleConfig = RoleConfig](Plugin[C]):
     async def mount(self, ctx: Context) -> None:
         runtime = ctx.get(Runtime)
         protocol, role = runtime.role(self.config.role)
+        faulted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
-        async def ready() -> None:
-            await ctx.enter(runtime.fill(self.config.role, self.filler(ctx, protocol, role)))
+        def fault(error: Exception) -> None:
+            if not faulted.done():
+                faulted.set_exception(error)
 
-        ctx.ready(ready)
+        async def watch() -> None:
+            # Ends with the filler's error, which fails this plugin.
+            await faulted
+
+        await ctx.enter(runtime.fill(self.config.role, self.filler(ctx, protocol, role), fault=fault))
+        ctx.spawn(watch)
 
     def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
         """The filler of *role* of *protocol*."""
@@ -281,7 +296,7 @@ class AgentConfig(ModelRoleConfig):
 
 class AgentRole(RoleFiller[AgentConfig]):
     """A language model fills the role: the agent harness.  Its tools are
-    the ones that were offered to its role.
+    the ones that are offered to its role when a turn begins.
 
     A subclass can change a step: ``model`` and ``prompts``, and ``kind``
     is the class of the filler.
@@ -292,13 +307,14 @@ class AgentRole(RoleFiller[AgentConfig]):
 
     def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
         config = self.config
+        toolsets = ctx.get(Toolsets)
         return self.kind(
             protocol,
             self.model(),
             brief=config.brief,
             instructions=config.instructions,
             prompts=self.prompts(ctx.root),
-            toolsets=ctx.get(Toolsets).of(config.role),
+            toolsets=lambda: toolsets.of(config.role),
             limits=config.limits,
             attempts=config.attempts,
             settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,

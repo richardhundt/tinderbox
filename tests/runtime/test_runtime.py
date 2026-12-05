@@ -229,24 +229,52 @@ async def test_runtime_5_a_stop_waits_for_the_ask_that_is_open_and_otherwise_end
         assert calls == [1]
 
 
-async def test_runtime_6_a_runtime_that_runs_has_the_fillers_that_it_began_with(log: SqliteLog, refund: Protocol) -> None:
-    runtime = Runtime(log, [refund], idle=QUICK)
+async def test_runtime_6_a_filler_comes_and_goes_while_the_runtime_runs_and_its_fault_does_not_end_the_run(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,)))
+    faults: list[Exception] = []
+
+    def broken(turn: Turn) -> Any:
+        raise RuntimeError("a fault of the filler")
+
     with filled(runtime, {"customer": FILLERS["customer"]}):
         async with running(runtime):
             await until(lambda: runtime.dispatcher is not None)
-            with pytest.raises(Running, match="'Refund/support' cannot be given a filler now"):
-                with runtime.fill("Refund/support", FILLERS["support"]):
-                    pass
             with pytest.raises(Running, match="the runtime runs already"):
                 async with asyncio.timeout(2):
                     await runtime.run()
             # The second run that was refused did not end the first.
             assert runtime.dispatcher is not None and runtime.filled() == ["Refund/customer"]
-        # When the run has ended, a role is given a filler, and it runs again with what it has then.
-        DESK.begin(runtime.host, refund, 1)
+
+            # A return is begun while support has no filler: its turn is owed, and nobody is asked.
+            DESK.begin(runtime.host, refund, 1)
+            await asyncio.sleep(0.1)
+            assert sent(log) == [("customer", "RequestReturn", "R-1")]
+
+            # A filler that is given with a fault to call raises an error which the policy does not name.
+            # The run does not end: the filler is withdrawn, whoever gave it is told, and the turn is owed.
+            with runtime.fill("Refund/support", broken, fault=faults.append):
+                await until(lambda: len(faults) == 1)
+                assert str(faults[0]) == "a fault of the filler"
+                await asyncio.sleep(0.1)
+                assert runtime.dispatcher is not None and runtime.parked() == [] and sent(log) == [("customer", "RequestReturn", "R-1")] and len(faults) == 1
+            assert runtime.filled() == ["Refund/customer"]
+
+            # A filler that comes while the runtime runs is asked the turn that its role is owed.
+            with runtime.fill("Refund/support", FILLERS["support"]):
+                assert runtime.filled() == ["Refund/customer", "Refund/support"]
+                with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
+                    with runtime.fill("Refund/support", FILLERS["support"]):
+                        pass
+                await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
+            # The filler has gone: support is not asked for the next return.
+            DESK.begin(runtime.host, refund, 2)
+            await asyncio.sleep(0.1)
+            assert sent(log)[-1] == ("customer", "RequestReturn", "R-2") and runtime.filled() == ["Refund/customer"]
+        # When the run has ended, a role is given a filler, and the runtime runs again with what it has then.
         with runtime.fill("Refund/support", FILLERS["support"]):
             async with running(runtime):
-                await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
+                # The desk's support rejects the second return.
+                await until(lambda: ("support", "Reject", "R-2") in sent(log))
 
 
 async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_operator_is_told(tmp_path: Path, refund: Protocol, caplog: pytest.LogCaptureFixture) -> None:
