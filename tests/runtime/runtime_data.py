@@ -1,4 +1,4 @@
-"""What the tests of the runtime share: the returns desk and its fillers,
+"""What the tests of the runtime share: the returns desk and its actors,
 a model that answers as support, and plugins that a deployment of a test
 names as ``runtime_data:Name``."""
 
@@ -24,8 +24,8 @@ from pydantic_ai.models.decision import ChoiceAnswer, ChoiceQuestion, DecisionAn
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
-from tinderbox.fillers import TurnContext
-from tinderbox.host import Filler, StateStore, Turn
+from tinderbox.actors import TurnContext
+from tinderbox.host import Actor, StateStore, Turn
 from firebox import Context, Plugin, PluginConfig
 from tinderbox.log import Log
 from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, ToolCalling, Toolsets
@@ -47,14 +47,14 @@ DESK = example("returns-desk", "desk")
 """``examples/returns-desk/desk.py``: the protocol, a function for each
 role, and how a return begins."""
 
-# The fillers of the desk, where a deployment of a test names them: ``runtime_data:carrier``.
-customer: Filler = DESK.customer
-support: Filler = DESK.support
-carrier: Filler = DESK.carrier
-payments: Filler = DESK.payments
-finance: Filler = DESK.finance
+# The actors of the desk, where a deployment of a test names them: ``runtime_data:carrier``.
+customer: Actor = DESK.customer
+support: Actor = DESK.support
+carrier: Actor = DESK.carrier
+payments: Actor = DESK.payments
+finance: Actor = DESK.finance
 
-FILLERS: dict[str, Filler] = {"customer": customer, "support": support, "carrier": carrier, "payments": payments, "finance": finance}
+ACTORS: dict[str, Actor] = {"customer": customer, "support": support, "carrier": carrier, "payments": payments, "finance": finance}
 
 
 async def slow_carrier(turn: Turn) -> Any:
@@ -83,7 +83,7 @@ waits for the thread when it ends."""
 
 def triage_document() -> Any:
     """The protocol document of ``examples/triage``, with the verdict that
-    shows it safe: a role that a decision model can fill."""
+    shows it safe: a role that a decision model can act as."""
     source = (ROOT / "examples" / "triage" / "triage.charter").read_text(encoding="utf-8")
     document = ProtocolDocument.from_json(Charters().documents(source)["Triage"])
     verdict: Any = flint.verifier.verdict.verdict(document.protocol, max_states=3000)
@@ -95,12 +95,12 @@ class Flaky(Exception):
 
 
 @contextmanager
-def filled(runtime: Runtime, fillers: Mapping[str, Filler]) -> Iterator[None]:
-    """*runtime* with a filler for each role of the returns desk that
-    *fillers* names."""
+def assigned(runtime: Runtime, actors: Mapping[str, Actor]) -> Iterator[None]:
+    """*runtime* with an actor for each role of the returns desk that
+    *actors* names."""
     with ExitStack() as stack:
-        for role, filler in fillers.items():
-            stack.enter_context(runtime.fill(f"Refund/{role}", filler))
+        for role, actor in actors.items():
+            stack.enter_context(runtime.assign(f"Refund/{role}", actor))
         yield
 
 
@@ -168,7 +168,7 @@ SUPPORT = Support()
 first: ``runtime_data.SUPPORT = Support()``."""
 
 MADE: list[Any] = []
-"""Each filler that ``ScriptedSupport`` and ``ScriptedTriage`` made."""
+"""Each actor that ``ScriptedSupport`` and ``ScriptedTriage`` made."""
 
 
 class ScriptedSupport(AgentRole):
@@ -178,8 +178,8 @@ class ScriptedSupport(AgentRole):
     def model(self) -> Model | str:
         return SUPPORT.model
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
-        MADE.append(super().filler(ctx, protocol, role))
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        MADE.append(super().actor(ctx, protocol, role))
         return MADE[-1]
 
 
@@ -222,8 +222,8 @@ class ScriptedTriage(DecisionRole):
     def model(self) -> DecisionModel:
         return Picks()
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
-        MADE.append(super().filler(ctx, protocol, role))
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        MADE.append(super().actor(ctx, protocol, role))
         return MADE[-1]
 
 
@@ -298,7 +298,7 @@ CLOSED: list[str] = []
 
 
 class Closes(Plugin):
-    """A plugin beside the fillers whose undo a test reads: by then the
+    """A plugin beside the actors whose undo a test reads: by then the
     runtime must have ended."""
 
     needs = (Runtime,)
@@ -309,5 +309,5 @@ class Closes(Plugin):
 
 
 def broken_support(turn: Turn) -> Any:
-    """A filler of support that raises an error which no policy names."""
+    """An actor of support that raises an error which no policy names."""
     raise RuntimeError("the support desk is broken")

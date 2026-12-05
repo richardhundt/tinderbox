@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from flint.model.protocol import Protocol
-from runtime_data import DESK, FILLERS, QUICK, Flaky, done, filled, until
+from runtime_data import DESK, ACTORS, QUICK, Flaky, done, assigned, until
 from test_runtime import running
 
 from tinderbox.host import RetryPolicy
@@ -180,11 +180,11 @@ async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its
         raise Flaky("the endpoint is down")
 
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, FILLERS):
+    with assigned(runtime, ACTORS):
         async with running(runtime):
             await until(lambda: done(refund, log) == ["R-1"])
     DESK.begin(runtime.host, refund, 3)
-    with filled(runtime, {**FILLERS, "carrier": carrier}):
+    with assigned(runtime, {**ACTORS, "carrier": carrier}):
         async with running(runtime):
             await until(lambda: len(runtime.parked()) == 1)
     kept = log.read(0, 200)

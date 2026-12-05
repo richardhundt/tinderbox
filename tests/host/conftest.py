@@ -39,7 +39,7 @@ protocol Order {
 
 @pytest.fixture(scope="session")
 def desk() -> ModuleType:
-    """``examples/returns-desk/desk.py``: its protocol, its fillers, and how
+    """``examples/returns-desk/desk.py``: its protocol, its actors, and how
     it begins a return."""
     spec = importlib.util.spec_from_file_location("returns_desk", DESK)
     assert spec is not None and spec.loader is not None

@@ -1,4 +1,4 @@
-"""The tools that are offered to the roles which an agent fills.
+"""The tools that are offered to the roles which an agent acts as.
 
     with toolsets.offer(["Refund/support"], KnowledgeTools(service)):
         toolsets.of("Refund/support")          # [the knowledge tools]
@@ -15,7 +15,7 @@ from contextlib import contextmanager
 
 from pydantic_ai.toolsets import AbstractToolset
 
-from tinderbox.fillers import TurnContext
+from tinderbox.actors import TurnContext
 from tinderbox.runtime.runtime import Runtime
 
 

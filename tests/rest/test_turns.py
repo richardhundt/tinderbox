@@ -2,7 +2,7 @@
 deployment of the returns desk with a person at support, under the kernel,
 and a client on the same loop as the runtime, as uvicorn is.
 
-No test reaches a model.  Support has no filler: a principal with a token
+No test reaches a model.  Support has no actor: a principal with a token
 for ``Refund/support`` acts as it over HTTP.
 """
 

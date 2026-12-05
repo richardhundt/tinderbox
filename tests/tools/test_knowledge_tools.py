@@ -12,7 +12,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from tools_data import Script, called, calls, says, sends
 
-from tinderbox.fillers import AgentFiller, TurnContext
+from tinderbox.actors import AgentActor, TurnContext
 from tinderbox.service import KnowledgeService
 from tinderbox.tools import DESCRIPTIONS, KnowledgeTools
 
@@ -161,7 +161,7 @@ async def test_tool_8_in_the_agent_harness_the_model_reads_while_it_works_and_th
         says("The order was delivered and costs 89.90. I may not read the ticket. I approve."),
         sends("Approve", {"decision": "approved", "label": "DHL-RET-R-1"}),
     )
-    support = AgentFiller(refund, script.model, toolsets=[KnowledgeTools(service)])
+    support = AgentActor(refund, script.model, toolsets=[KnowledgeTools(service)])
     transaction = await support(turn)
     assert transaction["message"] == "Approve" and transaction["out"]["decision"] == "approved"
     # While it worked, the model was given the order, and told that the ticket is not its to read.

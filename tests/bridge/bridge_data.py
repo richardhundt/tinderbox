@@ -34,7 +34,7 @@ def example(folder: str, name: str) -> ModuleType:
 
 DESK = example("returns-desk", "desk")
 
-# The fillers of the desk, where a deployment of a test names them: ``bridge_data:carrier``.
+# The actors of the desk, where a deployment of a test names them: ``bridge_data:carrier``.
 customer = DESK.customer
 support = DESK.support
 carrier = DESK.carrier
@@ -86,7 +86,7 @@ async def desk_run(log: SqliteLog, refund: Protocol, returns: int) -> None:
     each role: the log then has each message of each."""
     host = Host(log, [(refund, role) for role in ROLES])
     DESK.begin(host, refund, returns)
-    async for _ in Dispatcher(host, log, DESK.fillers(refund)).run():
+    async for _ in Dispatcher(host, log, DESK.actors(refund)).run():
         pass
 
 

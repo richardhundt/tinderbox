@@ -6,6 +6,8 @@ Written 2026-12-02 from a design conversation between Richard and Claude, held o
 - Where it says **proposed**, it is Claude's, and Richard has not confirmed it item by item.
 - Where it says **argued**, nobody has proved it or run it.
 
+*Correction, 2026-12-05:* what this document calls a filler is called an **actor** since that day. `fillers.md` is [actors.md](actors.md), the package `tinderbox.fillers` is `tinderbox.actors`, and the rules FILL-1 to FILL-6 are ACTOR-1 to ACTOR-6. The text below keeps the words of its time.
+
 ## In one paragraph
 
 Tinderbox runs the protocols of flint-lang in practice, and it is small. A tinderbox holds flint, steel and tinder: what is needed to make fire, in one small box. A host keeps the record of each agent durable in a log. Role fillers propose messages, and the engine of flint-lang decides. A knowledge base stands alone behind one gate. It is the useful part of the platform, built again with the coupling taken out. Nothing is built yet.

@@ -1,15 +1,17 @@
-# Fillers
+# Actors
 
-A filler fills one role. It is handed a turn, and it gives a transaction or nothing. The engine decides.
+An actor acts as one role. It is handed a turn, and it gives a transaction or nothing. The engine decides.
 
-**Status, 2026-12-02:** the turn, a person's form, the agent harness and the decision filler are built. The two fillers that a model drives are on Pydantic AI, and a filler can be a coroutine. Richard has not reviewed the rules.
+**The word.** An actor is whatever takes part in a protocol as a role: a function, a person, a language model or a decision model. The word does not mean an actor of the actor model: a Tinderbox actor has no mailbox and no address, and the host's dispatcher calls it. Until 2026-12-05 an actor was called a *filler* (Richard: "they're acting as a role"). The package was `tinderbox.fillers`, this document was `fillers.md`, and the rules ACTOR-1 to ACTOR-6 were FILL-1 to FILL-6. Dated documents keep the old words.
 
-| Kind of filler | What it needs | State |
+**Status, 2026-12-02:** the turn, a person's form, the agent harness and the decision actor are built. The two actors that a model drives are on Pydantic AI, and an actor can be a coroutine. Richard has not reviewed the rules.
+
+| Kind of actor | What it needs | State |
 |---|---|---|
-| A function | Nothing. The function is the filler, and the host's `Dispatcher` asks it. A coroutine function is awaited. | built |
+| A function | Nothing. The function is the actor, and the host's `Dispatcher` asks it. A coroutine function is awaited. | built |
 | A person | A turn as an HTML form, and the post as a transaction. | built |
 | A language model | The agent harness, on Pydantic AI: the model works with tools that read, then its answer is decoded as one message. | built |
-| A decision model | The decision filler, on Pydantic AI: the model picks the message and each of its values, which are enumerations and Booleans. | built |
+| A decision model | The decision actor, on Pydantic AI: the model picks the message and each of its values, which are enumerations and Booleans. | built |
 
 ## The turn
 
@@ -25,11 +27,11 @@ A filler fills one role. It is handed a turn, and it gives a transaction or noth
 | Member | |
 |---|---|
 | `protocol` | The hash of the protocol. |
-| `role` | The role that the filler fills. |
+| `role` | The role that the actor acts as. |
 | `templates` | The message templates of flint-lang that the role can send now in this enactment. One or more. |
 | `record` | The record of the role for this enactment, in flint-lang's form. |
 
-**Decided by Richard, 2026-12-02: a filler is handed its role's record beside its templates.** flint-lang's driver hands a mapper its templates alone, because its record has the messages of every role. Here the host keeps a record for each role, with only what the role sent or received. So the record shows a filler what its role has done, and nothing that its role has not seen.
+**Decided by Richard, 2026-12-02: an actor is handed its role's record beside its templates.** flint-lang's driver hands a mapper its templates alone, because its record has the messages of every role. Here the host keeps a record for each role, with only what the role sent or received. So the record shows an actor what its role has done, and nothing that its role has not seen.
 
 A turn is data. The host makes it, and this piece reads it; neither imports the other.
 
@@ -40,16 +42,16 @@ html = form(protocol, turn, action="/send", instructions={...})   # one <form> f
 given = transaction(protocol, turn, posted_fields)                # what the person posted
 ```
 
-`tests/fillers/test_form.py` has a test for each rule, with the same number.
+`tests/actors/test_form.py` has a test for each rule, with the same number.
 
 | Rule | |
 |---|---|
-| FILL-1 | A turn is checked before it is read: its four members, its protocol and its role. |
-| FILL-2 | `form` gives one form for each message that the role can send. A form shows the keys of the message and the values that it reads, which are not inputs, and has one input for each value that the person supplies. The message and its keys are hidden fields. The HTML has no script and no style. |
-| FILL-3 | An input is of a kind that follows the type of its value, as the table below says. Its `title` says the type in a few words. |
-| FILL-4 | `transaction` makes a JSON value of each posted field by the type of its value. A box that is not ticked is `false`. An empty input of a value that can be null is `null`. |
-| FILL-5 | What does not read as a value of its type is passed on as the text that was entered. The engine then answers `malformed`, with the place of each wrong value. |
-| FILL-6 | The message and the keys of the transaction are the turn's, not the post's: a post that names no message of the turn is an error. A post cannot add a value or change one that the message reads. Each text in the HTML is escaped. |
+| ACTOR-1 | A turn is checked before it is read: its four members, its protocol and its role. |
+| ACTOR-2 | `form` gives one form for each message that the role can send. A form shows the keys of the message and the values that it reads, which are not inputs, and has one input for each value that the person supplies. The message and its keys are hidden fields. The HTML has no script and no style. |
+| ACTOR-3 | An input is of a kind that follows the type of its value, as the table below says. Its `title` says the type in a few words. |
+| ACTOR-4 | `transaction` makes a JSON value of each posted field by the type of its value. A box that is not ticked is `false`. An empty input of a value that can be null is `null`. |
+| ACTOR-5 | What does not read as a value of its type is passed on as the text that was entered. The engine then answers `malformed`, with the place of each wrong value. |
+| ACTOR-6 | The message and the keys of the transaction are the turn's, not the post's: a post that names no message of the turn is an error. A post cannot add a value or change one that the message reads. Each text in the HTML is escaped. |
 
 | The type of a value | Its input |
 |---|---|
@@ -72,7 +74,7 @@ The kind of an input follows the JSON Schema that flint-lang publishes for the m
 python examples/returns-desk/counter.py desk.sqlite --role support --port 8765
 ```
 
-`tests/fillers/test_counter.py` runs it over HTTP: a page is fetched, its forms are read as a browser reads them, a form is posted, and the log has the message. A person approves a return and refunds it, with the customer, the carrier and payments going on between the two. A wrong amount comes back as the engine's answer on the page, and nothing is written.
+`tests/actors/test_counter.py` runs it over HTTP: a page is fetched, its forms are read as a browser reads them, a form is posted, and the log has the message. A person approves a return and refunds it, with the customer, the carrier and payments going on between the two. A wrong amount comes back as the engine's answer on the page, and nothing is written.
 
 ### Choices that Claude made
 
@@ -107,18 +109,18 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
 model = OpenAIChatModel("the-model", provider=OpenAIProvider(base_url="http://host:8000/v1"))
-support = AgentFiller(protocol, model, brief="...", instructions={...}, tools=[order, policy],
+support = AgentActor(protocol, model, brief="...", instructions={...}, tools=[order, policy],
                       prompts=Prompts(directory="deploy/prompts"), limits=UsageLimits(request_limit=8), attempts=3)
 transaction = await support(turn)
 Dispatcher(host, log, [(protocol, "support", support)], policy=RetryPolicy(transient=TRANSIENT, permanent=PERMANENT), escalate=tell)
 ```
 
-From the outside `support` is a filler like any other: a turn in, a transaction out. It is a coroutine.
+From the outside `support` is an actor like any other: a turn in, a transaction out. It is a coroutine.
 
 | Whose | What |
 |---|---|
 | Pydantic AI | The loop of requests and tool calls; the tools and the schemas of their arguments; the retries; the limits of usage; the model and its endpoint; the function model that the tests use. |
-| Tinderbox, in `AgentFiller` | The turn as a prompt; the schema of the decision, from flint-lang; the engine as the judge of an answer; the tools closed while the model decides. |
+| Tinderbox, in `AgentActor` | The turn as a prompt; the schema of the decision, from flint-lang; the engine as the judge of an answer; the tools closed while the model decides. |
 | The deployment | Each text that Tinderbox shows the model (`Prompts`); the tools; the limits; the model. |
 
 A turn has two steps, and each is a run of a Pydantic AI agent.
@@ -134,7 +136,7 @@ There is no answer that sends nothing: the output has one schema for each messag
 
 | Class | What | How a deployment changes it |
 |---|---|---|
-| `AgentFiller` | The filler. `__call__(turn)` runs `context`, `work` and `decide`; `decide` uses `decider`, `output` and `accept`; `ran` is one run of an agent of Pydantic AI, gone through step by step so that what it did can be told. | A subclass overrides one step. |
+| `AgentActor` | The actor. `__call__(turn)` runs `context`, `work` and `decide`; `decide` uses `decider`, `output` and `accept`; `ran` is one run of an agent of Pydantic AI, gone through step by step so that what it did can be told. | A subclass overrides one step. |
 | `Prompts` | The texts, each a Jinja template with a method of the same name. | `templates=`, `directory=`, or a subclass. |
 | `TurnContext` | What a prompt and a tool read of a turn. It is the `deps` of each run, so a tool that takes a `RunContext` has the turn. | |
 | `Offer`, `Supply` | A message that the role can send, as a prompt shows it, and a value that it supplies. | |
@@ -149,7 +151,7 @@ A tool is a function, or anything else that Pydantic AI takes as a tool or a too
 
 ### The prompts
 
-Each text is a file in `src/tinderbox/fillers/templates/`. A deployment replaces one and edits no source.
+Each text is a file in `src/tinderbox/actors/templates/`. A deployment replaces one and edits no source.
 
 ```python
 Prompts(templates={"decide": "Entscheide. ..."})     # the text of a template
@@ -172,7 +174,7 @@ A template can name `role`, `protocol`, `brief`, `record`, `tools` (whether the 
 
 ### The rules of the harness
 
-`tests/fillers/test_agent.py` has a test for each rule, with the same number. No test reaches a model: the model is Pydantic AI's `FunctionModel`, which answers with the replies of the test.
+`tests/actors/test_agent.py` has a test for each rule, with the same number. No test reaches a model: the model is Pydantic AI's `FunctionModel`, which answers with the replies of the test.
 
 | Rule | |
 |---|---|
@@ -187,16 +189,16 @@ A template can name `role`, `protocol`, `brief`, `record`, `tools` (whether the 
 | AGENT-9 | A role with no tools has none in its requests, and its prompts do not speak of tools. |
 | AGENT-10 | A subclass changes one step. A turn of another form is an error. |
 | AGENT-11 | Over the wire, to an endpoint that speaks chat completions: the request of the decision has the same `tools` as the work, `tool_choice` `none`, and the schema as its `response_format`. |
-| AGENT-12 | The returns desk runs to its end with support filled by the harness. |
+| AGENT-12 | The returns desk runs to its end with the harness as support. |
 | AGENT-13 | A model that gives no message is asked again under the dispatcher's policy, and then its turn is parked ([host.md](host.md), "A turn that failed"). |
-| AGENT-14 | The errors of the filler are of two kinds, `TRANSIENT` and `PERMANENT`. A request that the endpoint refuses is permanent: over the wire, a 401 parks the turn at the first ask. |
+| AGENT-14 | The errors of the actor are of two kinds, `TRANSIENT` and `PERMANENT`. A request that the endpoint refuses is permanent: over the wire, a 401 parks the turn at the first ask. |
 | AGENT-15 | Who observes is told each thing that a turn did, in order, as events of AG-UI: each step and what the model is told in it, what the model is asked, each tool call with its arguments and its result, what the model wrote, and a decision that was refused with what the model was told. A step that began is told as ended, however it ended. With nobody to tell, the turn is the same. Who observes may be a coroutine function, and is awaited before the model is asked again. |
 
 On the wire the schema of the decision is in Pydantic AI's form for one of several outputs: `{"result": {"kind": "Approve", "data": {...}}}`, where `data` is the transaction as flint-lang's schema has it. That is the form for two messages or more. When the role can send one message in its turn there is one output, which Pydantic AI does not wrap: the answer is the transaction itself, `{"protocol": "sha256:...", "message": "Patch1", "keys": {...}, "out": {...}}`, with no `result` around it. A model behind an endpoint is told the schema and need not know; a function model of a test reads which of the two it was given from `output_object` of the request's parameters.
 
 ### When a turn fails
 
-`AgentFiller` raises, and the dispatcher's policy says what becomes of the turn ([host.md](host.md), "A turn that failed"). The two lists are in `tinderbox.fillers`:
+`AgentActor` raises, and the dispatcher's policy says what becomes of the turn ([host.md](host.md), "A turn that failed"). The two lists are in `tinderbox.actors`:
 
 | Error | Kind | Why |
 |---|---|---|
@@ -247,7 +249,7 @@ Three things that the runs showed:
 | No answer sends nothing. | Richard: the two steps are there "to remove the freedom from the model to return a response in prose which doesn't move the protocol forward". The cost: a message that the role should hold back is the protocol author's. |
 | `limits` is Pydantic AI's `UsageLimits`, not a number of steps. | It bounds requests, tool calls and tokens, and it is a type that people know. |
 | Anything that Pydantic AI calls unexpected behaviour of the model is `NoMessage`. | One error for a model that did not do its part. |
-| The filler raises, and has two lists of its errors by kind. | The fillers do not import the host: the deployment hands the lists to the dispatcher's policy. Any other error is a fault of the filler's program: it ends `run`, or under the kernel it fails the filler's own plugin ([runtime.md](runtime.md), ROLE-13). |
+| The actor raises, and has two lists of its errors by kind. | The actors do not import the host: the deployment hands the lists to the dispatcher's policy. Any other error is a fault of the actor's program: it ends `run`, or under the kernel it fails the actor's own plugin ([runtime.md](runtime.md), ROLE-13). |
 
 ### Known limits
 
@@ -256,12 +258,12 @@ Three things that the runs showed:
 - **Which model decided is not in the envelope**, and nothing counts tokens or cost. Pydantic AI has both; the receipt is not designed.
 - **Pydantic AI prints a banner once in a process**, which names its maker's hosted service. `PYDANTIC_AI_NO_BANNER=1` ends it.
 - **Pydantic AI moves fast**: 2.77 on the day of the build, with a new version most weeks. The project asks for `>=2.77`.
-- **`counter.py` is still a server that is not a coroutine**, and gives the dispatcher a loop for each call. That is enough for fillers that are functions.
+- **`counter.py` is still a server that is not a coroutine**, and gives the dispatcher a loop for each call. That is enough for actors that are functions.
 - **The tools are the caller's.** Tinderbox has none of its own until there is a knowledge base.
 
 **For a decision model** there is a second class on the same library: the next section.
 
-## The decision filler
+## The decision actor
 
 Built 2026-12-02 on Richard's word ("Build the decision-model handler"). What he had said of it before: "The decision model can only choose as far as I know. It can't generate text, so its choices would have to be defined as enumerations. I'd use the same ontology shape as in the `flint-platform` project."
 
@@ -270,11 +272,11 @@ from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.providers.system_one import SystemOneProvider
 
 model = SystemOneModel("the-model", provider=SystemOneProvider(base_url="http://host:8001/v1"))
-triage = DecisionFiller(protocol, model, "triage", brief="...", instructions={...}, ontology=ontology, threshold=0.6)
+triage = DecisionActor(protocol, model, "triage", brief="...", instructions={...}, ontology=ontology, threshold=0.6)
 transaction = await triage(turn)
 ```
 
-A decision model writes no text. It is handed a state and typed questions about it, and it answers each with probabilities. `DecisionFiller` asks one request for a turn:
+A decision model writes no text. It is handed a state and typed questions about it, and it answers each with probabilities. `DecisionActor` asks one request for a turn:
 
 | Question | Its name | Its kind |
 |---|---|---|
@@ -284,7 +286,7 @@ A decision model writes no text. It is handed a state and typed questions about 
 
 The message that the model picks is sent, with the values that the model picked for it; what it answered for another message is not read. There is no answer that sends nothing. The engine is asked before the transaction is given, as in the agent harness.
 
-**A role that supplies anything else cannot be filled by a decision model.** A `String`, a `Decimal`, a key that the role mints: each is an error when the filler is made, with the name of each such value. That is why the filler is given its role.
+**A decision model cannot act as a role that supplies anything else.** A `String`, a `Decimal`, a key that the role mints: each is an error when the actor is made, with the name of each such value. That is why the actor is given its role.
 
 ### The ontology
 
@@ -296,7 +298,7 @@ The descriptions of the values come from an ontology, in the shape of the platfo
                             {"value": "account", "description": "Signing in, passwords, and changes to an account."}]}}
 ```
 
-The charter has the values, and the ontology has what they mean. An enumeration of the ontology describes a value of the protocol when it has **exactly the same values**. With an ontology, each enumeration of the role must have one such, and only one: a value that one side has and the other has not is an error when the filler is made. With no ontology, no option is described.
+The charter has the values, and the ontology has what they mean. An enumeration of the ontology describes a value of the protocol when it has **exactly the same values**. With an ontology, each enumeration of the role must have one such, and only one: a value that one side has and the other has not is an error when the actor is made. With no ontology, no option is described.
 
 ### The prompts of a decision model
 
@@ -308,9 +310,9 @@ Three more templates in the same folder, replaced in the same three ways:
 | `choose` | The question of which message. |
 | `value` | The question of one value; it has `offer` and `supply`, and `supply.instruction` is the deployment's: `instructions` under `Message.value`, or under the name of the value. |
 
-### The rules of the decision filler
+### The rules of the decision actor
 
-`tests/fillers/test_decision.py` has a test for each rule, with the same number. No test reaches a model: the model is a decision model of Pydantic AI whose backend is the test.
+`tests/actors/test_decision.py` has a test for each rule, with the same number. No test reaches a model: the model is a decision model of Pydantic AI whose backend is the test.
 
 | Rule | |
 |---|---|
@@ -319,9 +321,9 @@ Three more templates in the same folder, replaced in the same three ways:
 | DEC-3 | A role that can send one message is not asked which. A value that can be null has an option for null. |
 | DEC-4 | Only what the model answered for the message that it picked is read. |
 | DEC-5 | With a threshold, a pick with less than that probability is `Unsure`, with the question and the probabilities: the message, a value, or yes or no, for which it is the probability of the answer that is taken. |
-| DEC-6 | A role with a value that cannot be chosen is an error when the filler is made, with each such value. |
+| DEC-6 | A role with a value that cannot be chosen is an error when the actor is made, with each such value. |
 | DEC-7 | An enumeration of the ontology describes a value when it has exactly its values. None, or two, is an error; an ontology of another shape is an error. |
-| DEC-8 | A deployment changes the state and the questions by templates, and edits no source. The settings of the filler go with the request. |
+| DEC-8 | A deployment changes the state and the questions by templates, and edits no source. The settings of the actor go with the request. |
 | DEC-9 | An answer that does not fit its question, and a choice that the engine does not accept, are `Undecided`. |
 | DEC-10 | Over the wire, to an endpoint that speaks `/v1/systemone`: the request is a state and typed questions, and the answers are a transaction. A request that the endpoint refuses is permanent. |
 | DEC-11 | Tickets are sorted by the dispatcher, and an unsure turn is parked at the first ask. |
@@ -350,37 +352,37 @@ Five turns took 4 seconds. With `--threshold 0.9`, two tickets were sent and thr
 
 | Choice | Why, and what it costs |
 |---|---|
-| The filler calls `DecisionModel.decide` itself, and does not run a Pydantic AI agent. | Pydantic AI can turn an agent's output type into questions, but it refused the schema of a transaction, with its constants and its keys, and it words the questions itself. `decide` is its public call for one request, and each text stays a template of ours. A decision model has no tools, no loop and no retry, so an agent adds nothing here. |
+| The actor calls `DecisionModel.decide` itself, and does not run a Pydantic AI agent. | Pydantic AI can turn an agent's output type into questions, but it refused the schema of a transaction, with its constants and its keys, and it words the questions itself. `decide` is its public call for one request, and each text stays a template of ours. A decision model has no tools, no loop and no retry, so an agent adds nothing here. |
 | One request for a turn: the values of every message are asked beside which message. | One pass of the model. The cost: questions whose answers are not read. |
 | An enumeration of the ontology is matched by its values, not by a name. | A charter's enumeration has no name. The cost: two enumerations of one ontology with the same values cannot both be used. |
 | A threshold, off unless it is given. | The probabilities are what a decision model gives that a language model does not. The cost: one number for every question. |
 | The probability of a pick is the model's probability of that option. | It says what it is. The answer's own `confidence` is not read. |
 | `Undecided` is permanent. | A decision model does not sample, so another ask of the same state gives the same answer. A deployment that finds otherwise moves the class to the other list. |
-| The filler is given its role. | To refuse, when it is made, a role that it cannot fill. The agent harness needs no such check. |
-| `ModelFiller` is the base of both fillers. | The turn as a context for prompts is the same for both. |
+| The actor is given its role. | To refuse, when it is made, a role that it cannot act as. The agent harness needs no such check. |
+| `ModelActor` is the base of both actors. | The turn as a context for prompts is the same for both. |
 
 ### Known limits
 
 - **Only enumerations and Booleans.** A number on a scale, which such a model can score, is not asked for: a charter has no type for it.
-- **Nothing supplies a value that cannot be chosen.** A role that also needs a label or a time cannot be filled by a decision model, even when a function could give that value.
+- **Nothing supplies a value that cannot be chosen.** A decision model cannot act as a role that also needs a label or a time, even when a function could give that value.
 - **The probabilities are not kept.** They are in the error of an unsure turn, and so in its parked entry; for a message that is sent they are gone. The receipt is not designed.
 - **One threshold for every question.**
 
 ## The agent harness: what Richard said before it was built
 
-Claude asked how the language-model filler should reach a model, and Richard answered "Plug it in": the call of a model is a function that the caller gives. Claude then wrote a filler that makes one request for a turn and reads one answer. While it was being tested, Richard said more, 2026-12-02:
+Claude asked how the language-model actor should reach a model, and Richard answered "Plug it in": the call of a model is a function that the caller gives. Claude then wrote an actor that makes one request for a turn and reads one answer. While it was being tested, Richard said more, 2026-12-02:
 
 - "I chose the function abstraction because that's what it should be at the seam, but I do want LLM provider plugins too. OpenAI compatibility is standard (vLLM, SGLang, llama.cpp, etc.). The reason I want this is because for logic agents we can have /v1/systemone models (I'm running vllm-sr/d3 and kev on dev-1.local) as well as a Rete engine if we choose. However, the two-step dispatch with constrained decode is mandatory, so Tinderbox will also need to own the agent loop."
 - "Tinderbox is essentially still an agent harness"
 
-So the filler with one request is not what he wants, and it is not in the repository. What he asks for:
+So the actor with one request is not what he wants, and it is not in the repository. What he asks for:
 
 | | |
 |---|---|
 | The seam | A function: the call of a model. Decided. |
 | Provider plugins | Functions for that seam that Tinderbox has itself. An endpoint that speaks OpenAI's chat completions is the standard one. |
 | The agent loop | Tinderbox's own, in two steps. |
-| A logic role | Can be filled by a model at such an endpoint, or by a Rete engine. |
+| A logic role | A model at such an endpoint can act as it, and so can a Rete engine. |
 
 **The two steps, as the platform has them** (its records 0036 and 0056, read on 2026-12-02; they do not bind this project, and Richard has not said that every part comes over):
 
@@ -393,7 +395,7 @@ A budget of steps bounds the first; at the budget the second runs on what the ag
 
 - "From the outside though, you're still expecting a filled template. The constrained decode is what fills the template."
 - "The way I had it in my mind was the Work/Decide (or Propose/Dispose) two step process is encapsulated. In that sense it is still a function returning a filled template, not a stream of fragments or tool calls. It is only the LLM driven path that does this, and it is only because I want to remove the freedom from the model to return a response in prose which doesn't move the protocol forward - there's no point in proving liveness while hoping a non-deterministic model follows the prompt instructions. Combined with read-only tools it yields the property that system state cannot be mutated as a side-effect of tool calls, so that everything goes via the log."
-- To the question of who supplies the free values of a logic role that a decision model fills: "The ontology."
+- To the question of who supplies the free values of a logic role that a decision model acts as: "The ontology."
 
 So the seam is the function that this note already has: a turn in, a filled template out. The two steps are inside the handler that a language model drives, and inside no other. Claude's proposal of a contract for each step is withdrawn.
 

@@ -1,6 +1,6 @@
 """The knowledge service as tools of an agent.
 
-    support = AgentFiller(refund, model, toolsets=[KnowledgeTools(service)])
+    support = AgentActor(refund, model, toolsets=[KnowledgeTools(service)])
 
 Five tools, and each one reads.  A call is answered through the scopes of
 the role whose turn it is, as the gate has them at that moment: an agent
@@ -27,7 +27,7 @@ from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
-from tinderbox.fillers import TurnContext
+from tinderbox.actors import TurnContext
 from tinderbox.gate import READ
 from tinderbox.knowledge import Knowledge, NotFound, Ref, parse_query_params
 from tinderbox.service import KnowledgeService

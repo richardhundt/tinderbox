@@ -27,8 +27,8 @@ def roles(refund: Protocol, names: Sequence[str] = ROLES) -> list[tuple[Protocol
 
 
 async def to_the_end(host: Host, log: SqliteLog | From | _DyingLog, refund: Protocol, desk: ModuleType) -> None:
-    """Ask the fillers of the returns desk until nobody has anything to send."""
-    async for _ in Dispatcher(host, log, desk.fillers(refund)).run():
+    """Ask the actors of the returns desk until nobody has anything to send."""
+    async for _ in Dispatcher(host, log, desk.actors(refund)).run():
         pass
 
 
@@ -378,8 +378,8 @@ async def test_host_24_a_host_reads_the_rows_that_it_is_asked_about_and_a_row_sa
     host = Host(log, roles(refund), state)
     desk.begin(host, refund, 4)
     # Three of the four returns go to their end; the fourth waits for support.
-    fillers = [(of, role, (lambda turn, fill=filler: None if turn["record"]["entry"]["returnId"] == "R-4" else fill(turn))) for of, role, filler in desk.fillers(refund)]
-    async for _ in Dispatcher(host, log, fillers).run():
+    actors = [(of, role, (lambda turn, inner=actor: None if turn["record"]["entry"]["returnId"] == "R-4" else inner(turn))) for of, role, actor in desk.actors(refund)]
+    async for _ in Dispatcher(host, log, actors).run():
         pass
     # ``open`` is what the engine says of the record, for each row.
     for role in ROLES:
@@ -403,7 +403,7 @@ async def test_host_24_a_host_reads_the_rows_that_it_is_asked_about_and_a_row_sa
 
     # DISP-23: a dispatcher that begins reads the rows in which a role can send, and the parked ones, and no other row.
     state.calls = dict.fromkeys(state.calls, 0)
-    Dispatcher(host, log, desk.fillers(refund))
+    Dispatcher(host, log, desk.actors(refund))
     assert state.calls["rows"] == 0 and state.calls["get"] == 0 and state.calls["open_rows"] == len(ROLES) and state.calls["parked"] == 1
     with SqliteLog.create(tmp_path / "empty.sqlite") as empty, pytest.raises(ValueError, match="does not take the role 'support'"):
         Dispatcher(Host(empty, roles(refund, ["customer"])), empty, [(refund, "support", lambda turn: None)])

@@ -47,7 +47,7 @@ class About(Plugin[AboutConfig]):
         await ctx.enter(ctx.get(RestApp).include(router))      # taken away again at unmount
 ```
 
-**No piece imports the kernel.** A package becomes mountable by a plugin *beside* it, in a service or a surface: `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, `tinderbox.runtime.ProtocolRuntime`. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel (`tests/test_pieces.py`).
+**No piece imports the kernel.** A package becomes mountable by a plugin *beside* it, in a service or a surface: `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, `tinderbox.runtime.ProtocolRuntime`. So the knowledge base, the gate, identity, the log, the host and the actors do not know that there is a kernel (`tests/test_pieces.py`).
 
 ## The plugins by name
 
@@ -57,7 +57,7 @@ Each is an entry point of the group `firebox.plugins` in Tinderbox's project fil
 |---|---|---|
 | `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `session`, `cors`, `webserver` | The knowledge server and its HTTP surface | Below, and [server.md](server.md) |
 | `mount` | A group with an app of its own, served under a path of the app above | [server.md](server.md), "An app under a path of another" |
-| `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision` | The log, the state, the runtime and the fillers of its roles | [runtime.md](runtime.md) |
+| `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision` | The log, the state, the runtime and the actors of its roles | [runtime.md](runtime.md) |
 | `runtime-routes`, `event-routes` | The routes over the runtime | [runtime.md](runtime.md) |
 | `knowledge-tools` | The knowledge tools of an agent | [tools.md](tools.md) |
 | `bridge` | The bridge between the log and the knowledge base | [bridge.md](bridge.md) |
@@ -105,9 +105,9 @@ Firebox has the five ways of firing an event ([kernel.md](https://github.com/ric
 |---|---|---|---|
 | `TurnParked` | `Told` | The runtime | A turn is parked |
 | `AgentEvent` | `Told` | The runtime | An agent did something inside a turn |
-| `AskEnded` | `Told` | The runtime | An ask of a filler ended |
+| `AskEnded` | `Told` | The runtime | An ask of an actor ended |
 | `AppClosing` | `Told` | The web server | The app is about to close |
-| `Asking` | `Around` | The runtime | Around each ask of a filler |
+| `Asking` | `Around` | The runtime | Around each ask of an actor |
 | `ModelRequesting` | `Around` | An agent | Around each request to its model |
 | `ToolCalling` | `Around` | An agent | Around each tool that it calls |
 
@@ -121,7 +121,7 @@ Firebox has the five ways of firing an event ([kernel.md](https://github.com/ric
 | `Runtime.observe(observer)`, with `event` and `ended` | `AgentEvent` and `AskEnded`, fired with `parallel`, quietly: what a listener raises fails no turn |
 | `RestApp.closing(function)`, `RestApp.close()` | `AppClosing`, fired with `emit` by the web server |
 | Nothing | `Asking`, `ModelRequesting` and `ToolCalling` |
-| `Toolsets.offer`, `Runtime.fill`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | As they were. Each is a list of things that a plugin adds to a service, and not a signal: Cordis keeps such lists in its services too. |
+| `Toolsets.offer`, `Runtime.assign`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | As they were. Each is a list of things that a plugin adds to a service, and not a signal: Cordis keeps such lists in its services too. |
 | `ctx.ready` | As it was: it is the kernel's own order of starting. |
 
 ## A wrong deployment
@@ -144,7 +144,7 @@ Three were put to Richard before the first build; his "Yes, build it" is taken f
 | **No piece imports the kernel.** A plugin is an adapter beside a package, in a service or a surface. | A piece keeps one concern and knows nothing of how it is mounted. The cost: each package that is to be mounted needs a plugin written beside it. |
 | **A kernel of our own, and Python's entry points to find plugins.** Not `pluggy`. | `pluggy` has hooks and no services, no "needs" and no undo. The cost: it is ours to keep. |
 | **Tinderbox's plugins are mounted at the start and unmounted at the stop.** No part of Tinderbox replaces a plugin while the kernel runs. | This was the kernel's own rule until firebox 0.2.0. Since then the kernel can add, remove and replace a plugin while it runs, and it mounts the plugins that depend on a changed plugin again, as Cordis does ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). Tinderbox's plugins were written before that. The cost: a change of a deployment file is still a restart in practice ("Known limits"). |
-| **The tasks end before any plugin is unmounted** (2026-12-03; before that, each task ended with its own plugin). | A filler's plugin is mounted after the runtime, so it was unmounted while the dispatcher still ran, and an ask in that gap could fail and park a turn wrongly. |
+| **The tasks end before any plugin is unmounted** (2026-12-03; before that, each task ended with its own plugin). | An actor's plugin is mounted after the runtime, so it was unmounted while the dispatcher still ran, and an ask in that gap could fail and park a turn wrongly. |
 | **`ctx.ready`, and not a second kind of mount.** | It is Cordis's `ready` event. An agent is made with the tools that every plugin offered to its role, whatever the order of the entries. |
 | **The form of the deployment file is Cordis's,** as DeepSeek's harness uses it: a root, and the patch beside it read without being named. | As `cordis.patch.yml` is beside `cordis.yml`. |
 
@@ -156,14 +156,14 @@ With the runtime ([runtime.md](runtime.md)), on Richard's word for that build ("
 |---|---|---|
 | The tasks end before any plugin is unmounted. | Each task ended when its own plugin was unmounted. | See the choice above. KERNEL-6 says it now. |
 | `ctx.ready(call)` | There was no moment between the last mount and the first task. | An agent is made with the tools that every plugin offered to its role. KERNEL-9. |
-| The settings type is read through a base class, and from the default of the base's parameter. | Only `Plugin[Settings]` itself was read, so `AgentRole(RoleFiller[AgentConfig])` had no settings type. | A test of the runtime found it. CONFIG-4. |
+| The settings type is read through a base class, and from the default of the base's parameter. | Only `Plugin[Settings]` itself was read, so `AgentRole(RoleActor[AgentConfig])` had no settings type. | A test of the runtime found it. CONFIG-4. |
 | `member("module:name")`; `run` writes the plugins' log lines. | `module:Class` was read for plugins only; `run` wrote nothing but what it refused. | A setting names a function; a deployment that runs a protocol says what is sent. |
 
 ## Known limits
 
 The kernel's own are in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Limitations". These are Tinderbox's.
 
-- **A change to a running deployment is tested for a route plugin only.** Firebox can replace plugins while the kernel runs, and `python -m firebox run` applies the deployment file again on `SIGHUP` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). PLUGIN-5 covers a plugin that adds routes, and ROLE-13 a plugin that fills a role ([runtime.md](runtime.md)). No test covers a change to the runtime itself, the bridge or the knowledge server while they run. A hand run of `examples/knowledge-server` on 2026-12-05, with firebox 0.3.0, showed three things:
+- **A change to a running deployment is tested for a route plugin only.** Firebox can replace plugins while the kernel runs, and `python -m firebox run` applies the deployment file again on `SIGHUP` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). PLUGIN-5 covers a plugin that adds routes, and ROLE-13 a plugin that acts as a role ([runtime.md](runtime.md)). No test covers a change to the runtime itself, the bridge or the knowledge server while they run. A hand run of `examples/knowledge-server` on 2026-12-05, with firebox 0.3.0, showed three things:
   - **A replaced route plugin changed nothing for a caller.** The web server built the app once, when its task started. This is corrected: the web server now serves the app as it is at each request (PLUGIN-5).
   - **A replaced `rest` or `knowledge` starts the web server again.** The kernel mounts the plugins that depend on the replaced plugin again, and the web server is one of them. Open connections are closed.
   - **After such a restart, the run no longer ended when the web server ended.** Firebox ended a run only for a task that began at the start. *Since 2026-12-05 this is no longer a special case:* a run never ends because a task ends. A signal, `ctx.home.finish()` or `ctx.home.fail(error)` ends it ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping").

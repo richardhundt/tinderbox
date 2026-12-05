@@ -2,7 +2,7 @@
 
 What a class, a store, an error, a test and a route look like in Tinderbox.
 
-**Status, 2026-12-02:** written by Claude at Richard's word. The style is the one of `tinderbox.fillers.agent`, `decision` and `model`, and of `tinderbox.host.dispatch` and `retries`, of which he said that day: "I'm pleased with the code style now, let's keep it this way". The packages built after follow it. Why each point is so is in [engineering-principles.md](engineering-principles.md).
+**Status, 2026-12-02:** written by Claude at Richard's word. The style is the one of `tinderbox.actors.agent`, `decision` and `model`, and of `tinderbox.host.dispatch` and `retries`, of which he said that day: "I'm pleased with the code style now, let's keep it this way". The packages built after follow it. Why each point is so is in [engineering-principles.md](engineering-principles.md).
 
 ## Classes, with a method for each step
 
@@ -20,7 +20,7 @@ class GatedKnowledge:
 ```
 
 - The docstring of the class names the steps that a subclass can change.
-- What classes share goes in a small base class (`ModelFiller` under `AgentFiller` and `DecisionFiller`).
+- What classes share goes in a small base class (`ModelActor` under `AgentActor` and `DecisionActor`).
 - What differs between deployments is an argument: a store, a clock, a hasher, a policy. Not a global, and not an environment variable read deep inside.
 - A plain function is right for a thing with no steps and no state: `fold`, `trigrams`, `nouns`.
 
@@ -44,7 +44,7 @@ A piece that keeps state has three things.
 Where a well-known library has a type for a thing, our signature takes that type.
 
 ```python
-class DecisionFiller(ModelFiller):
+class DecisionActor(ModelActor):
     def __init__(self, protocol: Protocol, model: DecisionModel, role: str, *, settings: DecisionModelSettings | None = None, ...) -> None: ...
 ```
 
@@ -52,9 +52,9 @@ class DecisionFiller(ModelFiller):
 
 ## Coroutines
 
-- What a caller awaits is `async def`: the methods of a knowledge base, a gate, an identity, a service, a filler.
+- What a caller awaits is `async def`: the methods of a knowledge base, a gate, an identity, a service, an actor.
 - A function that only computes is not a coroutine.
-- A filler may be either; the dispatcher takes both.
+- An actor may be either; the dispatcher takes both.
 
 ## Errors
 
@@ -86,7 +86,7 @@ class DecisionFiller(ModelFiller):
 
 ## Prompts
 
-Every text that a model is shown is a Jinja template in `fillers/templates/`, with a method of the same name on `Prompts`. A deployment replaces one by text, by a directory, or by a subclass. No prompt is put together inside a function.
+Every text that a model is shown is a Jinja template in `actors/templates/`, with a method of the same name on `Prompts`. A deployment replaces one by text, by a directory, or by a subclass. No prompt is put together inside a function.
 
 ## Plugins
 
@@ -159,5 +159,5 @@ async def test_gate_3_a_role_that_no_loaded_protocol_has_is_refused(gate: Gate) 
 ## Not settled
 
 - **A formatter and a line length.** None is configured. Lines run long where a statement reads as one.
-- **`from conftest import` in `tests/fillers`.** It is the pattern that the other test folders dropped.
+- **`from conftest import` in `tests/actors`.** It is the pattern that the other test folders dropped.
 - **`tb`, a command for operations.** Named by Richard on 2026-12-03 and not built: "I'd like to have a `tb` CLI eventually too for operations that we can extend easily. This would talk to the REST endpoint though, so the REST surface starts shaping into a control plane. So `tb serve` and `tb auth login` which stores a token. The usual kubernetes style patterns." And how he has built such a thing before: "first build an SDK which wraps the HTTP surface and then implement the CLI in terms of the SDK". So the order is an SDK over the HTTP surface, then `tb` as Typer commands over the SDK. **Where the SDK lives is decided** (Richard, the same day: "Anything speak against `tinderbox.sdk`? I guess you may want to install it without any dependency on the rest of the package."; to Claude's recommendation: "Agreed."): the import package `tinderbox.sdk`, in a distribution of its own in this repository, so that it installs with `httpx` and Pydantic and nothing else; a piece by the import rule, since it imports no other package of Tinderbox. Still open: whether its models are its own, held to the server's OpenAPI document by a test, or the server's; and `tb serve`, which needs the kernel and would be added to `tb` by the server's distribution through an entry point.

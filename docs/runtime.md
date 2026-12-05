@@ -1,12 +1,12 @@
 # The runtime
 
-The protocols of a deployment, running: the host on a log, a filler for each role, and the dispatcher that asks them. It makes the protocol side of Tinderbox mountable, so that one deployment file runs a protocol with its agents.
+The protocols of a deployment, running: the host on a log, an actor for each role, and the dispatcher that asks them. It makes the protocol side of Tinderbox mountable, so that one deployment file runs a protocol with its agents.
 
 **Status, 2026-12-03:** built on Richard's word ("Build it"), after the shape was shown to him. Richard has not reviewed the rules. What was built differs from the shape that he saw in the places listed under "What differs from the shape that was shown". Later the same day the host's records moved to a state store, which is a plugin too: `sqlite-state` ([host.md](host.md), "The state").
 
 ## What it is for
 
-Until this, a protocol with its fillers was put together by hand in a script, as `examples/returns-desk/agent_desk.py` does: open the log, make the host, make each filler, make the dispatcher, run it. The kernel could mount the knowledge server and nothing of the protocol side. Now:
+Until this, a protocol with its actors was put together by hand in a script, as `examples/returns-desk/agent_desk.py` does: open the log, make the host, make each actor, make the dispatcher, run it. The kernel could mount the knowledge server and nothing of the protocol side. Now:
 
 ```yaml
 # examples/returns-desk/tinderbox.yml, in short
@@ -44,37 +44,37 @@ python -m firebox run tinderbox.yml --strict
 
 ## It is a service
 
-`tinderbox.runtime` is the second service. It puts three pieces together, the log, the host and the fillers, and changes none of them. It keeps no store: every message and every parked turn is in the log, which is the log piece's. It knows no HTTP.
+`tinderbox.runtime` is the second service. It puts three pieces together, the log, the host and the actors, and changes none of them. It keeps no store: every message and every parked turn is in the log, which is the log piece's. It knows no HTTP.
 
 ```python
 runtime = Runtime(log, [refund])
-with runtime.fill("Refund/support", support), runtime.fill("Refund/carrier", carrier):
+with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier", carrier):
     await runtime.run()                # asks as the log says, until ``stop``
 ```
 
 | Member of `Runtime` | What |
 |---|---|
-| `Runtime(log, protocols, state=None, policy=None)` | Makes the host on the log, with every role of each protocol, and with its records in the state. With no state they are kept in the process, and the host reads its log from the start. Two protocols of one name are `SameName`. With no policy, the fillers' `TRANSIENT` and `PERMANENT` under the defaults of `RetryPolicy`. |
-| `host` | The host. It is there from the start: it begins an enactment, submits for a role that a person fills, and receives. |
+| `Runtime(log, protocols, state=None, policy=None)` | Makes the host on the log, with every role of each protocol, and with its records in the state. With no state they are kept in the process, and the host reads its log from the start. Two protocols of one name are `SameName`. With no policy, the actors' `TRANSIENT` and `PERMANENT` under the defaults of `RetryPolicy`. |
+| `host` | The host. It is there from the start: it begins an enactment, submits for a role that a person acts as, and receives. |
 | `roles()`, `role(name)` | A role is named by its protocol, `Refund/support`, as the gate names it. One that is not there is `UnknownRole`. |
-| `fill(role, filler)` | A context manager: the role has the filler until the block is left. A second filler for a role is `TwoFillers`. |
+| `assign(role, actor)` | A context manager: the role has the actor until the block is left. A second actor for a role is `TwoActors`. |
 | `tell(escalate)` | A context manager: the function is called for each parked turn. |
-| `await run()` | Makes the dispatcher with the fillers that are there, and asks until `stop`. |
+| `await run()` | Makes the dispatcher with the actors that are there, and asks until `stop`. |
 | `stop()` | Ends the run. See below. |
 | `asked(asked)`, `told(parked)` | The two steps that a subclass changes: what is done with each ask, and with each parked turn. Both write a line by default. |
 | `parked()`, `release(role, keys)` | The operator's: the parked turns, and having one asked again. |
 
-**A role with no filler is not asked.** What somebody else submits for it through `host` is an entry like any other.
+**A role with no actor is not asked.** What somebody else submits for it through `host` is an entry like any other.
 
 ## When each thing happens
 
 | Moment | What happens |
 |---|---|
 | The runtime is mounted | The host reads from the log what it has got since its state was written; on a new state, the whole log. Any later plugin can use `runtime.host`. A state that is not of this log and these protocols is refused here. |
-| A filler plugin is mounted | The filler is made and given to its role. A role that the runtime does not have is refused, and so is a second filler for a role. What fails here fails the filler's plugin, and under a strict start it starts nothing. |
-| The tasks start | The dispatcher is made with the fillers that are there. It first asks each role that has a message enabled, then goes on entry by entry. |
-| A filler plugin is mounted while the runtime runs | The runtime gives the dispatcher the filler. The filler is asked each turn that its role is owed then. |
-| A filler plugin is unmounted while the runtime runs | The runtime takes the filler away. The role is not asked, and its turns are owed until it has a filler again. |
+| An actor plugin is mounted | The actor is made and given to its role. A role that the runtime does not have is refused, and so is a second actor for a role. What fails here fails the actor's plugin, and under a strict start it starts nothing. |
+| The tasks start | The dispatcher is made with the actors that are there. It first asks each role that has a message enabled, then goes on entry by entry. |
+| An actor plugin is mounted while the runtime runs | The runtime gives the dispatcher the actor. The actor is asked each turn that its role is owed then. |
+| An actor plugin is unmounted while the runtime runs | The runtime takes the actor away. The role is not asked, and its turns are owed until it has an actor again. |
 | An agent's turn begins | The agent has the tools that are offered to its role at that moment, whatever the order of the entries and whenever the offer was made. |
 | The kernel stops | The run ends before any plugin is unmounted. |
 
@@ -82,7 +82,7 @@ with runtime.fill("Refund/support", support), runtime.fill("Refund/carrier", car
 
 | When `stop` is called | What happens |
 |---|---|
-| A filler is being asked | The run ends when that ask is done. Its message is in the log, or nothing is. Nobody is asked after it. |
+| An actor is being asked | The run ends when that ask is done. Its message is in the log, or nothing is. Nobody is asked after it. |
 | The operator is being told of a parked turn | The run ends when the telling is done. The turn is in the log as parked already. |
 | Nothing is asked: the run waits for an entry, or for the time of a turn that failed | The run ends at once. |
 
@@ -119,15 +119,15 @@ flint-lang compiles the charter and its verifier gives the verdict; the command 
 
 **`limits` and `settings` are Pydantic AI's.** `limits` is its `UsageLimits` (`request_limit`, `tool_calls_limit`); a member that it does not have is refused. `settings` goes to the model as its settings (`temperature`, `timeout`) and is not checked here.
 
-**A kind of filler of your own** is a subclass of `RoleFiller` with one step:
+**A kind of actor of your own** is a subclass of `RoleActor` with one step:
 
 ```python
-class RulesRole(RoleFiller[RulesConfig]):                  # RulesConfig is a RoleConfig with more
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig is a RoleConfig with more
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         return RuleSet(protocol, self.config.rules)
 ```
 
-`AgentRole` and `DecisionRole` have two more steps, `model` and `prompts`, and `kind`, the class of the filler: a deployment that wants its own subclass of `AgentFiller` sets it.
+`AgentRole` and `DecisionRole` have two more steps, `model` and `prompts`, and `kind`, the class of the actor: a deployment that wants its own subclass of `AgentActor` sets it.
 
 ## Tools are offered to roles
 
@@ -182,10 +182,10 @@ await runtime.operating(held).consumers()     # how far each consumer of the log
 | `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
 | `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
 | `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
-| `runtime.events` | Where the runtime fires its events ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). Three waterfalls, with no listener of Tinderbox's own: `Asking` around each ask of a filler; `ModelRequesting` around each request of an agent to its model, with Pydantic AI's request; `ToolCalling` around each tool that an agent calls, with the tool's name, the id of the call and the arguments as the tool's schema took them. The plugin `agent` gives its filler `FiresEvents`, a capability of Pydantic AI that fires the last two. |
+| `runtime.events` | Where the runtime fires its events ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). Three waterfalls, with no listener of Tinderbox's own: `Asking` around each ask of an actor; `ModelRequesting` around each request of an agent to its model, with Pydantic AI's request; `ToolCalling` around each tool that an agent calls, with the tool's name, the id of the call and the arguments as the tool's schema took them. The plugin `agent` gives its actor `FiresEvents`, a capability of Pydantic AI that fires the last two. |
 | `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
 
-A role that has a filler can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.
+A role that has an actor can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.
 
 ### Over HTTP
 
@@ -325,38 +325,38 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 
 | Rule | |
 |---|---|
-| RUNTIME-1 | The runtime takes every role of each protocol, and names a role by its protocol. The host is there from the start. A role that is not there is `UnknownRole`; two protocols of one name are `SameName`. With no policy, the errors of the fillers that a model drives are a failed turn, each of its kind. |
-| RUNTIME-2 | A role has its filler until the block is left. What is no function, a role that is not there, and a second filler for a role are refused, and take nothing away. A role with no filler is not asked. |
-| RUNTIME-3 | The fillers are asked as the log says, until the runtime is stopped: what was there when it began, and what comes while it runs. A filler may be a coroutine function. Each message is sent once. |
+| RUNTIME-1 | The runtime takes every role of each protocol, and names a role by its protocol. The host is there from the start. A role that is not there is `UnknownRole`; two protocols of one name are `SameName`. With no policy, the errors of the actors that a model drives are a failed turn, each of its kind. |
+| RUNTIME-2 | A role has its actor until the block is left. What is no function, a role that is not there, and a second actor for a role are refused, and take nothing away. A role with no actor is not asked. |
+| RUNTIME-3 | The actors are asked as the log says, until the runtime is stopped: what was there when it began, and what comes while it runs. An actor may be a coroutine function. Each message is sent once. |
 | RUNTIME-4 | It keeps nothing: a runtime made on the same log, with nothing of the one before, goes on to the end. An ask that is cut off wrote nothing, and is made again. |
 | RUNTIME-5 | A stop waits for the ask that is open, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
-| RUNTIME-6 | A role is given its filler, and the filler is taken away, also while the runtime runs. A filler that comes is asked each turn that its role is owed; when it has gone, its role is not asked. A filler that was given with a `fault` and raises an error which the policy does not name is withdrawn, the fault is called, the turn stays owed, and the run goes on. A second run of a runtime that runs is `Running`. |
+| RUNTIME-6 | A role is given its actor, and the actor is taken away, also while the runtime runs. An actor that comes is asked each turn that its role is owed; when it has gone, its role is not asked. An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, the fault is called, the turn stays owed, and the run goes on. A second run of a runtime that runs is `Running`. |
 | RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each listener of `TurnParked`, which may be a coroutine function. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
-| RUNTIME-8 | An error that the policy does not name, of a filler that was given with no `fault`, ends the run and is raised. Nothing is written for it, and the runtime can run again. |
+| RUNTIME-8 | An error that the policy does not name, of an actor that was given with no `fault`, ends the run and is raised. Nothing is written for it, and the runtime can run again. |
 | RUNTIME-9 | Each ask is one step that a subclass changes. By default a failed ask, an answer that the engine does not accept, and a parked turn are each a line, with the role by its name. |
 | RUNTIME-10 | From a shell, for a deployment that does not run: the parked turns, each with its role by its name, and the release of one. What is not parked, keys that are no object, a role and a log that are not there are said. With the state file of the deployment, the parked turns are read from it and a release is written to it; a state of another log is said. |
 | RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
-| RUNTIME-12 | The runtime fires its events: what came of each ask, and `Asking` as a waterfall around each ask of a filler. A listener that goes on changes nothing; one that hands another turn on has the filler asked with it; one that does not go on keeps the filler from being asked, and nothing is sent; one that answers in the filler's place has its answer submitted. |
+| RUNTIME-12 | The runtime fires its events: what came of each ask, and `Asking` as a waterfall around each ask of an actor. A listener that goes on changes nothing; one that hands another turn on has the actor asked with it; one that does not go on keeps the actor from being asked, and nothing is sent; one that answers in the actor's place has its answer submitted. |
 | RUNTIME-13 | `ModelRequesting` and `ToolCalling` are waterfalls around a request of an agent to its model and around a tool that it calls. With no listener the agent works as it does with no capability. A listener that goes on sees the turn, the request or the tool with its arguments, and what came back; one that hands other arguments or another request on has the tool run or the model asked with those; one that does not go on answers in the tool's or the model's place. |
 | OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
 | ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
 | ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
-| ROLE-3 | A filler plugin gives one role its filler from its mount until it is unmounted. A role that is not there, and a second filler for a role, are refused at mount. Either fails the filler's plugin, and under a strict start it starts nothing. A kind of filler is a subclass with one step and settings of its own. |
+| ROLE-3 | An actor plugin gives one role its actor from its mount until it is unmounted. A role that is not there, and a second actor for a role, are refused at mount. Either fails the actor's plugin, and under a strict start it starts nothing. A kind of actor is a subclass with one step and settings of its own. |
 | ROLE-4 | `function` names its function as `module:name`. What is not there, not of that form, or no function is refused. |
-| ROLE-5 | A deployment runs the returns desk to its end. Stopped while a filler is asked, the ask has the grace and is cut off; the run has ended before any plugin is unmounted. Started again on the same file, it goes on, and each message is sent once. Started a third time, it sends nothing. |
+| ROLE-5 | A deployment runs the returns desk to its end. Stopped while an actor is asked, the ask has the grace and is cut off; the run has ended before any plugin is unmounted. Started again on the same file, it goes on, and each message is sent once. Started a third time, it sends nothing. |
 | ROLE-6 | `agent` is made with the settings of its entry. In each turn it has the tools that are offered to its role when the turn begins: also those of a plugin that is listed after it, and of a plugin that is added while the agent is mounted. With nothing offered it has no tools and is told of none. Its model is at the endpoint of the entry, with the key from the environment; a variable that is not set fails the plugin, and under a strict start it starts nothing. |
 | ROLE-7 | `decision` is made with the ontology, the threshold and the settings of its entry, and its model is at the endpoint of the entry. |
 | ROLE-8 | The plugins are named by entry points, and the plan puts them in order from what each needs. |
 | ROLE-9 | `sqlite-state` provides the state of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A deployment that starts again finds its state level with its log, with the same rows; with the file deleted, the next start makes it again from the log. A state that is not of the log fails the runtime's plugin, and under a strict start it starts nothing; a file that is no state is refused. `memory-state` keeps the rows in the process. |
 | ROLE-10 | Under the kernel the runtime fires among the kernel's events, and a plugin listens through its context, whatever the order of the entries, until it is unmounted. |
-| ROLE-11 | The plugin `agent` gives its filler what fires `ModelRequesting` and `ToolCalling` on the kernel's events: a plugin of the deployment is around a tool of the agent. |
+| ROLE-11 | The plugin `agent` gives its actor what fires `ModelRequesting` and `ToolCalling` on the kernel's events: a plugin of the deployment is around a tool of the agent. |
 | ROLE-12 | Two groups of a deployment each run their protocols on a log, a state and a runtime of their own, in their own directories ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"). Each runtime fires its events in its group, and a listener at the top hears both. |
-| ROLE-13 | A filler plugin is added, replaced and removed while the runtime runs, and the runtime is not mounted again. A filler's error that the retry policy does not name is a fault of its own plugin: the kernel marks that plugin as failed, the runtime and every other plugin stay as they are, nothing is parked, and the turn is asked when the role has a filler again. |
+| ROLE-13 | An actor plugin is added, replaced and removed while the runtime runs, and the runtime is not mounted again. An actor's error that the retry policy does not name is a fault of its own plugin: the kernel marks that plugin as failed, the runtime and every other plugin stay as they are, nothing is parked, and the turn is asked when the role has an actor again. |
 | ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
 | ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
 | ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
 | ACT-4 | To see the parked turns takes `runtime.parked:read`, and to release one `runtime.parked:write`; neither is given by the other, by a scope on an entity type or with a `*` for the noun, or by another noun of the runtime. What is not held is the gate's `Refused`. The parked turns are shown each with its role by its name; a release while the runtime runs is asked at once. What is not parked is `False`, and a role that is not there is `UnknownRole`. |
-| ACT-5 | A person and the fillers take part in one enactment: what the person sends is an entry like any other, and the roles that it reaches are asked. |
+| ACT-5 | A person and the actors take part in one enactment: what the person sends is an entry like any other, and the roles that it reaches are asked. |
 | TURN-1 | Over HTTP a caller sees the turns of the role of its token: the role by its name, the hash of the protocol, the enactment, the templates and the record. No token is 401; a token for a role that is no role of a protocol here is 403. |
 | TURN-2 | A filled template is sent as the role, and the engine's word is the status: 201, 200 for the same again, 409 with the reasons, 422. The entry says who sent it. The runtime goes on from it. |
 | TURN-3 | A role begins an enactment through `GET /opening` and `POST /messages`, and reads its record by the keys of the enactment. What is not there is 404; keys that are no JSON object are 422. |
@@ -382,7 +382,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 
 | The shape said | What is built | Why |
 |---|---|---|
-| One change in the kernel: tasks end before any plugin is unmounted. | That, and three smaller ones: `ctx.ready`, a settings type read through a base class, and `module:name` for any member. | `ready` is what makes the row above work, and is Cordis's `ready` event. The second came out of a test: a plugin of `RoleFiller` with no settings of its own got the wrong type. |
+| One change in the kernel: tasks end before any plugin is unmounted. | That, and three smaller ones: `ctx.ready`, a settings type read through a base class, and `module:name` for any member. | `ready` is what makes the row above work, and is Cordis's `ready` event. The second came out of a test: a plugin of `RoleActor` with no settings of its own got the wrong type. |
 | Releasing a parked turn needs the kernel stopped; no command was named. | `python -m tinderbox.runtime parked` and `release`, for a deployment that does not run. | Without them a parked turn could not be released at all from a deployment file. |
 | Nothing on the knowledge tools' roles. | `knowledge-tools` asks the knowledge service for the scopes of each role when it is mounted. | A role that the gate does not have would have every call refused. That is a deployment set up wrong, and it is said before anything starts. |
 | Nothing on logging. | `python -m firebox run` writes what the plugins log, from `--log` up, `info` by default. | A deployment that runs a protocol says each message that is sent. |
@@ -400,7 +400,7 @@ By hand, 2026-12-03, on the endpoint that Richard allowed for such runs; no test
 | The one refund over 200.00 | Escalated to finance, with the price of the order as the knowledge base has it |
 | What support read with | The knowledge tools, which its entry does not name: the `knowledge-tools` entry offered them to its role |
 
-One run of one model. A stop in the middle and a start again were not done by hand; ROLE-5 does them with functions as fillers.
+One run of one model. A stop in the middle and a start again were not done by hand; ROLE-5 does them with functions as actors.
 
 ## Choices that Claude made
 
@@ -410,10 +410,10 @@ One run of one model. A stop in the middle and a start again were not done by ha
 | **The log is a plugin of its own, which provides `Log`.** | Another store is another plugin, and the bridge to the knowledge base will need the same log. The cost: one more entry in the file. |
 | **The log file is made when it is not there.** | The first start of a deployment has no log yet. The cost: a path written wrong starts on an empty log and says only that it made one. |
 | **Tools are offered to roles; an agent's entry names none.** | A plugin that brings tools needs no word from the agent's entry. The cost: to see what an agent has, you read the entries that offer tools. |
-| **The model is in the filler's entry.** | No registry of models. The cost: two agents on one endpoint repeat three lines. |
-| **A stop cuts a wait and lets an open ask end.** | A wait writes nothing, so it need not be waited for; an ask that is nearly done should not be thrown away. The cost: the runtime notes whether a filler is being asked, by a wrapper around each filler. |
+| **The model is in the actor's entry.** | No registry of models. The cost: two agents on one endpoint repeat three lines. |
+| **A stop cuts a wait and lets an open ask end.** | A wait writes nothing, so it need not be waited for; an ask that is nearly done should not be thrown away. The cost: the runtime notes whether an actor is being asked, by a wrapper around each actor. |
 | **A stop that cuts a wait leaves a thread.** | The dispatcher waits for the log in a thread, which cannot be cut. It ends by itself within a second and its result is thrown away. The cost: the process can take up to a second longer to end. |
-| **A filler that is taken away while the runtime runs is asked until the run ends.** | The dispatcher has its fillers from its start. Under the kernel the run has ended before any plugin is unmounted, so it does not come up there. |
+| **An actor that is taken away while the runtime runs is asked until the run ends.** | The dispatcher has its actors from its start. Under the kernel the run has ended before any plugin is unmounted, so it does not come up there. |
 | **An error that the policy does not name ends the run.** | It is the dispatcher's own rule: such an error is a fault of the program. Under the kernel the task of the runtime's plugin then ends with the error, and the plugin is `failed`. The deployment stops with the error when it runs with `--strict`, as Tinderbox's deployments do ([plugins.md](plugins.md)), or under a supervisor with `give_up: stop`. Without either, the other plugins keep running. |
 | **The operator's commands open the log themselves.** | They are for a deployment that does not run. The cost: used on one that runs, a release stops it. Nothing keeps the operator from that but the text of the command. |
 | **A token for a role is the right to act as it; no scope is asked.** | Richard, 2026-12-02, of the gate: "Why can't they just mean the same thing? If agents are principals anyway..." A principal that is bound to a role acts as it. The cost: reading a role's turns and sending its messages cannot be given apart. It answers open point 6 and is his to overrule. |
@@ -440,7 +440,7 @@ One run of one model. A stop in the middle and a start again were not done by ha
 - **A stream outlives its token.** Who is asking is checked when the stream begins: a principal that is unbound from the role, and a token that ends, do not end a stream that is open.
 - **No command for a consumer of a deployment that does not run.** A start retries what is set aside. A rewind needs the deployment to run.
 - **A rewind takes nothing away.** What the entries make is made again; a fact that a changed mapping does not make any more stays in the knowledge base.
-- **No page for a person.** The routes are JSON, and Tinderbox serves no page. A page of a deployment's own signs in by the session cookie ([server.md](server.md), "For a page in a browser"); `tinderbox.fillers.form` makes the form of a turn.
+- **No page for a person.** The routes are JSON, and Tinderbox serves no page. A page of a deployment's own signs in by the session cookie ([server.md](server.md), "For a page in a browser"); `tinderbox.actors.form` makes the form of a turn.
 - **No scope on a role's own turns.** A token for a role reads that role's turns and sends its messages; there is no way to let a principal read and not send. The scopes on the runtime's nouns are for operating.
 - **`GET /turns` reads every turn of the role and gives the first of them.** The limit is not asked of the state store.
 - **One document for a protocol name.** Two versions of a protocol cannot run side by side, and a log that has entries of a version that is not loaded is refused by the host.

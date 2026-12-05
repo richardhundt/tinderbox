@@ -2,7 +2,7 @@
 
 A minimal but extensible runtime stack for hosting the protocols of [flint-lang](../flint-lang/README.md), written in Agent Interaction Language, and useful in real applications: two-phase propose-dispose, an agent loop, a person in the loop, tools, access control, decision models, and knowledge management for the agents. What it does not have is to be added as a plugin. [docs/contributing/project-intent.md](docs/contributing/project-intent.md) has the intent in Richard's words, and what of it is built.
 
-**Status, 2026-12-03:** the log and the host are built, with dispatch by the log; of the fillers a person's form, the agent harness and the decision filler, both on Pydantic AI; the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface; tools with which an agent reads the knowledge base as its role may; the runtime, which puts the log, the host and the fillers together, and which a person or another program takes part in over HTTP, as the role of its token; and the kernel, which mounts all of it as plugins from a YAML file. The bridge writes the facts of each message from the host's log to the knowledge base. Start with [docs/founding.md](docs/founding.md).
+**Status, 2026-12-03:** the log and the host are built, with dispatch by the log; of the actors a person's form, the agent harness and the decision actor, both on Pydantic AI; the knowledge server: the knowledge base, the gate, identity, the service that combines them and its HTTP surface; tools with which an agent reads the knowledge base as its role may; the runtime, which puts the log, the host and the actors together, and which a person or another program takes part in over HTTP, as the role of its token; and the kernel, which mounts all of it as plugins from a YAML file. The bridge writes the facts of each message from the host's log to the knowledge base. Start with [docs/founding.md](docs/founding.md).
 
 ```bash
 python3.13 -m venv _venv
@@ -36,8 +36,8 @@ python -m firebox run tinderbox.yml --strict --patch person.yml  # then http://1
 | Piece | What |
 |---|---|
 | Log | A durable list of entries: append, read from an offset, subscribe. SQLite first; Kafka second. |
-| Host | Keeps the record of each role that it runs, as the log folded through flint-lang's engine: a row in a state store beside the log, read by its key, so a start reads from the log only what it has got since. Its dispatcher asks a role's filler when an entry changes the role's record. |
-| Role fillers | A function, a person at a form, a language model in the agent harness, or a decision model, both on Pydantic AI: a turn in, one transaction or nothing out. |
+| Host | Keeps the record of each role that it runs, as the log folded through flint-lang's engine: a row in a state store beside the log, read by its key, so a start reads from the log only what it has got since. Its dispatcher asks a role's actor when an entry changes the role's record. |
+| Actors | A function, a person at a form, a language model in the agent harness, or a decision model, both on Pydantic AI: a turn in, one transaction or nothing out. |
 | Knowledge base | Given an ontology, reads and writes entities and their relationships: three tables whatever the ontology says, lists in PostgREST's syntax, a search by trigrams. It keeps its ontology. A store port, with SQLite first, in a file of its own. |
 | Gate | The scopes of each role of a protocol, `noun:verb`, in a store of its own. It knows no principal and no entity. |
 | Identity | Who is asking, in which role: principals with a key, kept as its Argon2 hash, and tokens as JWTs. A store of its own. |
@@ -52,7 +52,7 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 |---|---|---|
 | Service | `tinderbox.service` | The knowledge base, the gate and identity together: what a read and a write take of a role's scopes, and who administers. It keeps no store and knows no HTTP. |
 | Surface | `tinderbox.rest` | Both services over HTTP, on FastAPI: OAuth2's password form to sign in, a bearer token on every other route, Pydantic models in and out. The knowledge base as a role may read and write it; the runtime as a role acts in it, and as an operator releases a parked turn. It decides nothing. |
-| Service | `tinderbox.runtime` | The log, the host and the fillers together: the protocols of a deployment, running. A filler for each role, the dispatcher that asks them, and the tools that are offered to roles. It keeps no store and knows no HTTP. |
+| Service | `tinderbox.runtime` | The log, the host and the actors together: the protocols of a deployment, running. An actor for each role, the dispatcher that asks them, and the tools that are offered to roles. It keeps no store and knows no HTTP. |
 | Surface | `tinderbox.tools` | The knowledge service as tools of the agent harness: five tools that read, each answered through the scopes of the role whose turn it is. As a plugin they are offered to roles of the runtime. |
 | Surface | `tinderbox.bridge` | The log's messages as facts in the knowledge base: for each message that was sent, the entities and links that the deployment names. At least once, with its place beside the facts; an entry that cannot be applied is set aside and tried again. |
 
@@ -74,12 +74,12 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/host.md` | the host: its functions, the form of an entry, the state store and what a start reads, its rules, the choices and the limits |
 | `src/tinderbox/host/` | the host: the records of the roles that it takes, kept in a log, with the state store beside it, in memory and in a SQLite file |
 | `tests/host/` | the rules of the host and of every state store as tests, each rule of the host on both stores, a run that is killed at each of its points, and the test that kills a process and starts another |
-| `docs/fillers.md` | the turn that a filler is handed, a person's form, the agent harness, the decision filler, and their prompts |
-| `src/tinderbox/fillers/` | a turn as an HTML form and what a person posts as a transaction; the agent harness for a language model, the filler for a decision model, and the templates of their prompts |
-| `tests/fillers/` | the rules of the form and of the harness as tests, and the example with a person, over HTTP |
+| `docs/actors.md` | the turn that an actor is handed, a person's form, the agent harness, the decision actor, and their prompts |
+| `src/tinderbox/actors/` | a turn as an HTML form and what a person posts as a transaction; the agent harness for a language model, the actor for a decision model, and the templates of their prompts |
+| `tests/actors/` | the rules of the form and of the harness as tests, and the example with a person, over HTTP |
 | `examples/returns-desk/` | the returns desk on one host with a log in a file (`desk.py`), with a person at a web page (`counter.py`), with a language model at support (`agent_desk.py`), which with `--knowledge` reads the shop's knowledge base, and the same as a deployment file (`tinderbox.yml`, with `deployment.py` for what is the deployment's own, and `person.yml`, a patch that puts a person at support over HTTP); the charter and the document are flint-lang's |
 | `docs/runtime.md` | the runtime: the service, when each thing happens, stopping, the plugins, the operator's commands, the rules, what differs from the shape that was shown, the choices and the limits |
-| `src/tinderbox/runtime/` | the runtime, the tools offered to roles, the plugins for the log, the runtime and the fillers, and the operator's commands |
+| `src/tinderbox/runtime/` | the runtime, the tools offered to roles, the plugins for the log, the runtime and the actors, and the operator's commands |
 | `tests/runtime/` | the rules of the runtime and of its plugins as tests, under the kernel |
 | `docs/knowledge.md` | the knowledge base: its scope, its model, the ontology, the rules, the choices and the limits |
 | `src/tinderbox/knowledge/` | the ontology, the knowledge base, the store port and the SQLite store, and the query parser |
@@ -107,7 +107,7 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `src/tinderbox/service/` | the service: `GatedKnowledge`, the administration, a deployment in a directory, and the operator's commands |
 | `src/tinderbox/rest/` | the HTTP surface: the dependencies, the routes over the knowledge service and over the runtime, the errors, the app, its plugins, and the command that serves |
 | `tests/service/`, `tests/rest/` | the rules of the service and of the surface as tests, through FastAPI's test client |
-| `examples/triage/` | tickets sorted by a decision model: a charter that such a model can fill, and its ontology |
+| `examples/triage/` | tickets sorted by a decision model: a charter whose role such a model can act as, and its ontology |
 | `tests/test_pieces.py` | three kinds of package, and nothing imports upward |
 | `PRINCIPLES.md` | the rules of this project, proposed |
 | `CLAUDE.md` | guidance for Claude Code in this repository |

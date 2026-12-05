@@ -13,7 +13,7 @@ import pytest
 from flint.model.protocol import Protocol
 from tools_data import SHOP, support_turn
 
-from tinderbox.fillers import ModelFiller, TurnContext
+from tinderbox.actors import ModelActor, TurnContext
 from tinderbox.knowledge import Ontology, Ref
 from tinderbox.service import KnowledgeService
 
@@ -59,4 +59,4 @@ def turn(refund: Protocol) -> Any:
 @pytest.fixture
 def context(refund: Protocol, turn: Any) -> TurnContext:
     """What a tool is handed in a turn of support."""
-    return ModelFiller(refund).context(turn)
+    return ModelActor(refund).context(turn)

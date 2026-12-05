@@ -1,5 +1,5 @@
-"""The returns desk with a person at the counter: one role is filled
-through a web page, the others by the functions of ``desk.py``.
+"""The returns desk with a person at the counter: the person acts as one
+role through a web page, and the functions of ``desk.py`` as the others.
 
     python examples/returns-desk/counter.py desk.sqlite --role support --port 8765
 
@@ -9,7 +9,7 @@ its answer when it is not ``accepted``.  After an accepted message the
 other roles are asked as the log says.
 
 It is an example and not a piece: it has no sign-in, and whoever opens the
-page is the role.  It puts the log, the host and the fillers together.
+page is the role.  It puts the log, the host and the actors together.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import desk  # noqa: E402  # the module beside this file
 
-from tinderbox.fillers import form, transaction  # noqa: E402
+from tinderbox.actors import form, transaction  # noqa: E402
 from tinderbox.host import Dispatcher, Host, Turn  # noqa: E402
 from tinderbox.log import SqliteLog  # noqa: E402
 
@@ -45,7 +45,7 @@ class Counter:
         self.protocol = desk.protocol()
         self.role = role
         self.host = Host(log, [(self.protocol, name) for name in desk.ROLES])
-        others = [filler for filler in desk.fillers(self.protocol) if filler[1] != role]
+        others = [actor for actor in desk.actors(self.protocol) if actor[1] != role]
         self.dispatcher = Dispatcher(self.host, log, others)
 
     def turns(self) -> list[Turn]:
@@ -95,9 +95,9 @@ class Counter:
 
     def ask_the_others(self) -> None:
         """The other roles are asked as the log says, to its end.  The
-        role at the counter has no filler: the log waits for the person.
+        role at the counter has no actor: the log waits for the person.
         The server of this example is not a coroutine, so each call has a
-        loop of its own; that is enough for fillers that are functions."""
+        loop of its own; that is enough for actors that are functions."""
         asyncio.run(self._ask())
 
     async def _ask(self) -> None:

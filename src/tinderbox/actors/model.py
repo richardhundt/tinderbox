@@ -1,5 +1,5 @@
-"""What the fillers that a model drives share: the turn as a prompt shows
-it, and the errors by which such a filler says that its turn failed."""
+"""What the actors that a model drives share: the turn as a prompt shows
+it, and the errors by which such an actor says that its turn failed."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from flint.engine import Engine
 from flint.model.protocol import Protocol
 from pydantic_ai.exceptions import ModelAPIError, ModelQuotaExceededError, ModelRequestRejectedError, UsageLimitExceeded
 
-from tinderbox.fillers.prompts import Prompts
-from tinderbox.fillers.turns import Turn, kind
+from tinderbox.actors.prompts import Prompts
+from tinderbox.actors.turns import Turn, kind
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ class TurnContext:
 
 class NoMessage(Exception):
     """A language model gave no message that its role can send now: its
-    answers to the decision were not taken as often as the filler allows,
+    answers to the decision were not taken as often as the actor allows,
     or it did something else that a model must not do."""
 
     def __init__(self, role: str, why: str) -> None:
@@ -102,7 +102,7 @@ class Unsure(Undecided):
 
 
 TRANSIENT: tuple[type[Exception], ...] = (NoMessage, UsageLimitExceeded, ModelAPIError)
-"""The errors of a filler that a model drives after which another ask can
+"""The errors of an actor that a model drives after which another ask can
 go well: a language model gave no message, a limit stopped it before it
 had read anything, or the endpoint did not answer as it should.  A language
 model does not answer the same twice, so the first two are transient
@@ -117,8 +117,8 @@ first two are subclasses of ``ModelAPIError``; a policy asks the permanent
 classes first."""
 
 
-class ModelFiller:
-    """The base of a filler that a model drives.
+class ModelActor:
+    """The base of an actor that a model drives.
 
     *brief* is the deployment's own words to the model about its role.
     *instructions* has the deployment's instruction of a message under its

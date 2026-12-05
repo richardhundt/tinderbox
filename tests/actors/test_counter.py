@@ -62,7 +62,7 @@ def kinds(log: SqliteLog) -> list[tuple[str, str, str]]:
     return [(kept.value["kind"], kept.value["role"], kept.value["message"]["message"]) for kept in log.read(0, 1000)]
 
 
-def test_a_person_fills_support_and_the_other_roles_go_on(support: Desk, log: SqliteLog) -> None:
+def test_a_person_acts_as_support_and_the_other_roles_go_on(support: Desk, log: SqliteLog) -> None:
     page = support.get()
     assert "<h1>Returns desk: support</h1>" in page and "<p>Nothing to do now.</p>" in page
     assert [found["action"] for found in forms(page)] == ["/begin"]
@@ -113,7 +113,7 @@ def test_what_the_engine_does_not_accept_is_shown_and_nothing_is_written(support
     assert refused.value.code == 404
 
 
-def test_a_person_who_fills_the_customer_begins_a_return_with_a_form(counter: ModuleType, log: SqliteLog) -> None:
+def test_a_person_who_acts_as_the_customer_begins_a_return_with_a_form(counter: ModuleType, log: SqliteLog) -> None:
     desk = Desk(counter, log, "customer")
     try:
         page = desk.get()

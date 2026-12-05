@@ -77,7 +77,7 @@ class Received(TypedDict):
 
 
 class Turn(TypedDict):
-    """What a filler is handed for one enactment (``docs/fillers.md``): the
+    """What an actor is handed for one enactment (``docs/actors.md``): the
     hash of the protocol, the role, the message templates that the role can
     send now, and the record of the role.  The record has only what the
     role sent or received."""

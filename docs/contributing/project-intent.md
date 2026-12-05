@@ -27,13 +27,13 @@ The features that he names, and where each stands on 2026-12-02.
 | Feature | What it is here | Stands |
 |---|---|---|
 | Hosting a protocol | A host keeps the record of each role, as a durable log folded through the engine. Dispatch runs by the log. | Built: [log](../log.md), [host](../host.md) |
-| Two-phase propose-dispose | What fills a role proposes one message; the engine disposes. In the agent harness the model first works, with tools that only read, and then its answer is decoded as one message that the engine allows. | Built: [fillers](../fillers.md) |
+| Two-phase propose-dispose | What acts as a role proposes one message; the engine disposes. In the agent harness the model first works, with tools that only read, and then its answer is decoded as one message that the engine allows. | Built: [actors](../actors.md) |
 | Agent loop | The agent harness, on Pydantic AI, with limits, retries, and a turn that is parked for an operator when it cannot go on. | Built |
 | Human in the loop | A person takes part as a role: with a token for the role, over HTTP, it reads the role's turns and sends a filled template; the engine's word is the status. An operator releases a parked turn while the deployment runs. A form for a page is made from the same templates. | Built: [runtime](../runtime.md), "Somebody from outside". No page with a session yet. |
 | Tools | The harness takes tools that read. `KnowledgeTools` are five such tools over the knowledge service, answered through the scopes of the turn's role. | Built: [tools](../tools.md). As a plugin they are offered to roles, and the agent of a role is made with them. |
-| Plugins | A kernel that mounts plugins from a YAML file, by the services that they need and provide. | Built: [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). It mounts the knowledge server and, since 2026-12-03, the protocol side: the log, the runtime and a filler for each role ([runtime](../runtime.md)). |
+| Plugins | A kernel that mounts plugins from a YAML file, by the services that they need and provide. | Built: [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). It mounts the knowledge server and, since 2026-12-03, the protocol side: the log, the runtime and an actor for each role ([runtime](../runtime.md)). |
 | Access control | The scopes of a role of a protocol, principals with keys and tokens, and a knowledge base behind both. | Built for the knowledge base: [gate](../gate.md), [identity](../identity.md), [server](../server.md). For the runtime, a token for a role is the right to act as it; no scope is asked. |
-| Decision models | A decision model fills a role: it chooses the message and each value among enumerations. | Built |
+| Decision models | A decision model acts as a role: it chooses the message and each value among enumerations. | Built |
 | Knowledge management for the agents | A knowledge base that agents read: entities and relationships held to an ontology, lists and a search, behind the scopes of a role, as tools and over REST. The facts of each message are written to it from the host's log, as the deployment says. | Built: [knowledge](../knowledge.md), [server](../server.md), [tools](../tools.md), [bridge](../bridge.md). An agent does not write to it but by the message that its turn sends. |
 | Other useful features | A retry policy for a turn that fails, and turns parked for an operator. | Built |
 
@@ -45,18 +45,18 @@ The features that he names, and where each stands on 2026-12-02.
 
 **What Cordis is,** as read from web pages on 2026-12-02 and not from its source: a plugin framework that DeepSeek's agent harness is built on. Its kernel mounts and unmounts plugins and tracks what each depends on. A plugin declares the services that it needs and waits until they are there; what a plugin registered is removed with it. In that harness the model adapter, the tools, the storage, the agent loop and the UI are each a plugin.
 
-**What Tinderbox has: a kernel, and seams for it to use.** The kernel was built later the same day ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)): a plugin says which services it needs and provides, a deployment is a YAML file after Cordis's, and what a plugin registered is undone when it is unmounted. It mounts the knowledge server, and since 2026-12-03 the runtime of the protocols with its fillers ([runtime.md](../runtime.md)). The seams are what a plugin adds through:
+**What Tinderbox has: a kernel, and seams for it to use.** The kernel was built later the same day ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)): a plugin says which services it needs and provides, a deployment is a YAML file after Cordis's, and what a plugin registered is undone when it is unmounted. It mounts the knowledge server, and since 2026-12-03 the runtime of the protocols with its actors ([runtime.md](../runtime.md)). The seams are what a plugin adds through:
 
 | Seam | What can be added through it |
 |---|---|
-| A filler is a function or a class with a method for each step; as a plugin, a subclass of `RoleFiller` | Another way to fill a role |
+| An actor is a function or a class with a method for each step; as a plugin, a subclass of `RoleActor` | Another way to act as a role |
 | `Toolsets`, where tools are offered to roles | Tools for an agent: an MCP server, for one |
 | A port for each store | Another database |
 | A surface over a service | Another way in beside HTTP |
 | Prompts as templates; a policy, a clock, a hasher handed in | Another behaviour, with no edit of a source |
 | The envelope of an entry, which the host keeps and does not read | A signature beside a transaction |
 
-**What it does not reach yet:** the host has no step before a message is sent or received, which signing needs; and the runtime has no HTTP surface. So of the extensions that he names, a plugin can today add routes to the knowledge server, tools to an agent, and a filler to a role, and cannot yet sit between two hosts.
+**What it does not reach yet:** the host has no step before a message is sent or received, which signing needs; and the runtime has no HTTP surface. So of the extensions that he names, a plugin can today add routes to the knowledge server, tools to an agent, and an actor to a role, and cannot yet sit between two hosts.
 
 ## What the core does not carry
 
@@ -95,7 +95,7 @@ When a proposal comes up, ask in this order.
 
 ## What is still open
 
-- **Plugins for the host side:** a service over the log, the host and the fillers, and a step in the host before a message is sent or received.
+- **Plugins for the host side:** a service over the log, the host and the actors, and a step in the host before a message is sent or received.
 - **What an agent can rely on of the knowledge base.** The bridge is built; the dispatcher does not wait for it ([record 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). The strengthening is named there and not built.
 - **Access control for the host:** who may submit as a role.
 - **Access to one's own data:** "That leads inevitably to row-level access control with all the complications as to what that means for relationship traversal." Parked.

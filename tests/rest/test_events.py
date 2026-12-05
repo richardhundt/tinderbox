@@ -5,7 +5,7 @@ cannot be read through a client that waits for the whole answer.
 
 The customer begins a return over HTTP, which is two entries: the message
 as the customer sent it, and as support received it.  Support has no
-filler, so nothing else is added.
+actor, so nothing else is added.
 """
 
 from __future__ import annotations

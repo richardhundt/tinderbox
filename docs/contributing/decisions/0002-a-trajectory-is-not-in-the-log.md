@@ -3,6 +3,8 @@
 - **Status:** accepted
 - **Date:** 2026-12-04
 
+*Correction, 2026-12-05:* what this document calls a filler is called an **actor** since that day. `fillers.md` is [actors.md](../../actors.md), the package `tinderbox.fillers` is `tinderbox.actors`, and the rules FILL-1 to FILL-6 are ACTOR-1 to ACTOR-6. The text below keeps the words of its time.
+
 ## Context
 
 Kindling's page shows what happened to a task. Its builder found that one task's messages are had only by reading the whole log (its note 012), and Claude took "what happened" to be the messages of the protocol. Richard, 2026-12-04: "First, what defines a task's history? The `knap` project used the AG-UI features baked into `flint-platform` to get detailed trajectories (tool call, intermediate outputs, etc.)."

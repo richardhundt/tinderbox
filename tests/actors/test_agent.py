@@ -1,4 +1,4 @@
-"""The agent harness (``docs/fillers.md``, AGENT-1 to AGENT-15).
+"""The agent harness (``docs/actors.md``, AGENT-1 to AGENT-15).
 
 No test reaches a model.  ``Script`` is Pydantic AI's ``FunctionModel``: a
 model that answers each request with the next reply of the test.  One test
@@ -40,7 +40,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, AgUi, NoMessage, Prompts, TurnContext
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, AgUi, NoMessage, Prompts, TurnContext
 from tinderbox.host import Dispatcher, Host, RetryPolicy
 from tinderbox.log import SqliteLog
 
@@ -135,7 +135,7 @@ def shape(messages: list[ModelMessage]) -> list[str]:
 async def test_agent_1_a_turn_in_and_a_transaction_out_that_the_engine_accepts(refund: Protocol) -> None:
     turn = support_turn(refund)
     script = Script(says("The item is unworn. I approve."), sends("Approve", APPROVE))
-    given = await AgentFiller(refund, script.model)(turn)
+    given = await AgentActor(refund, script.model)(turn)
     assert given == {"protocol": refund.content_hash, "message": "Approve", "keys": {"returnId": "R-1"}, "out": APPROVE}
     assert Engine(refund).decide(turn["record"], given)["outcome"] == "accepted"
     assert len(script.requests) == 2 and script.replies == []
@@ -146,7 +146,7 @@ async def test_agent_2_the_first_request_has_the_role_the_record_and_each_messag
     firsts = []
     for _ in range(2):
         script = Script(says("Done."), sends("Approve", APPROVE))
-        await AgentFiller(refund, script.model, brief="You work at the returns desk of a shoe shop.", instructions=INSTRUCTIONS)(turn)
+        await AgentActor(refund, script.model, brief="You work at the returns desk of a shoe shop.", instructions=INSTRUCTIONS)(turn)
         firsts.append((script.requests[0][1].instructions, script.last_said(0)))
     # The same turn gives the same request.
     assert firsts[0] == firsts[1]
@@ -167,7 +167,7 @@ async def test_agent_2_the_first_request_has_the_role_the_record_and_each_messag
 async def test_agent_3_while_it_works_the_model_reads_with_its_tools_until_it_answers_with_no_call(refund: Protocol) -> None:
     orders = Orders()
     script = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", APPROVE))
-    await AgentFiller(refund, script.model, tools=[orders.order])(support_turn(refund))
+    await AgentActor(refund, script.model, tools=[orders.order])(support_turn(refund))
     (_, first), (second, _), (third, _) = script.requests
     assert [tool.name for tool in first.function_tools] == ["order"] and first.function_tools[0].description == "Read an order of the shop."
     assert first.allow_text_output and (first.model_settings or {}).get("tool_choice") is None
@@ -184,26 +184,26 @@ async def test_agent_4_the_limits_bound_the_work_and_then_the_model_decides_on_w
     # A limit of two requests: each calls a tool that runs, and the third request is the decision.
     orders = Orders()
     script = Script(reads("O-1"), reads("O-1"), sends("Approve", APPROVE))
-    await AgentFiller(refund, script.model, tools=[orders.order], limits=UsageLimits(request_limit=2))(turn)
+    await AgentActor(refund, script.model, tools=[orders.order], limits=UsageLimits(request_limit=2))(turn)
     assert [info.model_request_parameters.output_mode for _, info in script.requests] == ["text", "text", "native"]
     assert shape(script.requests[2][0]) == ["user", "call", "tool", "call", "tool", "user"] and len(orders.asked) == 2
 
     # A limit of tool calls: a reply with three calls is not run, and it is not in the conversation of the decision.
     orders = Orders()
     script = Script(reads("O-1"), reads("O-1", "O-1", "O-1"), sends("Approve", APPROVE))
-    await AgentFiller(refund, script.model, tools=[orders.order], limits=UsageLimits(tool_calls_limit=2))(turn)
+    await AgentActor(refund, script.model, tools=[orders.order], limits=UsageLimits(tool_calls_limit=2))(turn)
     assert shape(script.requests[2][0]) == ["user", "call", "tool", "user"] and len(orders.asked) == 1
 
     # A limit that stops the model before it has read or said anything leaves nothing to decide on: the turn failed.
     orders = Orders()
     script = Script(reads("O-1", "O-1", "O-1"))
     with pytest.raises(UsageLimitExceeded):
-        await AgentFiller(refund, script.model, tools=[orders.order], limits=UsageLimits(tool_calls_limit=2))(turn)
+        await AgentActor(refund, script.model, tools=[orders.order], limits=UsageLimits(tool_calls_limit=2))(turn)
     assert orders.asked == [] and len(script.requests) == 1
 
     # With no request for the work the model decides at once: one request, with the turn and the decision.
     script = Script(sends("Approve", APPROVE))
-    await AgentFiller(refund, script.model, tools=[orders.order], limits=UsageLimits(request_limit=0))(turn)
+    await AgentActor(refund, script.model, tools=[orders.order], limits=UsageLimits(request_limit=0))(turn)
     ((only, info),) = script.requests
     assert shape(only) == ["user"] and info.model_request_parameters.output_mode == "native"
     assert script.last_said(0).startswith("The record of your role") and "\n\nNow decide. Your tools are closed." in script.last_said(0)
@@ -212,7 +212,7 @@ async def test_agent_4_the_limits_bound_the_work_and_then_the_model_decides_on_w
 async def test_agent_5_the_decision_is_held_to_the_schema_of_the_messages_that_the_role_can_send_with_the_tools_closed(refund: Protocol) -> None:
     turn = support_turn(refund)
     script = Script(says("I approve."), sends("Approve", APPROVE))
-    given = await AgentFiller(refund, script.model, tools=[Orders().order])(turn)
+    given = await AgentActor(refund, script.model, tools=[Orders().order])(turn)
     (_, work), (conversation, decision) = script.requests
     # The tools are in the request, as they were while the model worked, and they are closed.
     assert [tool.name for tool in decision.function_tools] == [tool.name for tool in work.function_tools] == ["order"]
@@ -229,7 +229,7 @@ async def test_agent_5_the_decision_is_held_to_the_schema_of_the_messages_that_t
 async def test_agent_6_a_call_of_a_tool_while_the_model_decides_does_not_run_and_the_model_is_told(refund: Protocol) -> None:
     orders = Orders()
     script = Script(says("I approve."), reads("O-1"), sends("Approve", APPROVE))
-    given = await AgentFiller(refund, script.model, tools=[orders.order])(support_turn(refund))
+    given = await AgentActor(refund, script.model, tools=[orders.order])(support_turn(refund))
     assert given["message"] == "Approve" and orders.asked == []
     again, info = script.requests[2]
     # The call is answered as a tool is, with the ``closed`` prompt and not with what the tool reads.
@@ -250,7 +250,7 @@ async def test_agent_7_an_answer_that_is_no_message_of_the_turn_is_told_why_and_
         sends("Approve", {"decision": 7, "label": "L"}),
     )
     with pytest.raises(NoMessage, match="'support' gave no message that it can send") as raised:
-        await AgentFiller(refund, script.model, attempts=3)(turn)
+        await AgentActor(refund, script.model, attempts=3)(turn)
     assert raised.value.role == "support"
     # Four requests: the work, and three times the decision.  Each later one says why the answer before it was not taken.
     assert len(script.requests) == 4
@@ -259,7 +259,7 @@ async def test_agent_7_an_answer_that_is_no_message_of_the_turn_is_told_why_and_
 
     # The engine is asked, and what it says goes to the model.  One wrong answer and then a right one is a transaction.
     script = Script(says("Work."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
-    assert (await AgentFiller(refund, script.model)(turn))["out"] == APPROVE
+    assert (await AgentActor(refund, script.model)(turn))["out"] == APPROVE
     refused = 'the engine does not accept it: {"outcome": "malformed", "problems": [{"at": ["out", "decision"], "problem": "wrong type"}]}'
     # Pydantic AI puts a frame of its own around what the model is told.
     assert f"That answer is not taken: {refused}. Answer again with one of the messages that you can send now." in script.last_said(2)
@@ -270,7 +270,7 @@ async def test_agent_8_a_deployment_changes_a_prompt_by_a_text_a_folder_or_a_met
 
     async def asked(prompts: Prompts) -> tuple[str | None, str, str]:
         script = Script(says("Work."), sends("Approve", APPROVE))
-        await AgentFiller(refund, script.model, brief="A shoe shop.", prompts=prompts)(turn)
+        await AgentActor(refund, script.model, brief="A shoe shop.", prompts=prompts)(turn)
         return script.requests[0][1].instructions, script.last_said(0), script.last_said(1)
 
     # The text of a template.
@@ -282,7 +282,7 @@ async def test_agent_8_a_deployment_changes_a_prompt_by_a_text_a_folder_or_a_met
     (tmp_path / "work.jinja").write_text("Think about {{ offers | map(attribute='message') | join(' or ') }}.\n")
     system, work, decide = await asked(Prompts(directory=tmp_path))
     assert work.endswith("\n\nThink about Approve or Reject.") and decide.startswith("Now decide.")
-    assert system is not None and system.startswith("You fill the role 'support'")
+    assert system is not None and system.startswith("You act as the role 'support'")
 
     # A method.
     class Short(Prompts):
@@ -303,7 +303,7 @@ async def test_agent_8_a_deployment_changes_a_prompt_by_a_text_a_folder_or_a_met
 
 async def test_agent_9_a_role_with_no_tools_has_none_in_its_requests(refund: Protocol) -> None:
     script = Script(says("I approve."), sends("Approve", APPROVE))
-    await AgentFiller(refund, script.model)(support_turn(refund))
+    await AgentActor(refund, script.model)(support_turn(refund))
     (_, work), (_, decision) = script.requests
     assert work.function_tools == [] and decision.function_tools == []
     assert work.instructions is not None and "tools" not in work.instructions
@@ -311,8 +311,8 @@ async def test_agent_9_a_role_with_no_tools_has_none_in_its_requests(refund: Pro
 
 
 async def test_agent_10_a_subclass_changes_one_step(refund: Protocol) -> None:
-    class Careful(AgentFiller):
-        """A filler of a shop that takes no return back without a label of its carrier."""
+    class Careful(AgentActor):
+        """An actor of a shop that takes no return back without a label of its carrier."""
 
         def accept(self, ctx: RunContext[TurnContext], given: dict[str, Any]) -> Any:
             taken = super().accept(ctx, given)
@@ -326,9 +326,9 @@ async def test_agent_10_a_subclass_changes_one_step(refund: Protocol) -> None:
 
     with pytest.raises(ValueError, match="a turn: "):
         nobody: Any = {**support_turn(refund), "role": "nobody"}
-        await AgentFiller(refund, Script().model)(nobody)
+        await AgentActor(refund, Script().model)(nobody)
     with pytest.raises(ValueError, match="once or more"):
-        AgentFiller(refund, Script().model, attempts=0)
+        AgentActor(refund, Script().model, attempts=0)
 
 
 class Endpoint:
@@ -396,7 +396,7 @@ async def test_agent_11_over_the_wire_the_decision_has_the_tools_closed_and_the_
     ]
     orders = Orders()
     model = OpenAIChatModel("the-model", provider=OpenAIProvider(base_url=endpoint.base, api_key="a-test-key"))
-    assert await AgentFiller(refund, model, tools=[orders.order])(turn) == data
+    assert await AgentActor(refund, model, tools=[orders.order])(turn) == data
     assert orders.asked == ["O-1"] and endpoint.keys == ["Bearer a-test-key"] * 3
 
     work, more, decision = endpoint.bodies
@@ -427,10 +427,10 @@ async def asked_by(dispatcher: Dispatcher) -> list[Any]:
         return [asked async for asked in run]
 
 
-async def test_agent_12_the_returns_desk_runs_to_its_end_with_support_filled_by_the_harness(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_agent_12_the_returns_desk_runs_to_its_end_with_the_harness_as_support(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, role) for role in ROLES])
-    others = [filler for filler in desk.fillers(refund) if filler[1] != "support"]
-    support = AgentFiller(refund, FunctionModel(lambda messages, info: by_the_book(info)))
+    others = [actor for actor in desk.actors(refund) if actor[1] != "support"]
+    support = AgentActor(refund, FunctionModel(lambda messages, info: by_the_book(info)))
     dispatcher = Dispatcher(host, log, [*others, (refund, "support", support)], policy=RetryPolicy(transient=TRANSIENT, permanent=PERMANENT))
     desk.begin(host, refund, 2)
     asked = await asked_by(dispatcher)
@@ -445,7 +445,7 @@ async def test_agent_13_a_model_that_gives_no_message_is_asked_again_and_then_it
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = Host(log, [(refund, role) for role in ROLES])
-    silent = AgentFiller(refund, FunctionModel(lambda messages, info: says("I would rather not say.")), attempts=2)
+    silent = AgentActor(refund, FunctionModel(lambda messages, info: says("I would rather not say.")), attempts=2)
     told: list[Any] = []
     policy = RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, attempts=2, delay=0.01)
     dispatcher = Dispatcher(host, log, [(refund, "support", silent)], policy=policy, escalate=told.append)
@@ -461,7 +461,7 @@ async def test_agent_13_a_model_that_gives_no_message_is_asked_again_and_then_it
     assert [(one["form"], one["kind"]) for one in kept[4:]] == [("host.turn/1", "parked")] * 2 and len(kept) == 6
 
 
-async def test_agent_14_the_errors_of_the_filler_are_of_two_kinds_and_a_request_that_the_endpoint_refuses_is_permanent(
+async def test_agent_14_the_errors_of_the_actor_are_of_two_kinds_and_a_request_that_the_endpoint_refuses_is_permanent(
     log: SqliteLog, refund: Protocol, desk: ModuleType, endpoint: Endpoint
 ) -> None:
     policy = RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, attempts=3, delay=0.01)
@@ -482,7 +482,7 @@ async def test_agent_14_the_errors_of_the_filler_are_of_two_kinds_and_a_request_
     host = Host(log, [(refund, role) for role in ROLES])
     model = OpenAIChatModel("the-model", provider=OpenAIProvider(base_url=endpoint.base, api_key="a-test-key"))
     told: list[Any] = []
-    dispatcher = Dispatcher(host, log, [(refund, "support", AgentFiller(refund, model))], policy=policy, escalate=told.append)
+    dispatcher = Dispatcher(host, log, [(refund, "support", AgentActor(refund, model))], policy=policy, escalate=told.append)
     desk.begin(host, refund, 1)
     (asked,) = await asked_by(dispatcher)
     assert asked["failed"] is not None and (asked["failed"]["error"], asked["failed"]["kind"], asked["failed"]["again"]) == ("ModelAuthenticationError", "permanent", None)
@@ -523,7 +523,7 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
 
     orders = Orders()
     script = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
-    given = await AgentFiller(refund, script.model, tools=[orders.order], observe=observe)(turn)
+    given = await AgentActor(refund, script.model, tools=[orders.order], observe=observe)(turn)
     assert given["out"] == APPROVE and all(of is turn for of in turns)
     # In order: the work, with what the model is told and asked, its call, what the tool gave and what it wrote;
     # then the decision, with an answer that the engine refused, what the model was told of it, and the answer that was taken.
@@ -550,13 +550,13 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
 
     # With nobody to tell, the turn is the same: the same requests, and the same message.
     again = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
-    assert await AgentFiller(refund, again.model, tools=[Orders().order])(turn) == given
+    assert await AgentActor(refund, again.model, tools=[Orders().order])(turn) == given
     assert [shape(messages) for messages, _ in again.requests] == [shape(messages) for messages, _ in script.requests]
 
     # A turn that fails is told as far as it came, and each step that began is ended.
     heard.clear()
     with pytest.raises(NoMessage):
-        await AgentFiller(refund, Script(says("Work."), says("no"), says("no")).model, attempts=2, observe=observe)(turn)
+        await AgentActor(refund, Script(says("Work."), says("no"), says("no")).model, attempts=2, observe=observe)(turn)
     assert told(heard)[-4:] == ["text assistant", "refused", "text assistant", "finished decide"] and told(heard).count("started decide") == 1
 
     # A subclass says a thing otherwise: here, no word of what the model is told.
@@ -565,7 +565,7 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
             return [] if role == "system" else super().text(role, text)
 
     heard.clear()
-    await AgentFiller(refund, Script(says("Work."), sends("Approve", APPROVE)).model, observe=observe, events=Quiet())(turn)
+    await AgentActor(refund, Script(says("Work."), sends("Approve", APPROVE)).model, observe=observe, events=Quiet())(turn)
     assert "text system" not in told(heard) and "text user" in told(heard)
 
     # Who observes may be a coroutine function: it is awaited, so the model is asked again when it has been told.
@@ -576,5 +576,5 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
         order.append(event["type"])
 
     script = Script(lambda info: order.append("request") or says("Work."), lambda info: order.append("request") or sends("Approve", APPROVE)(info))
-    await AgentFiller(refund, script.model, observe=slowly)(turn)
+    await AgentActor(refund, script.model, observe=slowly)(turn)
     assert order.index("STEP_STARTED") < order.index("request") and order[-1] == "STEP_FINISHED" and order.count("request") == 2

@@ -1,4 +1,4 @@
-"""What the tests of the fillers share: the returns desk, a protocol with
+"""What the tests of the actors share: the returns desk, a protocol with
 each shape of value, and turns of both."""
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def shapes() -> Protocol:
 
 @pytest.fixture(scope="session")
 def triage() -> Protocol:
-    """The protocol of ``examples/triage``: a role that a decision model can fill."""
+    """The protocol of ``examples/triage``: a role that a decision model can act as."""
     source = (ROOT / "examples" / "triage" / "triage.charter").read_text(encoding="utf-8")
     return ProtocolDocument.from_json(Charters().documents(source)["Triage"]).protocol
 

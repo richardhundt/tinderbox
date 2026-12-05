@@ -1,7 +1,7 @@
 """The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-13 and OFFER-1).
 
 Each test is over a log in a file and the protocol of the returns desk,
-with the functions of ``examples/returns-desk/desk.py`` as fillers.  No
+with the functions of ``examples/returns-desk/desk.py`` as actors.  No
 test reaches a model.
 """
 
@@ -22,13 +22,13 @@ import pytest
 from flint.model.protocol import Protocol
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
-from runtime_data import DESK, DOCUMENT, FILLERS, QUICK, Flaky, Support, done, filled, sent, until
+from runtime_data import DESK, DOCUMENT, ACTORS, QUICK, Flaky, Support, done, assigned, sent, until
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, TurnContext
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, TurnContext
 from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
 from firebox import Events, Next
-from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoFillers, UnknownRole, document_of, protocol_of
+from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoActors, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.__main__ import main
 
 R1 = {"returnId": "R-1"}
@@ -70,31 +70,31 @@ async def test_runtime_1_the_runtime_takes_every_role_of_each_protocol_by_the_na
             runtime.role(name)
     with pytest.raises(SameName, match="two protocols are named 'Refund'"):
         Runtime(log, [refund, refund])
-    # With no policy, the errors of the fillers that a model drives are a failed turn, each of its kind.
+    # With no policy, the errors of the actors that a model drives are a failed turn, each of its kind.
     assert Runtime(log, [refund]).policy == RetryPolicy(transient=TRANSIENT, permanent=PERMANENT)
 
 
-async def test_runtime_2_a_role_is_given_its_filler_and_a_role_with_none_is_not_asked(log: SqliteLog, refund: Protocol) -> None:
+async def test_runtime_2_a_role_is_given_its_actor_and_a_role_with_none_is_not_asked(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK)
     with pytest.raises(UnknownRole):
-        with runtime.fill("Refund/nobody", FILLERS["support"]):
+        with runtime.assign("Refund/nobody", ACTORS["support"]):
             pass
-    with pytest.raises(ValueError, match="the filler of 'Refund/support' is not a function"):
-        with runtime.fill("Refund/support", "support"):  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="the actor of 'Refund/support' is not a function"):
+        with runtime.assign("Refund/support", "support"):  # type: ignore[arg-type]
             pass
-    with runtime.fill("Refund/support", FILLERS["support"]):
-        assert runtime.filled() == ["Refund/support"]
-        with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
-            with runtime.fill("Refund/support", FILLERS["support"]):
+    with runtime.assign("Refund/support", ACTORS["support"]):
+        assert runtime.assigned() == ["Refund/support"]
+        with pytest.raises(TwoActors, match="'Refund/support' has an actor already"):
+            with runtime.assign("Refund/support", ACTORS["support"]):
                 pass
         # What was refused took nothing away.
-        assert runtime.filled() == ["Refund/support"]
-    # The filler is the role's until the block is left.
-    assert runtime.filled() == []
+        assert runtime.assigned() == ["Refund/support"]
+    # The actor is the role's until the block is left.
+    assert runtime.assigned() == []
 
-    # The carrier has no filler: its turn waits, and nobody is asked for it.
+    # The carrier has no actor: its turn waits, and nobody is asked for it.
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, {"customer": FILLERS["customer"], "support": FILLERS["support"]}):
+    with assigned(runtime, {"customer": ACTORS["customer"], "support": ACTORS["support"]}):
         async with running(runtime):
             await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
             end = log.end()
@@ -102,16 +102,16 @@ async def test_runtime_2_a_role_is_given_its_filler_and_a_role_with_none_is_not_
             assert log.end() == end and len(runtime.host.turns(refund.content_hash, "carrier")) == 1
 
 
-async def test_runtime_3_the_fillers_are_asked_as_the_log_says_until_it_is_stopped(log: SqliteLog, refund: Protocol) -> None:
+async def test_runtime_3_the_actors_are_asked_as_the_log_says_until_it_is_stopped(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK)
     DESK.begin(runtime.host, refund, 2)
 
     async def carrier(turn: Turn) -> Any:
-        """A filler may be a coroutine function."""
+        """An actor may be a coroutine function."""
         await asyncio.sleep(0)
-        return FILLERS["carrier"](turn)
+        return ACTORS["carrier"](turn)
 
-    with filled(runtime, {**FILLERS, "carrier": carrier}):
+    with assigned(runtime, {**ACTORS, "carrier": carrier}):
         assert runtime.dispatcher is None
         async with running(runtime) as task:
             # What was there when it began.
@@ -138,7 +138,7 @@ async def test_runtime_4_it_keeps_nothing_and_goes_on_from_the_log(tmp_path: Pat
     with SqliteLog.create(path) as log:
         first = Runtime(log, [refund], idle=QUICK)
         DESK.begin(first.host, refund, 2)
-        with filled(first, {**FILLERS, "carrier": never}):
+        with assigned(first, {**ACTORS, "carrier": never}):
             task = asyncio.create_task(first.run())
             await until(entered.is_set)
             task.cancel()
@@ -149,7 +149,7 @@ async def test_runtime_4_it_keeps_nothing_and_goes_on_from_the_log(tmp_path: Pat
     # A second one, made on the same file with nothing of the first, goes on to the end.
     with SqliteLog.open(path) as log:
         second = Runtime(log, [refund], idle=QUICK)
-        with filled(second, FILLERS):
+        with assigned(second, ACTORS):
             async with running(second):
                 await until(lambda: done(refund, log) == ["R-1", "R-2"])
         assert len(sent(log)) == len(set(sent(log)))
@@ -157,7 +157,7 @@ async def test_runtime_4_it_keeps_nothing_and_goes_on_from_the_log(tmp_path: Pat
         # An ask that is cut off wrote nothing, and is made again.
         entered.clear()
         DESK.begin(second.host, refund, 3)
-        with filled(second, {**FILLERS, "support": never}):
+        with assigned(second, {**ACTORS, "support": never}):
             task = asyncio.create_task(second.run())
             await until(entered.is_set)
             end = log.end()
@@ -165,7 +165,7 @@ async def test_runtime_4_it_keeps_nothing_and_goes_on_from_the_log(tmp_path: Pat
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert log.end() == end and second.dispatcher is None
-        with filled(second, FILLERS):
+        with assigned(second, ACTORS):
             async with running(second):
                 await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"])
 
@@ -176,12 +176,12 @@ async def test_runtime_5_a_stop_waits_for_the_ask_that_is_open_and_otherwise_end
     async def support(turn: Turn) -> Any:
         entered.set()
         await go.wait()
-        return FILLERS["support"](turn)
+        return ACTORS["support"](turn)
 
-    # While a filler is asked: the run ends when the ask is done, and the message of the ask is in the log.
+    # While an actor is asked: the run ends when the ask is done, and the message of the ask is in the log.
     runtime = Runtime(log, [refund])
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, {**FILLERS, "support": support}):
+    with assigned(runtime, {**ACTORS, "support": support}):
         task = asyncio.create_task(runtime.run())
         await until(entered.is_set)
         runtime.stop()
@@ -213,7 +213,7 @@ async def test_runtime_5_a_stop_waits_for_the_ask_that_is_open_and_otherwise_end
 
     waiting = Kept(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=3, delay=0.5))
     DESK.begin(waiting.host, refund, 2)
-    with filled(waiting, {**FILLERS, "support": flaky}):
+    with assigned(waiting, {**ACTORS, "support": flaky}):
         task = asyncio.create_task(waiting.run())
         await until(lambda: len(waiting.asks) > 0 and waiting.asks[-1]["failed"] is not None)
         await asyncio.sleep(0.05)
@@ -229,49 +229,49 @@ async def test_runtime_5_a_stop_waits_for_the_ask_that_is_open_and_otherwise_end
         assert calls == [1]
 
 
-async def test_runtime_6_a_filler_comes_and_goes_while_the_runtime_runs_and_its_fault_does_not_end_the_run(log: SqliteLog, refund: Protocol) -> None:
+async def test_runtime_6_a_actor_comes_and_goes_while_the_runtime_runs_and_its_fault_does_not_end_the_run(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,)))
     faults: list[Exception] = []
 
     def broken(turn: Turn) -> Any:
-        raise RuntimeError("a fault of the filler")
+        raise RuntimeError("a fault of the actor")
 
-    with filled(runtime, {"customer": FILLERS["customer"]}):
+    with assigned(runtime, {"customer": ACTORS["customer"]}):
         async with running(runtime):
             await until(lambda: runtime.dispatcher is not None)
             with pytest.raises(Running, match="the runtime runs already"):
                 async with asyncio.timeout(2):
                     await runtime.run()
             # The second run that was refused did not end the first.
-            assert runtime.dispatcher is not None and runtime.filled() == ["Refund/customer"]
+            assert runtime.dispatcher is not None and runtime.assigned() == ["Refund/customer"]
 
-            # A return is begun while support has no filler: its turn is owed, and nobody is asked.
+            # A return is begun while support has no actor: its turn is owed, and nobody is asked.
             DESK.begin(runtime.host, refund, 1)
             await asyncio.sleep(0.1)
             assert sent(log) == [("customer", "RequestReturn", "R-1")]
 
-            # A filler that is given with a fault to call raises an error which the policy does not name.
-            # The run does not end: the filler is withdrawn, whoever gave it is told, and the turn is owed.
-            with runtime.fill("Refund/support", broken, fault=faults.append):
+            # An actor that is given with a fault to call raises an error which the policy does not name.
+            # The run does not end: the actor is withdrawn, whoever gave it is told, and the turn is owed.
+            with runtime.assign("Refund/support", broken, fault=faults.append):
                 await until(lambda: len(faults) == 1)
-                assert str(faults[0]) == "a fault of the filler"
+                assert str(faults[0]) == "a fault of the actor"
                 await asyncio.sleep(0.1)
                 assert runtime.dispatcher is not None and runtime.parked() == [] and sent(log) == [("customer", "RequestReturn", "R-1")] and len(faults) == 1
-            assert runtime.filled() == ["Refund/customer"]
+            assert runtime.assigned() == ["Refund/customer"]
 
-            # A filler that comes while the runtime runs is asked the turn that its role is owed.
-            with runtime.fill("Refund/support", FILLERS["support"]):
-                assert runtime.filled() == ["Refund/customer", "Refund/support"]
-                with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
-                    with runtime.fill("Refund/support", FILLERS["support"]):
+            # An actor that comes while the runtime runs is asked the turn that its role is owed.
+            with runtime.assign("Refund/support", ACTORS["support"]):
+                assert runtime.assigned() == ["Refund/customer", "Refund/support"]
+                with pytest.raises(TwoActors, match="'Refund/support' has an actor already"):
+                    with runtime.assign("Refund/support", ACTORS["support"]):
                         pass
                 await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
-            # The filler has gone: support is not asked for the next return.
+            # The actor has gone: support is not asked for the next return.
             DESK.begin(runtime.host, refund, 2)
             await asyncio.sleep(0.1)
-            assert sent(log)[-1] == ("customer", "RequestReturn", "R-2") and runtime.filled() == ["Refund/customer"]
-        # When the run has ended, a role is given a filler, and the runtime runs again with what it has then.
-        with runtime.fill("Refund/support", FILLERS["support"]):
+            assert sent(log)[-1] == ("customer", "RequestReturn", "R-2") and runtime.assigned() == ["Refund/customer"]
+        # When the run has ended, a role is given an actor, and the runtime runs again with what it has then.
+        with runtime.assign("Refund/support", ACTORS["support"]):
             async with running(runtime):
                 # The desk's support rejects the second return.
                 await until(lambda: ("support", "Reject", "R-2") in sent(log))
@@ -287,14 +287,14 @@ async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_o
         if not mended:
             calls.append(1)
             raise Flaky("the endpoint is down")
-        return FILLERS["support"](turn)
+        return ACTORS["support"](turn)
 
     told: list[Parked] = []
     with SqliteLog.create(path) as log, caplog.at_level(logging.ERROR, logger="tinderbox.runtime.runtime"):
         first = Runtime(log, [refund], idle=QUICK, policy=policy)
         DESK.begin(first.host, refund, 1)
         off = first.events.on(TurnParked, lambda event: told.append(event.parked))
-        with filled(first, {**FILLERS, "support": support}):
+        with assigned(first, {**ACTORS, "support": support}):
             async with running(first):
                 await until(lambda: len(told) == 1)
         # Asked as often as the policy says, then parked: in the log, and told.
@@ -314,7 +314,7 @@ async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_o
     with SqliteLog.open(path) as log:
         second = Runtime(log, [refund], idle=QUICK, policy=policy)
         second.events.on(TurnParked, tell)
-        with filled(second, {**FILLERS, "support": support}):
+        with assigned(second, {**ACTORS, "support": support}):
             async with running(second):
                 await until(lambda: len(later) == 1)
                 await asyncio.sleep(0.05)
@@ -340,13 +340,13 @@ async def test_runtime_8_an_error_that_the_policy_does_not_name_ends_the_run_and
 
     runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,)))
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, {**FILLERS, "support": broken}):
+    with assigned(runtime, {**ACTORS, "support": broken}):
         with pytest.raises(RuntimeError, match="a fault of the program"):
             async with asyncio.timeout(5):
                 await runtime.run()
         # Nothing was written for it, nothing is parked, and the runtime can run again.
         assert runtime.dispatcher is None and runtime.parked() == [] and sent(log) == [("customer", "RequestReturn", "R-1")]
-    with filled(runtime, FILLERS):
+    with assigned(runtime, ACTORS):
         async with running(runtime):
             await until(lambda: done(refund, log) == ["R-1"])
 
@@ -358,7 +358,7 @@ async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line
         calls.append(1)
         if len(calls) == 1:
             raise Flaky("the endpoint is down")
-        given: Any = FILLERS["support"](turn)
+        given: Any = ACTORS["support"](turn)
         if len(calls) == 2 and given is not None:
             # What the engine does not accept: a value that the message supplies is left out.
             return {**given, "out": {"decision": "approved"}}
@@ -366,7 +366,7 @@ async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line
 
     runtime = Kept(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01))
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, {**FILLERS, "support": support}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
+    with assigned(runtime, {**ACTORS, "support": support}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
         async with running(runtime):
             await until(lambda: len(runtime.asks) == 2)
     # The step has each ask, as the dispatcher gives it.
@@ -385,7 +385,7 @@ async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line
     def fails(turn: Turn) -> Any:
         raise Flaky("still down")
 
-    with filled(runtime, {"customer": FILLERS["customer"], "carrier": FILLERS["carrier"], "support": fails}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
+    with assigned(runtime, {"customer": ACTORS["customer"], "carrier": ACTORS["carrier"], "support": fails}), caplog.at_level(logging.INFO, logger="tinderbox.runtime.runtime"):
         async with running(runtime):
             await until(lambda: len(runtime.parked()) == 2)
     said = [(record.levelname, record.getMessage()) for record in caplog.records]
@@ -402,7 +402,7 @@ async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_doe
     with SqliteLog.create(path) as log:
         runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": fails}):
+        with assigned(runtime, {**ACTORS, "support": fails}):
             async with running(runtime):
                 await until(lambda: len(runtime.parked()) == 1)
     arguments = [str(path), str(DOCUMENT)]
@@ -421,7 +421,7 @@ async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_doe
     # The turn that was released is asked when the deployment next starts.
     with SqliteLog.open(path) as log:
         runtime = Runtime(log, [refund], idle=QUICK)
-        with filled(runtime, FILLERS):
+        with assigned(runtime, ACTORS):
             async with running(runtime):
                 await until(lambda: done(refund, log) == ["R-1"])
 
@@ -430,7 +430,7 @@ async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_doe
     with SqliteLog.create(path) as log, SqliteState.create(at) as state:
         runtime = Runtime(log, [refund], state=state, idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": fails}):
+        with assigned(runtime, {**ACTORS, "support": fails}):
             async with running(runtime):
                 await until(lambda: len(runtime.parked()) == 1)
         end = log.end()
@@ -522,7 +522,7 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
 
 
 async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_around_each_ask(tmp_path: Path, log: SqliteLog, refund: Protocol) -> None:
-    # A listener of ``Asking`` is around each ask of each filler: it sees the role and the turn, and what the filler gives.
+    # A listener of ``Asking`` is around each ask of each actor: it sees the role and the turn, and what the actor gives.
     runtime = Kept(log, [refund], idle=QUICK)
     around: list[tuple[str, str | None]] = []
     ended: list[Asked] = []
@@ -536,52 +536,52 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
     runtime.events.on(Asking, watches)
     runtime.events.on(AskEnded, lambda event: ended.append(event.asked))
     DESK.begin(runtime.host, refund, 1)
-    with filled(runtime, FILLERS):
+    with assigned(runtime, ACTORS):
         async with running(runtime):
             await until(lambda: done(refund, log) == ["R-1"])
     assert ("Refund/support", "Approve") in around and len(around) == len(runtime.asks)
     # What came of each ask is an event too, the same that the runtime's own step is handed.
     assert ended == runtime.asks
-    # The messages are the ones that the fillers gave: a listener that goes on changes nothing.
+    # The messages are the ones that the actors gave: a listener that goes on changes nothing.
     plain = [(role, message) for role, message, _ in sent(log)]
 
     with SqliteLog.create(tmp_path / "plain.sqlite") as other:
         without = Runtime(other, [refund], idle=QUICK)
         DESK.begin(without.host, refund, 1)
-        with filled(without, FILLERS):
+        with assigned(without, ACTORS):
             async with running(without):
                 await until(lambda: done(refund, other) == ["R-1"])
         assert [(role, message) for role, message, _ in sent(other)] == plain
 
-    # A listener that does not go on keeps the filler from being asked: nothing is sent for that role, and the return stops there.
+    # A listener that does not go on keeps the actor from being asked: nothing is sent for that role, and the return stops there.
     with SqliteLog.create(tmp_path / "kept.sqlite") as third:
         held = Kept(third, [refund], idle=QUICK)
         called: list[str] = []
 
         def carrier(turn: Turn) -> Any:
             called.append("carrier")
-            return FILLERS["carrier"](turn)
+            return ACTORS["carrier"](turn)
 
         def keeps(asking: Asking, next: Next) -> Any:
             return None if asking.role == "Refund/carrier" else next()
 
         held.events.on(Asking, keeps)
         DESK.begin(held.host, refund, 1)
-        with filled(held, {**FILLERS, "carrier": carrier}):
+        with assigned(held, {**ACTORS, "carrier": carrier}):
             async with running(held):
                 await until(lambda: any(asked["role"] == "carrier" for asked in held.asks))
                 await asyncio.sleep(0.05)
         assert called == [] and not any(role == "carrier" for role, _, _ in sent(third)) and done(refund, third) == []
         assert [asked["submitted"] for asked in held.asks if asked["role"] == "carrier"] == [None]
 
-    # A listener that hands another turn on: the filler is asked with that one.
+    # A listener that hands another turn on: the actor is asked with that one.
     with SqliteLog.create(tmp_path / "marked.sqlite") as fifth:
         marking = Runtime(fifth, [refund], idle=QUICK)
         marked: list[bool] = []
 
         def support(turn: Turn) -> Any:
             marked.append(bool(turn.get("marked")))
-            return FILLERS["support"](turn)
+            return ACTORS["support"](turn)
 
         async def marks(asking: Asking, next: Next) -> Any:
             changed: Any = {**asking.turn, "marked": True}
@@ -589,21 +589,21 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
 
         marking.events.on(Asking, marks)
         DESK.begin(marking.host, refund, 1)
-        with filled(marking, {**FILLERS, "support": support}):
+        with assigned(marking, {**ACTORS, "support": support}):
             async with running(marking):
                 await until(lambda: done(refund, fifth) == ["R-1"])
         assert marked != [] and all(marked)
 
-    # A listener that answers in the filler's place: the filler that the role was given is not asked, and the message is the listener's.
+    # A listener that answers in the actor's place: the actor that the role was given is not asked, and the message is the listener's.
     with SqliteLog.create(tmp_path / "instead.sqlite") as fourth:
         swapped = Runtime(fourth, [refund], idle=QUICK)
 
         def never(turn: Turn) -> Any:
-            raise AssertionError("the filler of support is not asked")
+            raise AssertionError("the actor of support is not asked")
 
-        swapped.events.on(Asking, lambda asking, next: FILLERS["support"](asking.turn) if asking.role == "Refund/support" else next())
+        swapped.events.on(Asking, lambda asking, next: ACTORS["support"](asking.turn) if asking.role == "Refund/support" else next())
         DESK.begin(swapped.host, refund, 1)
-        with filled(swapped, {**FILLERS, "support": never}):
+        with assigned(swapped, {**ACTORS, "support": never}):
             async with running(swapped):
                 await until(lambda: done(refund, fourth) == ["R-1"])
         assert [(role, message) for role, message, _ in sent(fourth)] == plain
@@ -621,9 +621,9 @@ async def test_runtime_13_a_listener_can_be_around_a_request_of_an_agent_to_its_
         with SqliteLog.create(tmp_path / f"{name}.sqlite") as log:
             runtime, model = Runtime(log, [refund], idle=QUICK), Support()
             listen(runtime.events)
-            agent = AgentFiller(refund, model.model, tools=[shoes], capabilities=[FiresEvents(runtime.events)])
+            agent = AgentActor(refund, model.model, tools=[shoes], capabilities=[FiresEvents(runtime.events)])
             DESK.begin(runtime.host, refund, 1)
-            with filled(runtime, {**FILLERS, "support": agent}):
+            with assigned(runtime, {**ACTORS, "support": agent}):
                 async with running(runtime):
                     await until(lambda: done(refund, log) == ["R-1"])
             return model, runtime, sent(log)

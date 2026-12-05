@@ -18,7 +18,7 @@ What to read, how to run things, and what a change has to bring with it.
 | [../../PRINCIPLES.md](../../PRINCIPLES.md) | What the system is held to, and the tripwires. Proposed; Richard has not accepted them. |
 | [../founding.md](../founding.md) | What was said and decided in the first days, with dates. |
 
-Each package has a document of its own under `docs/`, with its rules, its choices and its limits: [log](../log.md), [host](../host.md), [fillers](../fillers.md), [knowledge](../knowledge.md), [gate](../gate.md), [identity](../identity.md), [server](../server.md), [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), [plugins](../plugins.md), [tools](../tools.md), [runtime](../runtime.md), [bridge](../bridge.md), [trajectory](../trajectory.md).
+Each package has a document of its own under `docs/`, with its rules, its choices and its limits: [log](../log.md), [host](../host.md), [actors](../actors.md), [knowledge](../knowledge.md), [gate](../gate.md), [identity](../identity.md), [server](../server.md), [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), [plugins](../plugins.md), [tools](../tools.md), [runtime](../runtime.md), [bridge](../bridge.md), [trajectory](../trajectory.md).
 
 ## Set up
 

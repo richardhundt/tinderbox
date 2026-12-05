@@ -1,6 +1,6 @@
 """What the agents of a runtime did, kept by turn (``docs/trajectory.md``,
 TRAJ-7 to TRAJ-11).  No test reaches a model: the agent of a deployment
-has the model of ``runtime_data``, and a filler of a test tells the
+has the model of ``runtime_data``, and an actor of a test tells the
 runtime of what it does as an agent's would.  The recorder listens to
 the runtime's events."""
 
@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import runtime_data
 from flint.model.protocol import Protocol
-from runtime_data import DESK, FILLERS, QUICK, Flaky, Support, done, filled, until
+from runtime_data import DESK, ACTORS, QUICK, Flaky, Support, done, assigned, until
 
 from tinderbox.host import Asked, RetryPolicy, Turn
 from firebox import Entry, Kernel, NotActive, plugins
@@ -43,14 +43,14 @@ def custom(name: str, value: Any = None) -> dict[str, Any]:
     return {"type": "CUSTOM", "name": name, "value": value}
 
 
-def telling(runtime: Runtime, filler: Any, *events: Mapping[str, Any]) -> Any:
-    """*filler*, which tells the runtime of *events* first, as the filler
+def telling(runtime: Runtime, actor: Any, *events: Mapping[str, Any]) -> Any:
+    """*actor*, which tells the runtime of *events* first, as the actor
     of an agent does."""
 
     async def told(turn: Turn) -> Any:
         for event in events:
             await runtime.observed(turn, event)
-        return filler(turn)
+        return actor(turn)
 
     return told
 
@@ -114,13 +114,13 @@ async def test_traj_8_an_ask_that_failed_ends_its_run_as_an_error_and_the_next_a
     def support(turn: Turn) -> Any:
         if not mended:
             raise Flaky("the endpoint is down")
-        return FILLERS["support"](turn)
+        return ACTORS["support"](turn)
 
     with SqliteLog.create(tmp_path / "desk.sqlite") as log:
         runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=2, delay=0.01))
         recorder = Recorder(runtime, store)
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": telling(runtime, support, custom("tried"))}), recorder.listening(runtime.events):
+        with assigned(runtime, {**ACTORS, "support": telling(runtime, support, custom("tried"))}), recorder.listening(runtime.events):
             task = asyncio.create_task(runtime.run())
             await until(lambda: len(runtime.parked()) == 1)
             # Two asks, two runs: the first is asked again, and the second is parked.
@@ -156,7 +156,7 @@ async def test_traj_9_a_listener_that_fails_fails_no_turn(tmp_path: Path, refund
         runtime = Runtime(log, [refund], idle=QUICK)
         offs = [runtime.events.on(AgentEvent, broken), runtime.events.on(AskEnded, broken_end), runtime.events.on(AgentEvent, lambda did: heard.append(did.event))]
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, {**FILLERS, "support": telling(runtime, FILLERS["support"], custom("tried"))}):
+        with assigned(runtime, {**ACTORS, "support": telling(runtime, ACTORS["support"], custom("tried"))}):
             task = asyncio.create_task(runtime.run())
             await until(lambda: done(refund, log) == ["R-1"])
             runtime.stop()
@@ -178,9 +178,9 @@ async def test_traj_10_which_roles_are_kept_how_much_of_a_result_and_for_how_lon
     with SqliteLog.create(tmp_path / "desk.sqlite") as log:
         runtime = Runtime(log, [refund], idle=QUICK)
         recorder = Recorder(runtime, store, roles=["Refund/support"], longest=10, keep=timedelta(days=1), clock=lambda: now[0])
-        fillers = {**FILLERS, "support": telling(runtime, FILLERS["support"], result), "carrier": telling(runtime, FILLERS["carrier"], custom("carried"))}
+        actors = {**ACTORS, "support": telling(runtime, ACTORS["support"], result), "carrier": telling(runtime, ACTORS["carrier"], custom("carried"))}
         DESK.begin(runtime.host, refund, 1)
-        with filled(runtime, fillers), recorder.listening(runtime.events):
+        with assigned(runtime, actors), recorder.listening(runtime.events):
             task = asyncio.create_task(runtime.run())
             await until(lambda: done(refund, log) == ["R-1"])
             runtime.stop()

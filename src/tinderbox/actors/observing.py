@@ -1,12 +1,12 @@
 """What an agent does in a turn, told as it happens.
 
-A filler that a model drives is handed an ``Observe``: a function that is
+An actor that a model drives is handed an ``Observe``: a function that is
 called with the turn and one event, for each thing that the model was
 sent and each thing that it answered.  An event is one of AG-UI's, as
 JSON: the words that a page for agents already reads.
 
     async def heard(turn: Turn, event: Mapping[str, Any]) -> None: ...
-    support = AgentFiller(protocol, model, observe=heard)
+    support = AgentActor(protocol, model, observe=heard)
 
 ``AgUi`` makes the events.  A text is three events, a start, the whole
 text and an end, because that is AG-UI's form; nothing is sent letter by
@@ -43,7 +43,7 @@ from ag_ui.core import (
 )
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, RetryPromptPart, TextPart, ThinkingPart, ToolCallPart, ToolReturnPart, UserPromptPart
 
-from tinderbox.fillers.turns import Turn
+from tinderbox.actors.turns import Turn
 
 Observe = Callable[[Turn, Mapping[str, Any]], Awaitable[None] | None]
 """Who is told of each thing that an agent does in a turn: the turn, and

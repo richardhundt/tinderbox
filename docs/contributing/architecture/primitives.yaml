@@ -168,9 +168,9 @@ primitives:
     group: runtime
     name: Runtime of the protocols
     summary: >-
-      The log, the host and the fillers together, with no HTTP and no store of
-      its own. A filler for each role, the dispatcher that asks them, and the
-      tools that are offered to the roles which an agent fills. From outside:
+      The log, the host and the actors together, with no HTTP and no store of
+      its own. An actor for each role, the dispatcher that asks them, and the
+      tools that are offered to the roles which an agent acts as. From outside:
       a role acts, an operator sees the parked turns and the consumers of the
       log, and the feed gives the log to many readers, each from its own
       offset.
@@ -199,7 +199,7 @@ primitives:
     name: Host
     summary: >-
       The record of each role that it runs, as its log folded through the
-      engine. Submits a filler's transaction and receives a message.
+      engine. Submits an actor's transaction and receives a message.
     code:
       - src/tinderbox/host/
     docs:
@@ -220,16 +220,16 @@ primitives:
     adrs:
       - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
 
-  - id: fillers
+  - id: actors
     group: runtime
-    name: Role fillers and the turn
+    name: Actors and the turn
     summary: >-
-      What fills a role. A turn in, one transaction or nothing out. A function,
+      What acts as a role. A turn in, one transaction or nothing out. A function,
       and a person at a form.
     code:
-      - src/tinderbox/fillers/
+      - src/tinderbox/actors/
     docs:
-      - docs/fillers.md
+      - docs/actors.md
     adrs:
       - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
 
@@ -237,16 +237,16 @@ primitives:
     group: runtime
     name: Agent harness (Pydantic AI)
     summary: >-
-      A language model fills a role. It works with tools that read, then its
+      A language model acts as a role. It works with tools that read, then its
       answer is decoded as one message that the engine allows. Its prompts are
       templates that a deployment replaces.
     code:
-      - src/tinderbox/fillers/agent.py
-      - src/tinderbox/fillers/model.py
-      - src/tinderbox/fillers/prompts.py
-      - src/tinderbox/fillers/templates/
+      - src/tinderbox/actors/agent.py
+      - src/tinderbox/actors/model.py
+      - src/tinderbox/actors/prompts.py
+      - src/tinderbox/actors/templates/
     docs:
-      - docs/fillers.md
+      - docs/actors.md
     adrs: []
 
   - id: trajectories
@@ -255,29 +255,29 @@ primitives:
     summary: >-
       What an agent did inside a turn, kept beside the log under the name of
       the turn, as events of AG-UI: telemetry, from which nothing is decided.
-      A filler tells an observer of the runtime; the recorder keeps it in a
+      An actor tells an observer of the runtime; the recorder keeps it in a
       store of its own, ends each run with what came of the ask, and lets it
       be read and followed over HTTP.
     code:
       - src/tinderbox/trajectory/
       - src/tinderbox/runtime/trajectory.py
-      - src/tinderbox/fillers/observing.py
+      - src/tinderbox/actors/observing.py
       - src/tinderbox/rest/trajectories.py
     docs:
       - docs/trajectory.md
     adrs:
       - docs/contributing/decisions/0002-a-trajectory-is-not-in-the-log.md
 
-  - id: decision-filler
+  - id: decision-actor
     group: runtime
-    name: Decision filler
+    name: Decision actor
     summary: >-
-      A decision model fills a role. It chooses the message and each value
+      A decision model acts as a role. It chooses the message and each value
       among enumerations, in one request.
     code:
-      - src/tinderbox/fillers/decision.py
+      - src/tinderbox/actors/decision.py
     docs:
-      - docs/fillers.md
+      - docs/actors.md
     adrs: []
 
   # --- Storage & infrastructure -------------------------------------------

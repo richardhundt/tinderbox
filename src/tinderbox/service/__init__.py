@@ -20,7 +20,7 @@ keeps no store, and what it adds is only what the combination needs.
 take of the gate's scopes.
 
 It knows no HTTP.  ``tinderbox.rest`` is a surface over it, and a
-filler's tools use it in process.  ``python -m tinderbox.service`` has the
+actor's tools use it in process.  ``python -m tinderbox.service`` has the
 operator's commands.  ``docs/server.md`` has the rules, the choices and
 the limits.
 """

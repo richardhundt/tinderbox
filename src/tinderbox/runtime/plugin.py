@@ -1,4 +1,4 @@
-"""The runtime as plugins: the log, the state, the protocols, and a filler
+"""The runtime as plugins: the log, the state, the protocols, and an actor
 for a role.
 
     - id: log
@@ -24,14 +24,14 @@ for a role.
 keeps the record of each role in each enactment (``StateInMemory`` keeps
 them in the process).  ``ProtocolRuntime`` makes the host on both,
 provides ``Runtime`` and ``Toolsets``, and runs the dispatcher as its
-task.  A filler is a plugin that gives one role its filler:
+task.  An actor is a plugin that gives one role its actor:
 ``FunctionRole``, ``AgentRole`` and ``DecisionRole``, each a
-``RoleFiller``, which is the base for another kind.  ``TrajectoryFile``
+``RoleActor``, which is the base for another kind.  ``TrajectoryFile``
 keeps what the agents did in each turn, beside the log.
 
-A filler is made when every plugin is mounted (``Context.ready``), so an
+An actor is made when every plugin is mounted (``Context.ready``), so an
 agent has the tools that each plugin offered to its role, whatever the
-order of the entries.  The dispatcher begins after that, with the fillers
+order of the entries.  The dispatcher begins after that, with the actors
 that are there.
 """
 
@@ -55,8 +55,8 @@ from pydantic_ai.providers.system_one import SystemOneProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller, Prompts
-from tinderbox.host import Filler, MemoryState, RetryPolicy, SqliteState, StateStore
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor, Prompts
+from tinderbox.host import Actor, MemoryState, RetryPolicy, SqliteState, StateStore
 from firebox import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime.runtime import Runtime, protocol_of
@@ -178,34 +178,34 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
         return Runtime(log, protocols, state=state, policy=self.policy())
 
     def policy(self) -> RetryPolicy:
-        """Which errors of a filler are a failed turn, and how such a turn
+        """Which errors of an actor are a failed turn, and how such a turn
         is asked again."""
         return RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, **self.config.retry.model_dump())
 
 
-# -- a filler for a role -----------------------------------------------------------
+# -- an actor for a role -----------------------------------------------------------
 
 
 class RoleConfig(PluginConfig):
     role: str
-    """The role that is filled, by the name of its protocol:
+    """The role that the actor acts as, by the name of its protocol:
     ``Refund/support``."""
 
 
-class RoleFiller[C: RoleConfig = RoleConfig](Plugin[C]):
-    """Gives one role its filler.  A kind of filler is a subclass with one
-    step, ``filler``.
+class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
+    """Gives one role its actor.  A kind of actor is a subclass with one
+    step, ``actor``.
 
-    The filler is given to the runtime when the plugin is mounted and
+    The actor is given to the runtime when the plugin is mounted and
     taken away when it is unmounted, also while the runtime runs.  A role
-    that the runtime does not have, and a second filler for a role, fail
+    that the runtime does not have, and a second actor for a role, fail
     the mount.
 
-    An error of the filler that the retry policy does not name is a fault
-    of this plugin, and of no other: the runtime withdraws the filler and
+    An error of the actor that the retry policy does not name is a fault
+    of this plugin, and of no other: the runtime withdraws the actor and
     runs on, and the plugin's task ends with the error, so the kernel
     marks this plugin as failed.  The turn is asked when the role has a
-    filler again.
+    actor again.
     """
 
     needs = (Runtime,)
@@ -220,30 +220,30 @@ class RoleFiller[C: RoleConfig = RoleConfig](Plugin[C]):
                 faulted.set_exception(error)
 
         async def watch() -> None:
-            # Ends with the filler's error, which fails this plugin.
+            # Ends with the actor's error, which fails this plugin.
             await faulted
 
-        await ctx.enter(runtime.fill(self.config.role, self.filler(ctx, protocol, role), fault=fault))
+        await ctx.enter(runtime.assign(self.config.role, self.actor(ctx, protocol, role), fault=fault))
         ctx.spawn(watch)
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
-        """The filler of *role* of *protocol*."""
-        raise NotImplementedError(f"{type(self).__name__} makes no filler")
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        """The actor of *role* of *protocol*."""
+        raise NotImplementedError(f"{type(self).__name__} makes no actor")
 
 
 class FunctionConfig(RoleConfig):
     function: str
-    """The function that fills the role, as ``module:name``: a turn in, a
+    """The function that acts as the role, as ``module:name``: a turn in, a
     transaction or ``None`` out.  It may be a coroutine function."""
 
 
-class FunctionRole(RoleFiller[FunctionConfig]):
-    """A function of the deployment's own fills the role."""
+class FunctionRole(RoleActor[FunctionConfig]):
+    """A function of the deployment's own acts as the role."""
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         function = member(self.config.function)
         if not callable(function):
-            raise BadEntry(f"'{self.config.function}', the filler of '{self.config.role}', is not a function")
+            raise BadEntry(f"'{self.config.function}', the actor of '{self.config.role}', is not a function")
         return function
 
 
@@ -271,7 +271,7 @@ class ModelConfig(PluginConfig):
 
 
 class ModelRoleConfig(RoleConfig):
-    """What the fillers that a model drives share."""
+    """What the actors that a model drives share."""
 
     model: ModelConfig
     brief: str = ""
@@ -294,18 +294,18 @@ class AgentConfig(ModelRoleConfig):
     """How often the model can answer the decision."""
 
 
-class AgentRole(RoleFiller[AgentConfig]):
-    """A language model fills the role: the agent harness.  Its tools are
+class AgentRole(RoleActor[AgentConfig]):
+    """A language model acts as the role: the agent harness.  Its tools are
     the ones that are offered to its role when a turn begins.
 
     A subclass can change a step: ``model`` and ``prompts``, and ``kind``
-    is the class of the filler.
+    is the class of the actor.
     """
 
     needs = (Runtime, Toolsets)
-    kind: ClassVar[type[AgentFiller]] = AgentFiller
+    kind: ClassVar[type[AgentActor]] = AgentActor
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
         toolsets = ctx.get(Toolsets)
         return self.kind(
@@ -344,17 +344,17 @@ class DecisionConfig(ModelRoleConfig):
     """The probability that a pick must have, from 0 to 1."""
 
 
-class DecisionRole(RoleFiller[DecisionConfig]):
-    """A decision model fills the role: it chooses the message and each
+class DecisionRole(RoleActor[DecisionConfig]):
+    """A decision model acts as the role: it chooses the message and each
     value among enumerations.
 
     A subclass can change a step: ``model`` and ``prompts``, and ``kind``
-    is the class of the filler.
+    is the class of the actor.
     """
 
-    kind: ClassVar[type[DecisionFiller]] = DecisionFiller
+    kind: ClassVar[type[DecisionActor]] = DecisionActor
 
-    def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
         ontology = json.loads((ctx.root / config.ontology).read_text(encoding="utf-8")) if config.ontology is not None else None
         return self.kind(
@@ -396,7 +396,7 @@ class TrajectoryConfig(PluginConfig):
     directory of the deployment file."""
     roles: list[str] | None = None
     """The roles whose turns are kept, each by the name of its protocol:
-    ``Refund/support``.  With none, every role that an agent fills."""
+    ``Refund/support``.  With none, every role that an agent acts as."""
     longest: int | None = None
     """The most characters that are kept of what a tool gave.  With none,
     all of it."""

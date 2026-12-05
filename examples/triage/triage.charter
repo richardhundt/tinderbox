@@ -1,6 +1,6 @@
 /// A support desk's first step: each ticket that comes in is sent to a
 /// queue or closed.  The role `triage` supplies only values that can be
-/// chosen: enumerations and a Boolean.  So a decision model can fill it.
+/// chosen: enumerations and a Boolean.  So a decision model can act as it.
 /// Public: what every enactment ends by binding, `tone` from Route or
 /// Close.  Private: what one branch alone binds.
 protocol Triage {

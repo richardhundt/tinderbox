@@ -3,7 +3,7 @@
     python examples/returns-desk/desk.py desk.sqlite --returns 2
 
 The process makes the log when the file is not there, begins each return
-that the log does not have, and asks the fillers as the log says.  It
+that the log does not have, and asks the actors as the log says.  It
 prints a line for each message that the engine accepts, and at the end a
 line for each return that says whether it is done.
 
@@ -43,7 +43,7 @@ def protocol() -> Protocol:
     return flint.document.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
 
 
-# -- the fillers: one function for each role ---------------------------------------
+# -- the actors: one function for each role ---------------------------------------
 
 
 def _named(templates: list[Template], message: str) -> Template | None:
@@ -93,7 +93,7 @@ def finance(turn: Turn) -> Any:
     return None
 
 
-def fillers(of: Protocol) -> list[Registration]:
+def actors(of: Protocol) -> list[Registration]:
     return [(of, "customer", customer), (of, "support", support), (of, "carrier", carrier), (of, "payments", payments), (of, "finance", finance)]
 
 
@@ -157,7 +157,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("log", type=Path)
     parser.add_argument("--returns", type=int, default=1, help="how many returns there are to be")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds to wait after each message")
-    parser.add_argument("--limit", type=int, default=1000, help="times that a filler is asked, at most")
+    parser.add_argument("--limit", type=int, default=1000, help="times that an actor is asked, at most")
     return asyncio.run(run(parser.parse_args(arguments)))
 
 
@@ -166,7 +166,7 @@ async def run(options: argparse.Namespace) -> int:
     engine = Engine(of)
     with SqliteLog.open(options.log) if options.log.exists() else SqliteLog.create(options.log) as log:
         host = Host(log, [(of, role) for role in ROLES])
-        dispatcher = Dispatcher(host, log, fillers(of))
+        dispatcher = Dispatcher(host, log, actors(of))
         print(f"started at offset {log.end()}", flush=True)
         for name in begin(host, of, options.returns):
             print(f"{name} RequestReturn", flush=True)

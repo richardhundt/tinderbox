@@ -16,7 +16,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset
 
-from tinderbox.fillers import TurnContext
+from tinderbox.actors import TurnContext
 from tinderbox.host import StateStore
 from tinderbox.log import Log
 from tinderbox.runtime import AgentRole, ProtocolRuntime, Runtime

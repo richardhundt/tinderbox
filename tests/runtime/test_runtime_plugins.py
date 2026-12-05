@@ -22,17 +22,17 @@ from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.usage import UsageLimits
 from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
-from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor
+from tinderbox.host import Actor, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
 from firebox import BadEntry, Context, Entry, Kernel, NotActive, NotProvided, plugins, resolve, State, Unmet
 from tinderbox.log import Log, NotALog, SqliteLog
-from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
+from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleActor, Runtime, Toolsets, TwoActors, UnknownRole
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
 
 
 def function(role: str, name: str | None = None) -> Entry:
-    """The entry of a function of ``runtime_data`` that fills *role*."""
+    """The entry of a function of ``runtime_data`` that acts as *role*."""
     return Entry(id=role, name="function", config={"role": f"Refund/{role}", "function": f"runtime_data:{name or role}"})
 
 
@@ -89,7 +89,7 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
         assert runtime.roles()[0] == "Refund/carrier" and runtime.log is kernel.get(Log) and kernel.get(Toolsets).runtime is runtime
         # Its host keeps its records in the state of the deployment: the state has the host's mark from its start.
         assert kernel.get(StateStore).mark() is not None
-        # The errors of the fillers that a model drives, under the numbers of the entry; what the entry leaves out is ``RetryPolicy``'s.
+        # The errors of the actors that a model drives, under the numbers of the entry; what the entry leaves out is ``RetryPolicy``'s.
         assert runtime.policy == RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, attempts=2, delay=0.5)
         # Its task is the run of the dispatcher, which begins when every plugin is mounted.
         assert runtime.dispatcher is None
@@ -115,7 +115,7 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
             plugins([Entry(id="runtime", name="runtime", config=config)])
 
 
-async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wrong_starts_nothing(tmp_path: Path) -> None:
+async def test_role_3_a_actor_plugin_gives_one_role_its_actor_and_what_is_wrong_starts_nothing(tmp_path: Path) -> None:
     # A role that the runtime does not have: refused when the plugin is mounted.
     kernel = Kernel(plugins(desk(Entry(id="nobody", name="function", config={"role": "Refund/nobody", "function": "runtime_data:carrier"}))), root=tmp_path)
     with pytest.raises(NotActive, match="there is no role 'Refund/nobody'"):
@@ -123,10 +123,10 @@ async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wron
     with pytest.raises(NotProvided):
         kernel.get(Runtime)
 
-    # Two fillers for one role: the second plugin's mount is refused, and a strict start unmounts everything again.
+    # Two actors for one role: the second plugin's mount is refused, and a strict start unmounts everything again.
     twice = desk(begin(1), Entry(id="support-too", name="function", config={"role": "Refund/support", "function": "runtime_data:support"}))
     kernel = Kernel(plugins(twice), root=tmp_path)
-    with pytest.raises(NotActive, match="TwoFillers: 'Refund/support' has a filler already"):
+    with pytest.raises(NotActive, match="TwoActors: 'Refund/support' has an actor already"):
         async with asyncio.timeout(5):
             await kernel.start(strict=True)
     with pytest.raises(NotProvided):
@@ -134,36 +134,36 @@ async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wron
     async with Kernel(plugins(desk(roles=())), root=tmp_path) as kernel:
         # Only what began the return is in the log.
         assert sent(kernel.get(Log)) == [("customer", "RequestReturn", "R-1")]
-        # No role has a filler: nobody is asked.
-        assert kernel.get(Runtime).filled() == []
+        # No role has an actor: nobody is asked.
+        assert kernel.get(Runtime).assigned() == []
 
-    # A kind of filler is a subclass with one step, and settings of its own.
+    # A kind of actor is a subclass with one step, and settings of its own.
     class EchoConfig(RoleConfig):
         note: str = "none"
 
     made: list[tuple[str, str, str]] = []
 
-    class Echo(RoleFiller[EchoConfig]):
-        def filler(self, ctx: Context, protocol: Protocol, role: str) -> Filler:
+    class Echo(RoleActor[EchoConfig]):
+        def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
             made.append((protocol.name, role, self.config.note))
             return runtime_data.carrier
 
-    class Unwritten(RoleFiller):
+    class Unwritten(RoleActor):
         pass
 
     assert Echo.Config is EchoConfig and Unwritten.Config is RoleConfig
     async with Kernel({**plugins(desk(roles=())), "echo": Echo(EchoConfig(role="Refund/carrier", note="mine"))}, root=tmp_path) as kernel:
         runtime = kernel.get(Runtime)
-        assert made == [("Refund", "carrier", "mine")] and runtime.filled() == ["Refund/carrier"]
-    # The filler is the role's until its plugin is unmounted.
-    assert runtime.filled() == []
-    with pytest.raises(NotActive, match="Unwritten makes no filler"):
+        assert made == [("Refund", "carrier", "mine")] and runtime.assigned() == ["Refund/carrier"]
+    # The actor is the role's until its plugin is unmounted.
+    assert runtime.assigned() == []
+    with pytest.raises(NotActive, match="Unwritten makes no actor"):
         await Kernel({**plugins(desk(roles=())), "unwritten": Unwritten(RoleConfig(role="Refund/carrier"))}, root=tmp_path).start(strict=True)
 
 
-async def test_role_4_a_function_of_the_deployments_own_fills_a_role_by_its_name(tmp_path: Path) -> None:
+async def test_role_4_a_function_of_the_deployments_own_acts_as_a_role_by_its_name(tmp_path: Path) -> None:
     for name, said in (
-        ("runtime_data:NOT_A_FUNCTION", "'runtime_data:NOT_A_FUNCTION', the filler of 'Refund/carrier', is not a function"),
+        ("runtime_data:NOT_A_FUNCTION", "'runtime_data:NOT_A_FUNCTION', the actor of 'Refund/carrier', is not a function"),
         ("runtime_data:nothing", "there is no 'runtime_data:nothing'"),
         ("no_such_module:carrier", "there is no 'no_such_module:carrier'"),
         ("carrier", "'carrier' is not of the form module:name"),
@@ -190,7 +190,7 @@ async def test_role_5_a_deployment_runs_the_desk_to_its_end_and_goes_on_from_the
             assert done(kernel.get(Runtime).role("Refund/carrier")[0], log) == ["R-2"]
             before = sent(log)
     assert [record.getMessage() for record in caplog.records] == ["the task of 'runtime' did not end within 0.2 seconds of being asked to: it is cancelled"]
-    # The run had ended when the first plugin was unmounted: no filler is asked on what a plugin has taken away.
+    # The run had ended when the first plugin was unmounted: no actor is asked on what a plugin has taken away.
     assert runtime_data.CLOSED == ["ended"]
 
     # Started again on the same file, with a carrier that answers (a coroutine function): it goes on to the end.
@@ -239,12 +239,12 @@ async def test_role_6_an_agent_has_the_tools_that_are_offered_to_its_role_when_a
     # The model had the tool in each request, called it while it worked, and was given what it reads.
     assert all(tools == ["stock"] for tools in model.tools) and ("stock", "7 pairs") in model.returned
     assert ("support", "Approve", "R-1") in sent_of(tmp_path) and ("support", "Refund", "R-1") in sent_of(tmp_path)
-    # The filler is the agent harness, made with the settings of the entry; a folder of prompts is taken from the root.
-    [filler] = runtime_data.MADE
-    # The filler reads what is offered at each turn: the offer went with its plugin, so it has no tool now.
-    assert type(filler) is AgentFiller and filler.protocol is protocol and not filler.has_tools
-    assert filler.brief == "You work at the returns desk." and filler.instructions == {"Approve": "Take the item back."}
-    assert filler.limits == UsageLimits(request_limit=4, tool_calls_limit=9) and filler.attempts == 2 and filler.settings == {"temperature": 0.0}
+    # The actor is the agent harness, made with the settings of the entry; a folder of prompts is taken from the root.
+    [actor] = runtime_data.MADE
+    # The actor reads what is offered at each turn: the offer went with its plugin, so it has no tool now.
+    assert type(actor) is AgentActor and actor.protocol is protocol and not actor.has_tools
+    assert actor.brief == "You work at the returns desk." and actor.instructions == {"Approve": "Take the item back."}
+    assert actor.limits == UsageLimits(request_limit=4, tool_calls_limit=9) and actor.attempts == 2 and actor.settings == {"temperature": 0.0}
     assert any("WORK, as this deployment says it." in text for text in model.said)
 
     # An agent whose role was offered nothing has no tools, and is told of none.
@@ -293,7 +293,7 @@ def sent_of(directory: Path) -> list[tuple[str, str, str]]:
         return sent(log)
 
 
-async def test_role_7_a_decision_model_fills_a_role(tmp_path: Path) -> None:
+async def test_role_7_a_decision_model_acts_as_a_role(tmp_path: Path) -> None:
     runtime_data.MADE.clear()
     (tmp_path / "triage.json").write_text(json.dumps(runtime_data.triage_document()))
     shutil.copy(ROOT / "examples" / "triage" / "ontology.json", tmp_path / "ontology.json")
@@ -314,10 +314,10 @@ async def test_role_7_a_decision_model_fills_a_role(tmp_path: Path) -> None:
         assert opening is not None
         runtime.host.submit("intake", Engine.fill(opening["templates"][0], {"ticket": "T-1", "text": "I was charged twice."}))
         await until(lambda: any(kept.value["role"] == "triage" and kept.value["kind"] == "sent" for kept in log.read(0, 100)))
-    [filler] = runtime_data.MADE
-    assert type(filler) is DecisionFiller and filler.role == "triage" and filler.brief == "You sort tickets." and filler.threshold == 0.5 and filler.settings == {"timeout": 5}
+    [actor] = runtime_data.MADE
+    assert type(actor) is DecisionActor and actor.role == "triage" and actor.brief == "You sort tickets." and actor.threshold == 0.5 and actor.settings == {"timeout": 5}
     # The descriptions of the values are the ontology's, from a file that is taken from the root.
-    assert filler.descriptions != DecisionFiller(protocol, runtime_data.Picks(), "triage").descriptions
+    assert actor.descriptions != DecisionActor(protocol, runtime_data.Picks(), "triage").descriptions
     # The model of the plugin itself: at an endpoint that speaks ``/v1/systemone``.
     at = DecisionRole(DecisionConfig.model_validate({"role": "Triage/triage", "model": {"name": "d3", "url": "http://127.0.0.1:9/v1"}})).model()
     assert isinstance(at, SystemOneModel) and at.model_name == "d3" and at.base_url == "http://127.0.0.1:9/v1"
@@ -337,7 +337,7 @@ def test_role_8_the_plugins_are_named_by_entry_points_and_the_plan_says_what_eac
     )
     assert [type(plugin).__name__ for plugin in made.values()] == ["LogFile", "StateFile", "ProtocolRuntime", "FunctionRole", "AgentRole", "DecisionRole"]
     assert resolve("memory-state").__name__ == "StateInMemory"
-    # Listed with the fillers first: the order is found from what each needs.
+    # Listed with the actors first: the order is found from what each needs.
     kernel = Kernel({id: made[id] for id in ("support", "carrier", "triage", "runtime", "state", "log")})
     assert kernel.order() == ["state", "log", "runtime", "support", "carrier", "triage"]
     assert [one.__name__ for one in made["support"].needs] == ["Runtime", "Toolsets"] and [one.__name__ for one in made["runtime"].provides] == ["Runtime", "Toolsets"]
@@ -419,7 +419,7 @@ async def test_role_11_a_plugin_is_around_a_tool_of_the_agent_of_a_deployment(tm
     async with Kernel(plugins(desk(around, support, offers, begin(1), roles=roles)), root=tmp_path) as kernel:
         log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
         await until(lambda: done(protocol, log) == ["R-1"])
-    # The agent's plugin gave the filler what fires on the kernel's events: the listener answered, and the tool did not run.
+    # The agent's plugin gave the actor what fires on the kernel's events: the listener answered, and the tool did not run.
     assert ("stock", "none left") in runtime_data.SUPPORT.returned and ("stock", "7 pairs") not in runtime_data.SUPPORT.returned
 
 
@@ -429,7 +429,7 @@ async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_pa
         (tmp_path / name).mkdir()
 
     def tenant(name: str, returns: int) -> Entry:
-        """A group with a log, a state, a runtime and its fillers, in a directory of its own."""
+        """A group with a log, a state, a runtime and its actors, in a directory of its own."""
         inner = [entry.model_dump() for entry in desk(begin(returns))]
         # Each group has a log, a state and a runtime of its own: the group gives what its plugins provide a realm of its own.
         return Entry(id=name, name="group", isolate=True, config={"root": name, "entries": inner})
@@ -455,21 +455,21 @@ async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_pa
         assert done(protocol, one) == ["R-1"] and done(protocol, two) == ["R-1", "R-2"] and two.end() > one.end()
 
 
-async def test_role_13_a_filler_plugin_comes_and_goes_while_the_runtime_runs_and_its_fault_is_its_own(tmp_path: Path) -> None:
+async def test_role_13_a_actor_plugin_comes_and_goes_while_the_runtime_runs_and_its_fault_is_its_own(tmp_path: Path) -> None:
     others = ("customer", "carrier", "payments", "finance")
     async with Kernel(plugins(desk(begin(1), roles=others)), root=tmp_path) as kernel:
         log, runtime = kernel.get(Log), kernel.get(Runtime)
         protocol = runtime.role("Refund/support")[0]
         await until(lambda: sent(log) == [("customer", "RequestReturn", "R-1")])
 
-        # A filler plugin is added while the runtime runs, and its function raises an error that the policy does not name.
+        # An actor plugin is added while the runtime runs, and its function raises an error that the policy does not name.
         # That is a fault of this plugin: the kernel marks it as failed, and the runtime and every other plugin stay as they are.
         await kernel.add("support", plugins([function("support", "broken_support")])["support"])
         await until(lambda: kernel.states()["support"].state is State.failed)
         states = kernel.states()
         assert isinstance(states["support"].error, RuntimeError) and str(states["support"].error) == "the support desk is broken"
         assert all(standing.state is State.active for id, standing in states.items() if id != "support")
-        assert runtime.dispatcher is not None and runtime.parked() == [] and "Refund/support" not in runtime.filled()
+        assert runtime.dispatcher is not None and runtime.parked() == [] and "Refund/support" not in runtime.assigned()
         assert sent(log) == [("customer", "RequestReturn", "R-1")]
 
         # The plugin is replaced by one that works.  It is asked the turn that waited, and the return goes to its end.
@@ -479,7 +479,7 @@ async def test_role_13_a_filler_plugin_comes_and_goes_while_the_runtime_runs_and
 
         # Removed, its role is not asked.
         await kernel.remove("support")
-        assert "Refund/support" not in runtime.filled()
+        assert "Refund/support" not in runtime.assigned()
         runtime_data.DESK.begin(runtime.host, protocol, 2)
         await asyncio.sleep(0.2)
         assert sent(log)[-1] == ("customer", "RequestReturn", "R-2")

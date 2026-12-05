@@ -1,8 +1,8 @@
-"""The runtime: the host on a log, and the dispatcher that asks the fillers
+"""The runtime: the host on a log, and the dispatcher that asks the actors
 of its roles.
 
     runtime = Runtime(log, [refund])
-    with runtime.fill("Refund/support", support), runtime.fill("Refund/carrier", carrier):
+    with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier", carrier):
         await runtime.run()                # asks as the log says, until ``stop``
 
 It keeps nothing.  Each message is in the log, and so is each turn that is
@@ -27,8 +27,8 @@ from flint.document import Document, ProtocolDocument
 from flint.document.types import Verdict
 from flint.model.protocol import Protocol
 
-from tinderbox.fillers import PERMANENT, TRANSIENT
-from tinderbox.host import Asked, Dispatcher, Fault, Filler, Host, Parked, Registration, RetryPolicy, StateStore, Turn
+from tinderbox.actors import PERMANENT, TRANSIENT
+from tinderbox.host import Asked, Dispatcher, Fault, Actor, Host, Parked, Registration, RetryPolicy, StateStore, Turn
 from firebox import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
@@ -52,12 +52,12 @@ class SameName(ValueError):
     """Two protocols of the runtime have one name."""
 
 
-class TwoFillers(ValueError):
-    """A role was given a second filler."""
+class TwoActors(ValueError):
+    """A role was given a second actor."""
 
 
 class Running(RuntimeError):
-    """The runtime runs: it cannot be run a second time, and its fillers
+    """The runtime runs: it cannot be run a second time, and its actors
     are the ones that it began with."""
 
 
@@ -111,7 +111,7 @@ class Runtime:
     The host is made here and takes every role of each protocol, so that
     a message from one role to another is delivered here: there is no
     transport between two hosts yet.  ``host`` begins an enactment,
-    submits for a role that a person fills, and receives.
+    submits for a role that a person acts as, and receives.
 
     *state* is where the host keeps the record of each role in each
     enactment.  With none they are kept in the process, and the host reads
@@ -123,25 +123,25 @@ class Runtime:
     nouns.
 
     A role is named by its protocol, ``Refund/support``, as the gate names
-    it.  ``fill`` gives a role its filler, and ``run`` asks the fillers as
-    the log says.  A role with no filler is not asked.  A filler comes and
+    it.  ``assign`` gives a role its actor, and ``run`` asks the actors as
+    the log says.  A role with no actor is not asked.  An actor comes and
     goes at any time, also while the runtime runs: one that comes is asked
-    each turn that its role is owed, so the order in which the fillers
+    each turn that its role is owed, so the order in which the actors
     come does not matter.
 
-    *policy* says which errors of a filler are a failed turn and how such
-    a turn is asked again; with none, it is the fillers' ``TRANSIENT`` and
+    *policy* says which errors of an actor are a failed turn and how such
+    a turn is asked again; with none, it is the actors' ``TRANSIENT`` and
     ``PERMANENT`` under the defaults of ``RetryPolicy``.  An error that the
-    policy does not name is a fault of the filler's program.  It ends
-    ``run``, unless the filler was given with a *fault* to call: then the
-    filler is withdrawn, whoever gave it is told, and the runtime runs on.
+    policy does not name is a fault of the actor's program.  It ends
+    ``run``, unless the actor was given with a *fault* to call: then the
+    actor is withdrawn, whoever gave it is told, and the runtime runs on.
 
     ``attach`` names a consumer of the log, the bridge for one, so that an
     operator sees how far it has come.  The runtime asks nothing of it.
 
     *events* is where the runtime fires its events (``signals``): a turn
     that is parked, what an agent does in a turn, what came of each ask,
-    and, as a waterfall, each ask of a filler.  Under the kernel they are
+    and, as a waterfall, each ask of an actor.  Under the kernel they are
     the kernel's, so that a plugin listens; with none, the runtime has its
     own.
 
@@ -175,7 +175,7 @@ class Runtime:
         self.dispatcher: Dispatcher | None = None
         """The dispatcher, while the runtime runs."""
         self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
-        self._fillers: dict[str, tuple[Filler, Fault | None]] = {}
+        self._actors: dict[str, tuple[Actor, Fault | None]] = {}
         self._consumers: dict[str, Consumer] = {}
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
@@ -224,37 +224,37 @@ class Runtime:
             return Operating(self, scopes)
         return self.acting(role)
 
-    # -- who fills a role --------------------------------------------------------------
+    # -- who acts as a role --------------------------------------------------------------
 
     @contextmanager
-    def fill(self, role: str, filler: Filler, *, fault: Fault | None = None) -> Iterator[None]:
-        """Have *filler* fill *role*, until the block is left, also while
-        the runtime runs.  A filler that comes while it runs is asked
+    def assign(self, role: str, actor: Actor, *, fault: Fault | None = None) -> Iterator[None]:
+        """Have *actor* act as *role*, until the block is left, also while
+        the runtime runs.  An actor that comes while it runs is asked
         each turn that the role is owed then; one that goes is not asked
         again, and a turn of its role is owed until the role has a
-        filler.  A second filler for a role is ``TwoFillers``.
+        actor.  A second actor for a role is ``TwoActors``.
 
-        With *fault*, an error of the filler that the policy does not
-        name does not end ``run``: the filler is withdrawn, *fault* is
+        With *fault*, an error of the actor that the policy does not
+        name does not end ``run``: the actor is withdrawn, *fault* is
         called with the error, and the turn stays owed."""
         protocol, name = self.role(role)
-        if not callable(filler):
-            raise ValueError(f"the filler of '{role}' is not a function")
-        if role in self._fillers:
-            raise TwoFillers(f"'{role}' has a filler already")
-        self._fillers[role] = (filler, fault)
+        if not callable(actor):
+            raise ValueError(f"the actor of '{role}' is not a function")
+        if role in self._actors:
+            raise TwoActors(f"'{role}' has an actor already")
+        self._actors[role] = (actor, fault)
         if self.dispatcher is not None:
-            self.dispatcher.fill(protocol, name, self._asks(role, filler), fault=fault)
+            self.dispatcher.assign(protocol, name, self._asks(role, actor), fault=fault)
         try:
             yield
         finally:
-            self._fillers.pop(role, None)
+            self._actors.pop(role, None)
             if self.dispatcher is not None:
-                self.dispatcher.unfill(protocol, name)
+                self.dispatcher.unassign(protocol, name)
 
-    def filled(self) -> list[str]:
-        """The roles that have a filler."""
-        return list(self._fillers)
+    def assigned(self) -> list[str]:
+        """The roles that have an actor."""
+        return list(self._actors)
 
     # -- who consumes the log ----------------------------------------------------------
 
@@ -286,7 +286,7 @@ class Runtime:
 
     async def observed(self, turn: Turn, event: Mapping[str, Any]) -> None:
         """Fire ``AgentEvent``: *event*, which an agent did in *turn*.  The
-        filler of an agent is handed this."""
+        actor of an agent is handed this."""
         await self._quietly(AgentEvent(turn, event), self.name(turn["protocol"], turn["role"]))
 
     async def _quietly(self, event: Told, role: str) -> None:
@@ -312,11 +312,11 @@ class Runtime:
     # -- the run -----------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Ask the fillers as the log says, until ``stop``."""
+        """Ask the actors as the log says, until ``stop``."""
         if self.dispatcher is not None:
             raise Running("the runtime runs already")
-        registrations: list[Registration] = [(*self._roles[name], self._asks(name, filler)) for name, (filler, _) in self._fillers.items()]
-        faults = {(self._roles[name][0].name, self._roles[name][1]): fault for name, (_, fault) in self._fillers.items() if fault is not None}
+        registrations: list[Registration] = [(*self._roles[name], self._asks(name, actor)) for name, (actor, _) in self._actors.items()]
+        faults = {(self._roles[name][0].name, self._roles[name][1]): fault for name, (_, fault) in self._actors.items() if fault is not None}
         self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._told, faults=faults)
         self._task = asyncio.current_task()
         try:
@@ -331,7 +331,7 @@ class Runtime:
         except asyncio.CancelledError:
             if not self._cut:
                 raise
-            # ``stop`` cut a wait in which no filler was being asked.
+            # ``stop`` cut a wait in which no actor was being asked.
             if self._task is not None:
                 self._task.uncancel()
         finally:
@@ -340,7 +340,7 @@ class Runtime:
             self._stopping = self._cut = False
 
     def stop(self) -> None:
-        """Have ``run`` end.  While a filler is being asked, or the operator
+        """Have ``run`` end.  While an actor is being asked, or the operator
         is being told of a parked turn, the run ends when that is done: the
         message of the ask is in the log, or nothing is.  Otherwise it ends
         at once."""
@@ -349,15 +349,15 @@ class Runtime:
             self._cut = True
             self._task.cancel()
 
-    def _asks(self, role: str, filler: Filler) -> Filler:
-        """*filler* of *role*, noted as being asked while it is, and with
+    def _asks(self, role: str, actor: Actor) -> Actor:
+        """*actor* of *role*, noted as being asked while it is, and with
         each listener of ``Asking`` around it.  With no listener it is the
-        filler and nothing else."""
+        actor and nothing else."""
 
         async def ask(turn: Turn) -> Any:
             self._busy = True
             try:
-                return await self.events.waterfall(Asking(role, turn), lambda asking: filler(asking.turn))
+                return await self.events.waterfall(Asking(role, turn), lambda asking: actor(asking.turn))
             finally:
                 self._busy = False
 
@@ -373,13 +373,13 @@ class Runtime:
             self._busy = False
 
     def asked(self, asked: Asked) -> None:
-        """What is done with each ask of a filler.  Here: a line in the
+        """What is done with each ask of an actor.  Here: a line in the
         log of the program."""
         role, keys = self.name(asked["protocol"], asked["role"]), json.dumps(asked["keys"], ensure_ascii=False)
         if asked["failed"] is not None:
             failed = asked["failed"]
             if failed["kind"] == "fault":
-                then = "its filler is withdrawn, and the turn is asked when the role has a filler again"
+                then = "its actor is withdrawn, and the turn is asked when the role has an actor again"
             else:
                 then = "it is parked" if failed["again"] is None else f"it is asked again in {failed['again']:g} seconds"
             logger.warning("%s %s failed at ask %s (%s: %s): %s", role, keys, asked["attempt"], failed["error"], failed["why"], then)

@@ -1,5 +1,5 @@
-"""The returns desk with a language model at support: the role is filled by
-the agent harness, the others by the functions of ``desk.py``.
+"""The returns desk with a language model at support: the agent harness
+acts as that role, and the functions of ``desk.py`` as the others.
 
     python examples/returns-desk/agent_desk.py desk.sqlite \\
         --url http://host:8000/v1 --model the-model --returns 4 --show
@@ -27,7 +27,7 @@ parked.  ``--release`` has each parked turn asked again.
 
 The model is Pydantic AI's, for an endpoint that speaks OpenAI's chat
 completions.  This file puts three pieces together: the log, the host and
-the fillers; with ``--knowledge``, the knowledge service and its tools as
+the actors; with ``--knowledge``, the knowledge service and its tools as
 well.  The pieces do not know each other.
 """
 
@@ -54,7 +54,7 @@ from pydantic_ai.providers.openai import OpenAIProvider  # noqa: E402
 from pydantic_ai.settings import ModelSettings  # noqa: E402
 from pydantic_ai.usage import UsageLimits  # noqa: E402
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, Prompts, TurnContext  # noqa: E402
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, Prompts, TurnContext  # noqa: E402
 from tinderbox.host import Dispatcher, Host, Parked, RetryPolicy  # noqa: E402
 from tinderbox.knowledge import Ontology  # noqa: E402
 from tinderbox.log import SqliteLog  # noqa: E402
@@ -157,8 +157,8 @@ async def shop(directory: Path, returns: int) -> KnowledgeService:
     return service
 
 
-class Shown(AgentFiller):
-    """The filler, printing what the model said and did in each step."""
+class Shown(AgentActor):
+    """The actor, printing what the model said and did in each step."""
 
     async def work(self, context: TurnContext) -> list[ModelMessage]:
         messages = await super().work(context)
@@ -188,7 +188,7 @@ async def run(options: argparse.Namespace) -> int:
     of = desk.protocol()
     engine = Engine(of)
     knowledge = await shop(options.knowledge, options.returns) if options.knowledge else None
-    support = (Shown if options.show else AgentFiller)(
+    support = (Shown if options.show else AgentActor)(
         of,
         model,
         brief=BRIEF if knowledge is None else KNOWLEDGE_BRIEF,
@@ -206,10 +206,10 @@ async def run(options: argparse.Namespace) -> int:
             knowledge.close()
 
 
-async def _desk(options: argparse.Namespace, of: Protocol, engine: Engine, support: AgentFiller) -> int:
+async def _desk(options: argparse.Namespace, of: Protocol, engine: Engine, support: AgentActor) -> int:
     with SqliteLog.open(options.log) if options.log.exists() else SqliteLog.create(options.log) as log:
         host = Host(log, [(of, role) for role in desk.ROLES])
-        others = [filler for filler in desk.fillers(of) if filler[1] != "support"]
+        others = [actor for actor in desk.actors(of) if actor[1] != "support"]
         retries = RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, attempts=options.attempts, delay=options.delay)
         dispatcher = Dispatcher(host, log, [*others, (of, "support", support)], policy=retries, escalate=tell)
         for name in desk.begin(host, of, options.returns):

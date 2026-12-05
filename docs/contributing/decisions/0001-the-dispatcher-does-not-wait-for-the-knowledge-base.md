@@ -3,6 +3,8 @@
 - **Status:** accepted
 - **Date:** 2026-12-03
 
+*Correction, 2026-12-05:* what this document calls a filler is called an **actor** since that day. `fillers.md` is [actors.md](../../actors.md), the package `tinderbox.fillers` is `tinderbox.actors`, and the rules FILL-1 to FILL-6 are ACTOR-1 to ACTOR-6. The text below keeps the words of its time.
+
 ## Context
 
 Two things follow the host's log, and neither knows the other. The dispatcher asks a role when an entry changes that role's record ([host.md](../../host.md), "Dispatch by the log"). The bridge, which was shaped on this day and is not built yet, writes the facts of each message to the knowledge base, at least once, and keeps the offset that it has reached beside those facts.

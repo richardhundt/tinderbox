@@ -28,7 +28,7 @@ Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a s
              Administration
                 │         │        │                         │        │         │
                 ▼         ▼        ▼                         ▼        ▼         ▼
- pieces      knowledge   gate   identity                    log      host     fillers
+ pieces      knowledge   gate   identity                    log      host     actors
                 │         │        │                         │        │
  stores      knowledge. grants. principals.              log.sqlite  desk.state
              sqlite     sqlite  sqlite                               (the host's read model of the log)
@@ -37,7 +37,7 @@ Nothing imports upward. `tests/test_pieces.py` holds each row, and also that a s
  the kernel, a piece, is imported by each service and surface for its plugin, and by no piece
 ```
 
-There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, a filler for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, one identity signs every caller in, and one gate says what each caller's role holds. To operate the runtime takes scopes on its own nouns; the surface asks the gate and hands them to the runtime, which refuses by them. `tinderbox.bridge` follows the runtime's log and writes the facts of its messages to the knowledge service, through the gate ([bridge.md](../bridge.md)).
+There are two services, and they do not know each other. `tinderbox.service` is the knowledge side: the knowledge base, the gate and identity. `tinderbox.runtime` is the protocol side: the host on a log, an actor for each role, and the dispatcher that asks them ([runtime.md](../runtime.md)). The surfaces are where they meet. `tinderbox.tools` offers the knowledge tools to roles of the runtime. `tinderbox.rest` is HTTP for both: a deployment has the routes of what it names, one identity signs every caller in, and one gate says what each caller's role holds. To operate the runtime takes scopes on its own nouns; the surface asks the gate and hands them to the runtime, which refuses by them. `tinderbox.bridge` follows the runtime's log and writes the facts of its messages to the knowledge service, through the gate ([bridge.md](../bridge.md)).
 
 ## Plugins
 
@@ -45,8 +45,8 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 
 `firebox` mounts plugins from a deployment file, a YAML list of entries with patches over it. A plugin says which services it needs and provides, and what it registers is undone when it is unmounted ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)).
 
-- **The kernel is a piece** and imports no other package. **No piece imports it:** a package is made mountable by a plugin beside it, in a service or a surface. So the knowledge base, the gate, identity, the log, the host and the fillers do not know that there is a kernel.
-- **An extension is a plugin of another package,** named in the deployment file. It needs a service (`KnowledgeService`, `RestApp`, `Runtime`, `Toolsets`) and adds to it through that service's own methods: a route, a filler for a role, tools for a role.
+- **The kernel is a piece** and imports no other package. **No piece imports it:** a package is made mountable by a plugin beside it, in a service or a surface. So the knowledge base, the gate, identity, the log, the host and the actors do not know that there is a kernel.
+- **An extension is a plugin of another package,** named in the deployment file. It needs a service (`KnowledgeService`, `RestApp`, `Runtime`, `Toolsets`) and adds to it through that service's own methods: a route, an actor for a role, tools for a role.
 - **Starting has three steps:** each plugin is mounted, each is told that all are mounted, and the tasks start. Stopping ends the tasks first and then unmounts.
 
 ```text
@@ -63,7 +63,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
                                       sqlite-state ──provides──▶ StateStore
                                       runtime ──needs both, provides──▶ Runtime, Toolsets; runs the dispatcher
                                       knowledge-tools ──offers tools for roles to──▶ Toolsets
-                                      agent, decision, function ──each gives one role its filler in──▶ Runtime
+                                      agent, decision, function ──each gives one role its actor in──▶ Runtime
 ```
 
 ## The packages
@@ -72,7 +72,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 |---|---|---|---|---|
 | `tinderbox.log` | Piece | A durable list of JSON values: append, read from an offset, wait | `Log`, `SqliteLog` | Nothing |
 | `tinderbox.host` | Piece | The record of each role that it runs, as the log folded through flint-lang's engine; dispatch by the log; retries and parked turns | Uses a log through its port; `StateStore`, `MemoryState`, `SqliteState` for its records | flint-lang |
-| `tinderbox.fillers` | Piece | What fills a role: a person's form, the agent harness, the decision filler; their prompts | None | flint-lang, Pydantic AI, Jinja, AG-UI's events |
+| `tinderbox.actors` | Piece | What acts as a role: a person's form, the agent harness, the decision actor; their prompts | None | flint-lang, Pydantic AI, Jinja, AG-UI's events |
 | `tinderbox.knowledge` | Piece | Given an ontology, entities and their relationships; lists in PostgREST's syntax; a search by trigrams | `Store`, `SqliteStore` | Pydantic |
 | `tinderbox.gate` | Piece | The scopes of each role of a protocol | `GrantStore`, `SqliteGrantStore` | flint-lang |
 | `tinderbox.identity` | Piece | Who is asking, in which role: principals, keys, tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, pwdlib |
@@ -80,7 +80,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | `tinderbox.trajectory` | Piece | What an agent did inside a turn, by turn and by run, as events of AG-UI: telemetry, from which nothing is decided | `Trajectories`, `SqliteTrajectories` | AG-UI's events |
 | `tinderbox.service` | Service | The knowledge base, the gate and identity together; its plugin | None | flint-lang, Pydantic |
 | `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
-| `tinderbox.runtime` | Service | The log, the host and the fillers together: the protocols of a deployment, running; the recorder of what its agents did; its plugins | None | flint-lang, Pydantic AI |
+| `tinderbox.runtime` | Service | The log, the host and the actors together: the protocols of a deployment, running; the recorder of what its agents did; its plugins | None | flint-lang, Pydantic AI |
 | `tinderbox.tools` | Surface | The knowledge service as tools of the agent harness, each of which reads; its plugin offers them to roles of the runtime | None | Pydantic AI |
 | `tinderbox.bridge` | Surface | The facts of the messages of the log, written to the knowledge service through the gate; its plugin | None: its mark is in the knowledge store | flint-lang, Pydantic |
 
@@ -115,9 +115,9 @@ Pieces couple through data, not imports.
 
 | Form | Whose | Used between |
 |---|---|---|
-| Protocol document, record, transaction, outcome, template, sent message | flint-lang | The host, the fillers, the gate (role names) |
+| Protocol document, record, transaction, outcome, template, sent message | flint-lang | The host, the actors, the gate (role names) |
 | Entry `host.entry/1`, and the turn entry `host.turn/1` | The host | The host and the log; a consumer of the log |
-| The turn: a role's templates and its record | The host makes it | The host's dispatcher and a filler. Each of the two pieces declares the form; neither imports the other's. |
+| The turn: a role's templates and its record | The host makes it | The host's dispatcher and an actor. Each of the two pieces declares the form; neither imports the other's. |
 | Ontology, entity, link, change, parsed query | The knowledge base | The service and the surface |
 | Scope `noun:verb`, role `Protocol/role` | The gate | The service; identity keeps a role as text |
 | Claims: principal, role, expiry | Identity | The service and the surface |
@@ -130,13 +130,13 @@ Pieces couple through data, not imports.
  the log ──entry──▶ host: fold into the role's record ──▶ dispatcher: is a message enabled?
                                                               │ yes: a turn
                                                               ▼
-                                           filler (a function, a person, a model)
+                                           actor (a function, a person, a model)
                                                               │ one transaction, or nothing
                                                               ▼
                               host: flint-lang's engine decides ──accepted──▶ the log
 ```
 
-- **A filler proposes, the engine decides.** A filler is handed a turn: the templates of its role and its role's record. It has no other effect.
+- **An actor proposes, the engine decides.** An actor is handed a turn: the templates of its role and its role's record. It has no other effect.
 - **Dispatch runs by the log.** An entry changes a role's record; a role with a message enabled is asked. The dispatcher may delay and never chooses whether a role sends.
 - **A turn that fails** is retried by a policy when the failure is transient, and parked for an operator when it is permanent or the attempts run out. A parked turn is an entry in the log.
 

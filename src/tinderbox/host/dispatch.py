@@ -2,13 +2,13 @@
 and it has a message enabled.
 
     an entry in the log -> the record of a role changes -> the role has a
-    message enabled -> its filler is asked -> what it sends is an entry
+    message enabled -> its actor is asked -> what it sends is an entry
 
 Nothing polls.  The chain goes on while entries come, and it ends by itself
-when a record changes and nothing is enabled, or when a filler gives
+when a record changes and nothing is enabled, or when an actor gives
 nothing (Richard, 2026-12-02: "everything still runs by the log").
 
-A **filler** fills one role of one protocol.  It is a function from a turn
+An **actor** acts as one role of one protocol.  It is a function from a turn
 to a transaction, or to ``None`` for no move; a coroutine function first,
 and a plain function is taken too.  A turn is one enactment: the message
 templates that the role can send now, and the record of the role.
@@ -42,18 +42,18 @@ from tinderbox.host.entries import FORM, Parked
 from tinderbox.host.host import Host, Kept, Submitted, Turn
 from tinderbox.host.retries import RetryPolicy
 
-Filler = Callable[[Turn], Awaitable[Any] | Any]
+Actor = Callable[[Turn], Awaitable[Any] | Any]
 """A turn in; a transaction, or ``None``, out.  A coroutine function is
 awaited; a plain function is called where it stands, so it must not wait
-long.  What a filler returns is the engine's to judge."""
+long.  What an actor returns is the engine's to judge."""
 
-Registration = tuple[Protocol, str, Filler]
-"""A filler as it is given: the protocol, the role, the function."""
+Registration = tuple[Protocol, str, Actor]
+"""An actor as it is given: the protocol, the role, the function."""
 
 Fault = Callable[[Exception], None]
-"""How whoever gave a filler is told that it raised an error which the
-policy does not name: a fault of the filler's program.  The dispatcher
-has withdrawn the filler when it calls this."""
+"""How whoever gave an actor is told that it raised an error which the
+policy does not name: a fault of the actor's program.  The dispatcher
+has withdrawn the actor when it calls this."""
 
 
 class Followed(Port):
@@ -67,11 +67,11 @@ class Followed(Port):
 
 
 class Failed(TypedDict):
-    """A turn that failed: the name of the class of the filler's error,
-    what it says, and its kind.  ``again`` is the seconds until the filler
+    """A turn that failed: the name of the class of the actor's error,
+    what it says, and its kind.  ``again`` is the seconds until the actor
     is asked again; ``None`` when the turn is parked, and for a ``fault``:
-    the filler raised an error that the policy does not name, it is
-    withdrawn, and the turn is asked again when the role has a filler."""
+    the actor raised an error that the policy does not name, it is
+    withdrawn, and the turn is asked again when the role has an actor."""
 
     error: str
     why: str
@@ -80,13 +80,13 @@ class Failed(TypedDict):
 
 
 class Asked(TypedDict):
-    """One time that a filler was asked.  ``cause`` is the offset of the
+    """One time that an actor was asked.  ``cause`` is the offset of the
     entry that changed the record of the role; ``None`` for a role that had
     a message enabled when the dispatcher began, and for a turn that the
     operator released.  ``keys`` names the enactment: the value of each
     entry key.  ``attempt`` is 1, or more for a turn that failed before.
     ``submitted`` is what ``Host.submit`` gave for the transaction of the
-    filler; ``None`` when the filler gave nothing.  ``failed`` is ``None``
+    actor; ``None`` when the actor gave nothing.  ``failed`` is ``None``
     unless the turn failed."""
 
     cause: int | None
@@ -121,7 +121,7 @@ class _Retry:
 
 
 class Dispatcher:
-    """Asks the fillers of one host as its log says.
+    """Asks the actors of one host as its log says.
 
     A dispatcher begins when it is made: it notes the end of the log, and
     each role that has a message enabled then.  When it runs, it first asks
@@ -131,20 +131,20 @@ class Dispatcher:
     nothing that the log does not give again: a new dispatcher on the same
     log goes on.
 
-    A role with no filler here is not asked.  What somebody else submits
+    A role with no actor here is not asked.  What somebody else submits
     for it, a person at a form for one, is an entry like any other.
 
-    A role is given its filler, and the filler is taken away, at any
-    time: ``fill`` and ``unfill``.  A filler that is given while the
+    A role is given its actor, and the actor is taken away, at any
+    time: ``assign`` and ``unassign``.  An actor that is given while the
     dispatcher runs is asked each turn that its role is owed then, so
-    the order in which fillers come does not matter.
+    the order in which actors come does not matter.
 
-    *policy* says which errors of a filler are a failed turn, of which
+    *policy* says which errors of an actor are a failed turn, of which
     kind, and how such a turn is asked again.  An error that the policy
-    does not name is a fault of the filler's program: it comes out of
-    ``run``, unless the filler was given with a *fault* to call.  *escalate* is called for each turn that
+    does not name is a fault of the actor's program: it comes out of
+    ``run``, unless the actor was given with a *fault* to call.  *escalate* is called for each turn that
     is parked.  *faults* has, by the name of a protocol and a role, what is
-    called for a fault of a filler of *fillers*, as ``fill`` takes it.
+    called for a fault of an actor of *actors*, as ``assign`` takes it.
     ``parked`` lists those turns, and ``release`` has one asked
     again.  Both are in the log: a dispatcher that starts on a log with a
     parked turn does not ask it, and tells the operator of it again.
@@ -154,7 +154,7 @@ class Dispatcher:
         self,
         host: Host,
         log: Followed,
-        fillers: Sequence[Registration],
+        actors: Sequence[Registration],
         *,
         policy: RetryPolicy | None = None,
         escalate: Escalate | None = None,
@@ -164,51 +164,51 @@ class Dispatcher:
         self._log = log
         self._policy = policy if policy is not None else RetryPolicy()
         self._escalate = escalate
-        self._fillers: dict[tuple[str, str], Filler] = {}
+        self._actors: dict[tuple[str, str], Actor] = {}
         self._faults: dict[tuple[str, str], Fault] = {}
         self._entry_keys: dict[str, list[str]] = {}
-        # For each enactment of a role, the end of the log when its filler was last asked.
+        # For each enactment of a role, the end of the log when its actor was last asked.
         self._asked_at: dict[_Key, int] = {}
         self._retries: dict[_Key, _Retry] = {}
         self._cursor = log.end()
-        # The roles whose parked turns the operator has not been told of since their filler came.
+        # The roles whose parked turns the operator has not been told of since their actor came.
         self._untold: list[tuple[str, str]] = []
         self._first: deque[tuple[str, str, dict[str, Any]]] = deque()
-        # Set when a filler is given, so that a wait for the next entry ends.
+        # Set when an actor is given, so that a wait for the next entry ends.
         self._woken = asyncio.Event()
-        # The parked turns are read once for the fillers that the dispatcher begins with.
+        # The parked turns are read once for the actors that the dispatcher begins with.
         parked_now = self._parked_now()
-        for protocol, role, filler in fillers:
-            self._give(protocol, role, filler, None, parked_now)
+        for protocol, role, actor in actors:
+            self._give(protocol, role, actor, None, parked_now)
             if faults is not None and (protocol.name, role) in faults:
                 self._faults[(protocol.content_hash, role)] = faults[(protocol.name, role)]
 
-    # -- who fills a role --------------------------------------------------------------
+    # -- who acts as a role --------------------------------------------------------------
 
-    def fill(self, protocol: Protocol, role: str, filler: Filler, *, fault: Fault | None = None) -> None:
-        """Give *role* of *protocol* its filler, also while the dispatcher
-        runs.  The filler is asked each turn that the role is owed now,
+    def assign(self, protocol: Protocol, role: str, actor: Actor, *, fault: Fault | None = None) -> None:
+        """Give *role* of *protocol* its actor, also while the dispatcher
+        runs.  The actor is asked each turn that the role is owed now,
         once for each enactment, and from then on as the log says.  A
         turn that is parked is not asked, and the operator is told of it
-        again.  A second filler for a role is a ``ValueError``.
+        again.  A second actor for a role is a ``ValueError``.
 
-        With *fault*, an error of the filler that the policy does not
-        name does not come out of ``run``: the filler is withdrawn and
+        With *fault*, an error of the actor that the policy does not
+        name does not come out of ``run``: the actor is withdrawn and
         *fault* is called with the error.  The turn stays owed."""
-        self._give(protocol, role, filler, fault, self._parked_now())
+        self._give(protocol, role, actor, fault, self._parked_now())
 
     def _parked_now(self) -> set[_Key]:
         return {(parked["protocol"], parked["role"], canonical_json(parked["keys"])) for parked in self._host.parked()}
 
-    def _give(self, protocol: Protocol, role: str, filler: Filler, fault: Fault | None, parked_now: set[_Key]) -> None:
+    def _give(self, protocol: Protocol, role: str, actor: Actor, fault: Fault | None, parked_now: set[_Key]) -> None:
         if not isinstance(protocol, Protocol):
-            raise ValueError(f"a filler is given for a protocol, not for {protocol!r}")
-        if not callable(filler):
-            raise ValueError(f"the filler of '{role}' of protocol '{protocol.name}' is not a function")
+            raise ValueError(f"an actor is given for a protocol, not for {protocol!r}")
+        if not callable(actor):
+            raise ValueError(f"the actor of '{role}' of protocol '{protocol.name}' is not a function")
         key = (protocol.content_hash, role)
-        if key in self._fillers:
-            raise ValueError(f"'{role}' of protocol '{protocol.name}' has two fillers")
-        self._fillers[key] = filler
+        if key in self._actors:
+            raise ValueError(f"'{role}' of protocol '{protocol.name}' has two actors")
+        self._actors[key] = actor
         if fault is not None:
             self._faults[key] = fault
         self._entry_keys[protocol.content_hash] = sorted(protocol.entry_keys())
@@ -218,16 +218,16 @@ class Dispatcher:
         self._untold.append(key)
         self._woken.set()
 
-    def unfill(self, protocol: Protocol, role: str) -> None:
-        """Take the filler of *role* of *protocol* away.  The role is not
+    def unassign(self, protocol: Protocol, role: str) -> None:
+        """Take the actor of *role* of *protocol* away.  The role is not
         asked from now on, and a turn of it that waited to be asked, a
-        failed one too, is owed until the role has a filler again.  An
-        ask that is under way is finished.  A role with no filler is
+        failed one too, is owed until the role has an actor again.  An
+        ask that is under way is finished.  A role with no actor is
         left as it is."""
         self._withdraw((protocol.content_hash, role))
 
     def _withdraw(self, key: tuple[str, str]) -> None:
-        self._fillers.pop(key, None)
+        self._actors.pop(key, None)
         self._faults.pop(key, None)
         self._first = deque(owed for owed in self._first if (owed[0], owed[1]) != key)
         for waiting in [waiting for waiting in self._retries if (waiting[0], waiting[1]) == key]:
@@ -261,7 +261,7 @@ class Dispatcher:
         it goes on from where it was."""
         while True:
             if len(self._untold) > 0:
-                # The operator is told again of what the log has parked, and nobody has released, for each role that got a filler.
+                # The operator is told again of what the log has parked, and nobody has released, for each role that got an actor.
                 untold, self._untold = self._untold, []
                 for parked in self._host.parked():
                     if (parked["protocol"], parked["role"]) in untold:
@@ -269,8 +269,8 @@ class Dispatcher:
                 continue
             if len(self._first) > 0:
                 found, role, keys = self._first.popleft()
-                # A released turn of a role that has no filler now is owed: it is asked when a filler comes.
-                turn = self._host.turn(found, role, keys) if (found, role) in self._fillers else None
+                # A released turn of a role that has no actor now is owed: it is asked when an actor comes.
+                turn = self._host.turn(found, role, keys) if (found, role) in self._actors else None
                 if turn is not None:
                     yield await self._ask(None, turn, 1)
                 continue
@@ -300,7 +300,7 @@ class Dispatcher:
 
     async def _wait(self, seconds: float) -> bool:
         """Wait for an entry after the cursor, for *seconds* at most, and
-        say whether there is something to do.  A filler that is given
+        say whether there is something to do.  An actor that is given
         meanwhile ends the wait: its role may be owed a turn."""
         self._woken.clear()
         if len(self._first) > 0 or len(self._untold) > 0:
@@ -323,19 +323,19 @@ class Dispatcher:
         return self._retries.pop(min(due)[1]) if len(due) > 0 else None
 
     async def _after(self, kept: Kept) -> Asked | None:
-        """Ask the role of the entry *kept*, when it has a filler and a
+        """Ask the role of the entry *kept*, when it has an actor and a
         message enabled, and was not asked since the entry."""
         entry = kept.value
         if entry["form"] != FORM:
             return None  # an entry of a turn, parked or released, is not a message
         found, role = entry["message"]["protocol"], entry["role"]
-        if (found, role) not in self._fillers:
+        if (found, role) not in self._actors:
             return None
         turn = self._host.turn(found, role, entry["message"]["keys"])
         if turn is None:
             return None
         if self._asked_at.get((found, role, canonical_json(self._keys(turn))), -1) > kept.offset:
-            # The filler was asked with a record that had this entry already.
+            # The actor was asked with a record that had this entry already.
             return None
         return await self._ask(kept.offset, turn, 1)
 
@@ -348,7 +348,7 @@ class Dispatcher:
         self._asked_at[key] = self._log.end()
         asked: Asked = {"cause": cause, "protocol": found, "role": role, "keys": keys, "attempt": attempt, "submitted": None, "failed": None}
         try:
-            transaction = self._fillers[(found, role)](turn)
+            transaction = self._actors[(found, role)](turn)
             if inspect.isawaitable(transaction):
                 transaction = await transaction
         except self._policy.failures as error:
@@ -358,7 +358,7 @@ class Dispatcher:
             fault = self._faults.get((found, role))
             if fault is None:
                 raise
-            # A fault of the filler's program, and whoever gave the filler takes it.  The turn is owed.
+            # A fault of the actor's program, and whoever gave the actor takes it.  The turn is owed.
             self._withdraw((found, role))
             asked["failed"] = {"error": type(error).__name__, "why": str(error), "kind": "fault", "again": None}
             fault(error)
@@ -371,7 +371,7 @@ class Dispatcher:
         return asked
 
     async def _failed(self, asked: Asked, error: Exception) -> Failed:
-        """What becomes of the turn of *asked*, whose filler gave *error*:
+        """What becomes of the turn of *asked*, whose actor gave *error*:
         it waits to be asked again, or it is parked and the operator is
         told."""
         policy, attempt = self._policy, asked["attempt"]

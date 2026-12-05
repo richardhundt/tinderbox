@@ -1,5 +1,5 @@
-"""A role that a person fills: a turn as a form, and a post as a
-transaction (``docs/fillers.md``, FILL-1 to FILL-6)."""
+"""A role that a person acts as: a turn as a form, and a post as a
+transaction (``docs/actors.md``, ACTOR-1 to ACTOR-6)."""
 
 from __future__ import annotations
 
@@ -13,14 +13,14 @@ from flint.adapters.schemas import Schemas
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.fillers import checked, form, kind, template_of, transaction
+from tinderbox.actors import checked, form, kind, template_of, transaction
 from tinderbox.host import Host
 from tinderbox.log import SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
 
 
-def test_fill_1_a_turn_is_checked_before_it_is_read(refund: Protocol, shapes: Protocol) -> None:
+def test_actor_1_a_turn_is_checked_before_it_is_read(refund: Protocol, shapes: Protocol) -> None:
     turn = answer_turn(shapes)
     assert checked(shapes, turn) is turn
     for wrong, match in [
@@ -41,7 +41,7 @@ def test_fill_1_a_turn_is_checked_before_it_is_read(refund: Protocol, shapes: Pr
     assert template_of(turn, "Answer", "a") is None  # type: ignore[arg-type]
 
 
-def test_fill_2_a_turn_is_one_form_for_each_message_and_its_post_is_a_transaction_that_the_engine_accepts(
+def test_actor_2_a_turn_is_one_form_for_each_message_and_its_post_is_a_transaction_that_the_engine_accepts(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = Host(log, [(refund, role) for role in ROLES])
@@ -65,7 +65,7 @@ def test_fill_2_a_turn_is_one_form_for_each_message_and_its_post_is_a_transactio
     assert host.submit("support", given)["outcome"]["outcome"] == "accepted"
 
 
-def test_fill_3_each_shape_of_value_has_an_input_of_its_kind(shapes: Protocol) -> None:
+def test_actor_3_each_shape_of_value_has_an_input_of_its_kind(shapes: Protocol) -> None:
     turn = answer_turn(shapes)
     (answer,) = forms(form(shapes, turn))
     inputs = {name.removeprefix("out."): given for name, given in answer["inputs"].items()}
@@ -106,7 +106,7 @@ FILLED = {
 }
 
 
-def test_fill_4_what_is_posted_becomes_a_json_value_of_each_type(shapes: Protocol) -> None:
+def test_actor_4_what_is_posted_becomes_a_json_value_of_each_type(shapes: Protocol) -> None:
     turn = answer_turn(shapes)
     engine = Engine(shapes)
     given = transaction(shapes, turn, FILLED)
@@ -124,7 +124,7 @@ def test_fill_4_what_is_posted_becomes_a_json_value_of_each_type(shapes: Protoco
     assert engine.decide(turn["record"], given)["outcome"] == "accepted"
 
 
-def test_fill_5_what_does_not_read_as_a_value_is_passed_on_and_the_engine_says_where(shapes: Protocol) -> None:
+def test_actor_5_what_does_not_read_as_a_value_is_passed_on_and_the_engine_says_where(shapes: Protocol) -> None:
     turn = answer_turn(shapes)
     wrong = FILLED | {"out.count": "three", "out.score": "fast", "out.data": "{broken", "out.priority": "urgent", "out.amount": "12,50", "out.day": ""}
     given = transaction(shapes, turn, wrong)
@@ -138,7 +138,7 @@ def test_fill_5_what_does_not_read_as_a_value_is_passed_on_and_the_engine_says_w
     assert transaction(shapes, turn, missing)["out"]["tags"] == ""
 
 
-def test_fill_6_the_message_and_the_keys_are_the_turns_and_text_is_escaped(shapes: Protocol) -> None:
+def test_actor_6_the_message_and_the_keys_are_the_turns_and_text_is_escaped(shapes: Protocol) -> None:
     turn = answer_turn(shapes)
     for stale, why in [
         ({**FILLED, "message": "Ask"}, "another message"),

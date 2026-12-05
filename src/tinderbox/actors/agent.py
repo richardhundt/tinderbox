@@ -1,6 +1,6 @@
-"""A role that a language model fills: the agent harness.
+"""A role that a language model acts as: the agent harness.
 
-From the outside ``AgentFiller`` is a filler like any other: a turn in, a
+From the outside ``AgentActor`` is an actor like any other: a turn in, a
 transaction out (Richard, 2026-12-02: "From the outside though, you're
 still expecting a filled template").  Inside, a turn has two steps, and
 each is a run of a Pydantic AI agent:
@@ -45,10 +45,10 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.fillers.model import ModelFiller, NoMessage, TurnContext
-from tinderbox.fillers.observing import AgUi, Observe, as_json
-from tinderbox.fillers.prompts import Prompts
-from tinderbox.fillers.turns import Turn, checked, template_of
+from tinderbox.actors.model import ModelActor, NoMessage, TurnContext
+from tinderbox.actors.observing import AgUi, Observe, as_json
+from tinderbox.actors.prompts import Prompts
+from tinderbox.actors.turns import Turn, checked, template_of
 
 
 @dataclass
@@ -63,8 +63,8 @@ class ClosedToolset(WrapperToolset[TurnContext]):
         raise ModelRetry(self.prompts.closed(ctx.deps))
 
 
-class AgentFiller(ModelFiller):
-    """A filler that a language model drives: it works, then it decides.
+class AgentActor(ModelActor):
+    """An actor that a language model drives: it works, then it decides.
 
     *model* is a model of Pydantic AI, or the name of one.  *brief* is the
     deployment's own words to the model about its role.  *instructions* has
@@ -81,7 +81,7 @@ class AgentFiller(ModelFiller):
     *capabilities* are Pydantic AI's, for both runs of a turn: its own way
     to put something around a request to the model or a call of a tool.
 
-    A subclass can change a step: ``context`` (of ``ModelFiller``),
+    A subclass can change a step: ``context`` (of ``ModelActor``),
     ``work``, ``decide``, ``output`` and ``accept`` are each one thing, and
     ``ran`` is one run of an agent of Pydantic AI with what it did told.
     """
@@ -125,16 +125,16 @@ class AgentFiller(ModelFiller):
         )
 
     def offered(self) -> list[AbstractToolset[TurnContext]]:
-        """The toolsets of the filler now: its own tools, and those that
+        """The toolsets of the actor now: its own tools, and those that
         were given, which may be a function that is asked at each turn.
-        A toolset that is offered or withdrawn after the filler was made
+        A toolset that is offered or withdrawn after the actor was made
         is therefore there, or gone, at the next turn."""
         given = self._toolsets() if callable(self._toolsets) else self._toolsets
         return [*self._own, *given]
 
     @property
     def has_tools(self) -> bool:
-        """Whether the filler has a tool now."""
+        """Whether the actor has a tool now."""
         return len(self.offered()) > 0
 
     def context(self, turn: Turn) -> TurnContext:

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from flint.engine import Engine
 from flint.model.protocol import Protocol
-from runtime_data import DESK, FILLERS, QUICK, Flaky, done, filled, sent, until
+from runtime_data import DESK, ACTORS, QUICK, Flaky, done, assigned, sent, until
 from test_runtime import running
 
 from tinderbox.host import RetryPolicy, Turn
@@ -88,7 +88,7 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
     def support(turn: Turn) -> Any:
         if not mended:
             raise Flaky("the endpoint is down")
-        return FILLERS["support"](turn)
+        return ACTORS["support"](turn)
 
     runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
     # The nouns are the runtime's own, each with its owner before a dot.
@@ -106,7 +106,7 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
     assert operator.parked() == [] and runtime.operating(Scopes(["runtime.parked:*"])).parked() == [] and operator.scopes == Scopes(["runtime.parked:read", "runtime.parked:write"])
 
     DESK.begin(runtime.host, refund, 2)
-    with filled(runtime, {**FILLERS, "support": support}):
+    with assigned(runtime, {**ACTORS, "support": support}):
         async with running(runtime):
             await until(lambda: len(operator.parked()) == 2)
             # Each with its role by the name of its protocol, in the order in which they were parked.
@@ -126,11 +126,11 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
     assert json.dumps(operator.parked())  # what an operator is shown is JSON
 
 
-async def test_act_5_a_person_and_the_fillers_take_part_in_one_enactment(log: SqliteLog, refund: Protocol) -> None:
-    # Support has no filler: a person acts as it.  The other roles are functions, and are asked as the log says.
+async def test_act_5_a_person_and_the_actors_take_part_in_one_enactment(log: SqliteLog, refund: Protocol) -> None:
+    # Support has no actor: a person acts as it.  The other roles are functions, and are asked as the log says.
     runtime = Runtime(log, [refund], idle=QUICK)
     desk = runtime.acting("Refund/support")
-    with filled(runtime, {role: filler for role, filler in FILLERS.items() if role != "support"}):
+    with assigned(runtime, {role: actor for role, actor in ACTORS.items() if role != "support"}):
         async with running(runtime):
             # The customer begins, through its own role.
             customer = runtime.acting("Refund/customer")

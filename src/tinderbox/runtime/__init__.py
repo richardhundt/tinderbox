@@ -1,12 +1,12 @@
 """The runtime: the protocols of a deployment, running.
 
     runtime = Runtime(log, [refund])
-    with runtime.fill("Refund/support", support):
+    with runtime.assign("Refund/support", support):
         await runtime.run()                       # asks as the log says, until ``stop``
 
 This is a service.  It puts three pieces together, the log, the host and
-the fillers, and changes none of them: the host is made on the log, each
-role is given its filler, and the dispatcher asks them.  It keeps no store
+the actors, and changes none of them: the host is made on the log, each
+role is given its actor, and the dispatcher asks them.  It keeps no store
 of its own and knows no HTTP.
 
 As plugins (``tinderbox.yml``):
@@ -15,9 +15,9 @@ As plugins (``tinderbox.yml``):
     sqlite-state   provides the state: the record of each role in each enactment, in a file
     memory-state   the same, kept in the process
     runtime        the host and the dispatcher; provides ``Runtime`` and ``Toolsets``
-    function       a function of the deployment's own fills a role
-    agent          a language model fills a role, with the tools offered to it
-    decision       a decision model fills a role
+    function       a function of the deployment's own acts as a role
+    agent          a language model acts as a role, with the tools offered to it
+    decision       a decision model acts as a role
     trajectory     keeps what the agents did in each turn, beside the log; provides ``Recorder``
 
 ``Runtime.attach`` names a consumer of the log, such as the bridge, and an
@@ -29,7 +29,7 @@ sees.
 
 The runtime fires events (``firebox.Events``): ``TurnParked``,
 ``AgentEvent``, ``AskEnded``, and three waterfalls: ``Asking`` around each
-ask of a filler, ``ModelRequesting`` around each request of an agent to
+ask of an actor, ``ModelRequesting`` around each request of an agent to
 its model, and ``ToolCalling`` around each tool that an agent calls.  Under the kernel a plugin listens with ``ctx.on``.  The
 ``Recorder`` listens to what the agents do and keeps it by turn, as events
 of AG-UI, and many readers follow it (``docs/trajectory.md``).
@@ -59,7 +59,7 @@ from tinderbox.runtime.plugin import (
     ProtocolRuntime,
     RetryConfig,
     RoleConfig,
-    RoleFiller,
+    RoleActor,
     RuntimeConfig,
     StateFile,
     StateFileConfig,
@@ -73,12 +73,12 @@ from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retri
 from tinderbox.runtime.feed import Feed
 from tinderbox.runtime.signals import AgentEvent, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked
 from tinderbox.runtime.trajectory import Recorder
-from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoFillers, UnknownRole, document_of, protocol_of
+from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoActors, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
     "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
-    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleFiller", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
+    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleActor", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
     "AgentEvent", "AskEnded", "Asking", "FiresEvents", "ModelRequesting", "Recorder", "ToolCalling", "TurnParked", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
-    "Toolsets", "TwoConsumers", "TwoFillers", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
+    "Toolsets", "TwoConsumers", "TwoActors", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
 ]

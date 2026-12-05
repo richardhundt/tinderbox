@@ -76,7 +76,7 @@ async def test_disp_1_at_its_start_a_dispatcher_asks_each_role_that_has_a_messag
     host = desk_host(log, refund)
     desk.begin(host, refund, 2)
     # Two returns were begun before there was a dispatcher.  Support can answer both.
-    dispatcher = Dispatcher(host, log, desk.fillers(refund))
+    dispatcher = Dispatcher(host, log, desk.actors(refund))
     first = await asked_by(dispatcher, 2)
     assert [sent(asked) for asked in first] == [(None, "support", "Approve"), (None, "support", "Reject")]
     assert [asked["keys"] for asked in first] == [{"returnId": "R-1"}, {"returnId": "R-2"}]
@@ -87,7 +87,7 @@ async def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = desk_host(log, refund)
-    dispatcher = Dispatcher(host, log, desk.fillers(refund))
+    dispatcher = Dispatcher(host, log, desk.actors(refund))
     desk.begin(host, refund, 1)
     asks = await asked_by(dispatcher)
     # The whole return, from the one message that began it.  Each cause is the entry that the role received.
@@ -105,7 +105,7 @@ async def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_
     assert Engine(refund).done(desk.whole(refund, log)["R-1"])
 
 
-async def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_of_its_record(
+async def test_disp_3_a_actor_that_gives_nothing_is_asked_once_for_each_change_of_its_record(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     seen: list[list[str]] = []
@@ -113,9 +113,9 @@ async def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_
     def watcher(turn: Turn) -> None:
         seen.append([template["message"] for template in turn["templates"]])
 
-    fillers = [(refund, "customer", watcher)] + [filler for filler in desk.fillers(refund) if filler[1] != "customer"]
+    actors = [(refund, "customer", watcher)] + [actor for actor in desk.actors(refund) if actor[1] != "customer"]
     host = desk_host(log, refund)
-    dispatcher = Dispatcher(host, log, fillers)
+    dispatcher = Dispatcher(host, log, actors)
     desk.begin(host, refund, 1)
     asks = await asked_by(dispatcher)
     # Support approved; the customer can ship, was asked once, and sent nothing.  The log ends there.
@@ -125,11 +125,11 @@ async def test_disp_3_a_filler_that_gives_nothing_is_asked_once_for_each_change_
     assert seen == [["Ship"]]
 
 
-async def test_disp_4_a_role_with_no_filler_is_not_asked_and_what_is_submitted_for_it_is_an_entry_like_any_other(
+async def test_disp_4_a_role_with_no_actor_is_not_asked_and_what_is_submitted_for_it_is_an_entry_like_any_other(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     host = desk_host(log, refund)
-    dispatcher = Dispatcher(host, log, [filler for filler in desk.fillers(refund) if filler[1] != "support"])
+    dispatcher = Dispatcher(host, log, [actor for actor in desk.actors(refund) if actor[1] != "support"])
     desk.begin(host, refund, 1)
     assert await asked_by(dispatcher) == []
     # A person decides for support, by another way than the dispatcher.
@@ -179,13 +179,13 @@ async def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, r
     path = tmp_path / "log.sqlite"
     with SqliteLog.create(path) as log:
         host = desk_host(log, refund)
-        dispatcher = Dispatcher(host, log, desk.fillers(refund))
+        dispatcher = Dispatcher(host, log, desk.actors(refund))
         desk.begin(host, refund, 2)
         assert [sent(asked) for asked in await asked_by(dispatcher, 2)] == [(1, "support", "Approve"), (3, "support", "Reject")]
         # The process ends here, with the customer of R-1 not yet asked to ship.
     with SqliteLog.open(path) as log:
         host = desk_host(log, refund)
-        again = Dispatcher(host, log, desk.fillers(refund))
+        again = Dispatcher(host, log, desk.actors(refund))
         assert [sent(asked) for asked in await asked_by(again)] == [
             (None, "customer", "Ship"), (9, "carrier", "Received"), (11, "support", "Refund"), (13, "payments", "Refunded"),
         ]
@@ -195,7 +195,7 @@ async def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, r
         assert all(engine.done(record) for record in desk.whole(refund, log).values())
 
 
-async def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_filler_is_not_asked_again(
+async def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_actor_is_not_asked_again(
     log: SqliteLog, refund: Protocol, desk: ModuleType
 ) -> None:
     calls = 0
@@ -216,22 +216,22 @@ async def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_filler
     assert await asked_by(dispatcher) == [] and calls == 1 and log.end() == 2
 
 
-async def test_disp_9_a_filler_is_given_for_a_role_that_the_host_takes_and_once(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_9_a_actor_is_given_for_a_role_that_the_host_takes_and_once(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = Host(log, [(refund, "customer"), (refund, "support")])
-    support = next(filler for filler in desk.fillers(refund) if filler[1] == "support")
+    support = next(actor for actor in desk.actors(refund) if actor[1] == "support")
     with pytest.raises(ValueError, match="does not take the role 'carrier'"):
         Dispatcher(host, log, [(refund, "carrier", lambda turn: None)])
-    with pytest.raises(ValueError, match="'support' of protocol 'Refund' has two fillers"):
+    with pytest.raises(ValueError, match="'support' of protocol 'Refund' has two actors"):
         Dispatcher(host, log, [support, support])
-    with pytest.raises(ValueError, match="the filler of 'support' of protocol 'Refund' is not a function"):
+    with pytest.raises(ValueError, match="the actor of 'support' of protocol 'Refund' is not a function"):
         Dispatcher(host, log, [(refund, "support", "approve everything")])  # type: ignore[list-item]
-    with pytest.raises(ValueError, match="a filler is given for a protocol"):
+    with pytest.raises(ValueError, match="an actor is given for a protocol"):
         Dispatcher(host, log, [("Refund", "support", support[2])])  # type: ignore[list-item]
 
 
 async def test_disp_10_a_dispatcher_that_waits_is_woken_by_an_entry(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
-    dispatcher = Dispatcher(host, log, desk.fillers(refund))
+    dispatcher = Dispatcher(host, log, desk.actors(refund))
     # Nothing is in the log.  A return is begun a moment later, from another thread.
     timer = threading.Timer(0.2, desk.begin, args=(host, refund, 1))
     timer.start()
@@ -244,7 +244,7 @@ async def test_disp_10_a_dispatcher_that_waits_is_woken_by_an_entry(log: SqliteL
 
 async def test_disp_11_two_returns_at_once_each_go_to_their_end(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
-    dispatcher = Dispatcher(host, log, desk.fillers(refund))
+    dispatcher = Dispatcher(host, log, desk.actors(refund))
     desk.begin(host, refund, 3)
     asks = await asked_by(dispatcher)
     by_return: dict[str, list[str | None]] = {}
@@ -260,10 +260,10 @@ async def test_disp_11_two_returns_at_once_each_go_to_their_end(log: SqliteLog, 
     assert all(written[asked["cause"]]["message"]["keys"]["returnId"] == asked["keys"]["returnId"] for asked in asks)  # type: ignore[index]
 
 
-async def test_disp_12_a_filler_is_asked_once_for_a_record_that_two_entries_made(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_12_a_actor_is_asked_once_for_a_record_that_two_entries_made(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
     with SqliteLog.create(tmp_path / "one.sqlite") as log:
         host = desk_host(log, refund)
-        dispatcher = Dispatcher(host, log, desk.fillers(refund))
+        dispatcher = Dispatcher(host, log, desk.actors(refund))
         desk.begin(host, refund, 1)
         await asked_by(dispatcher)
         to_support = [e["message"] for e in entries(log) if e["kind"] == "received" and e["role"] == "support"]
@@ -284,11 +284,11 @@ async def test_disp_12_a_filler_is_asked_once_for_a_record_that_two_entries_made
 
 
 class Down(Exception):
-    """The error by which a filler of these tests says that its turn failed for now."""
+    """The error by which an actor of these tests says that its turn failed for now."""
 
 
 class Refused(Down):
-    """The error by which a filler says that its turn cannot go well until somebody changes something."""
+    """The error by which an actor says that its turn cannot go well until somebody changes something."""
 
 
 QUICK = RetryPolicy(transient=(Down,), permanent=(Refused,), attempts=3, delay=0.01, factor=2.0, longest=1.0)
@@ -296,8 +296,8 @@ QUICK = RetryPolicy(transient=(Down,), permanent=(Refused,), attempts=3, delay=0
 
 
 def failing(desk: ModuleType, errors: list[Exception]) -> tuple[Any, list[float]]:
-    """A filler of support that raises the next of *errors* while there is
-    one, and then fills as ``desk.py`` does; and the time of each ask."""
+    """An actor of support that raises the next of *errors* while there is
+    one, and then answers as ``desk.py`` does; and the time of each ask."""
     times: list[float] = []
 
     def support(turn: Turn) -> Any:
@@ -310,7 +310,7 @@ def failing(desk: ModuleType, errors: list[Exception]) -> tuple[Any, list[float]
 
 
 def desk_dispatcher(host: Host, log: SqliteLog, refund: Protocol, desk: ModuleType, support: Any, **more: Any) -> Dispatcher:
-    others = [filler for filler in desk.fillers(refund) if filler[1] != "support"]
+    others = [actor for actor in desk.actors(refund) if actor[1] != "support"]
     return Dispatcher(host, log, [*others, (refund, "support", support)], **more)
 
 
@@ -326,7 +326,7 @@ async def test_disp_13_an_error_that_the_policy_does_not_name_comes_out_of_run_a
     assert await asked_by(careless) == [] and careless.parked() == [] and log.end() == 2
 
 
-async def test_disp_14_a_filler_is_a_coroutine_function_or_a_plain_one(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_14_a_actor_is_a_coroutine_function_or_a_plain_one(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     waited = 0
 
     async def support(turn: Turn) -> Any:
@@ -336,7 +336,7 @@ async def test_disp_14_a_filler_is_a_coroutine_function_or_a_plain_one(log: Sqli
         return desk.support(turn)
 
     host = desk_host(log, refund)
-    others = [filler for filler in desk.fillers(refund) if filler[1] != "support"]
+    others = [actor for actor in desk.actors(refund) if actor[1] != "support"]
     dispatcher = Dispatcher(host, log, [*others, (refund, "support", support)])
     desk.begin(host, refund, 1)
     asks = await asked_by(dispatcher)
@@ -547,32 +547,32 @@ async def test_disp_22_a_parked_turn_is_a_new_turn_when_its_record_changes(tmp_p
         assert Host(log, [(ping, "a"), (ping, "b")]).parked() == []
 
 
-async def test_disp_24_a_role_is_given_its_filler_and_loses_it_while_the_dispatcher_runs(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_24_a_role_is_given_its_actor_and_loses_it_while_the_dispatcher_runs(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
-    fillers = {role: filler for _, role, filler in desk.fillers(refund)}
-    dispatcher = Dispatcher(host, log, [(refund, role, filler) for role, filler in fillers.items() if role != "support"])
+    actors = {role: actor for _, role, actor in desk.actors(refund)}
+    dispatcher = Dispatcher(host, log, [(refund, role, actor) for role, actor in actors.items() if role != "support"])
     desk.begin(host, refund, 1)
-    # Support has no filler: its turn is owed, and nobody is asked.
+    # Support has no actor: its turn is owed, and nobody is asked.
     assert await asked_by(dispatcher) == []
-    # Its filler comes after the turn did.  It is asked that turn, and the return goes to its end,
-    # as under a dispatcher that began with every filler: the order in which fillers come does not matter.
-    dispatcher.fill(refund, "support", fillers["support"])
+    # Its actor comes after the turn did.  It is asked that turn, and the return goes to its end,
+    # as under a dispatcher that began with every actor: the order in which actors come does not matter.
+    dispatcher.assign(refund, "support", actors["support"])
     asks = await asked_by(dispatcher)
     assert sent(asks[0]) == (None, "support", "Approve") and Engine(refund).done(desk.whole(refund, log)["R-1"])
-    with pytest.raises(ValueError, match="'support' of protocol 'Refund' has two fillers"):
-        dispatcher.fill(refund, "support", fillers["support"])
+    with pytest.raises(ValueError, match="'support' of protocol 'Refund' has two actors"):
+        dispatcher.assign(refund, "support", actors["support"])
     with pytest.raises(ValueError, match="does not take the role 'nobody'"):
-        dispatcher.fill(refund, "nobody", fillers["support"])
+        dispatcher.assign(refund, "nobody", actors["support"])
 
-    # The filler is taken away: the next return waits for support.  Taking away what is not there does nothing.
-    dispatcher.unfill(refund, "support")
-    dispatcher.unfill(refund, "support")
+    # The actor is taken away: the next return waits for support.  Taking away what is not there does nothing.
+    dispatcher.unassign(refund, "support")
+    dispatcher.unassign(refund, "support")
     desk.begin(host, refund, 2)
     assert await asked_by(dispatcher) == [] and len(host.turns(refund.content_hash, "support")) == 1
-    # A filler that is given while the dispatcher waits for an entry ends the wait, and is asked.
+    # An actor that is given while the dispatcher waits for an entry ends the wait, and is asked.
     waiting = asyncio.create_task(asked_by(dispatcher, 1, idle=None))
     await asyncio.sleep(0.05)
-    dispatcher.fill(refund, "support", fillers["support"])
+    dispatcher.assign(refund, "support", actors["support"])
     (first,) = await asyncio.wait_for(waiting, 5.0)
     # The desk's support rejects the second return.
     assert sent(first) == (None, "support", "Reject")
@@ -580,31 +580,31 @@ async def test_disp_24_a_role_is_given_its_filler_and_loses_it_while_the_dispatc
     assert Engine(refund).done(desk.whole(refund, log)["R-2"])
 
 
-async def test_disp_25_a_fault_of_a_filler_goes_to_whoever_gave_it_and_the_turn_stays_owed(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+async def test_disp_25_a_fault_of_a_actor_goes_to_whoever_gave_it_and_the_turn_stays_owed(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
     host = desk_host(log, refund)
-    fillers = {role: filler for _, role, filler in desk.fillers(refund)}
-    others = [(refund, role, filler) for role, filler in fillers.items() if role != "support"]
+    actors = {role: actor for _, role, actor in desk.actors(refund)}
+    others = [(refund, role, actor) for role, actor in actors.items() if role != "support"]
     faults: list[Exception] = []
 
     def broken(turn: Turn) -> Any:
-        raise RuntimeError("a fault of the filler")
+        raise RuntimeError("a fault of the actor")
 
     dispatcher = Dispatcher(host, log, others, policy=QUICK)
     desk.begin(host, refund, 1)
-    dispatcher.fill(refund, "support", broken, fault=faults.append)
-    # The policy does not name the error.  It does not come out of ``run``: the filler is withdrawn, and whoever gave it is told.
+    dispatcher.assign(refund, "support", broken, fault=faults.append)
+    # The policy does not name the error.  It does not come out of ``run``: the actor is withdrawn, and whoever gave it is told.
     (asked,) = await asked_by(dispatcher)
-    assert asked["failed"] == {"error": "RuntimeError", "why": "a fault of the filler", "kind": "fault", "again": None} and asked["submitted"] is None
-    assert [str(fault) for fault in faults] == ["a fault of the filler"]
+    assert asked["failed"] == {"error": "RuntimeError", "why": "a fault of the actor", "kind": "fault", "again": None} and asked["submitted"] is None
+    assert [str(fault) for fault in faults] == ["a fault of the actor"]
     # Nothing is written for the turn and nothing is parked: the turn is owed, and nobody is asked for it.
     assert host.parked() == [] and len(host.turns(refund.content_hash, "support")) == 1
     assert await asked_by(dispatcher) == []
-    # A filler that is given again is asked the turn.
-    dispatcher.fill(refund, "support", fillers["support"])
+    # An actor that is given again is asked the turn.
+    dispatcher.assign(refund, "support", actors["support"])
     asks = await asked_by(dispatcher)
     assert sent(asks[0]) == (None, "support", "Approve") and Engine(refund).done(desk.whole(refund, log)["R-1"])
 
-    # The fillers that a dispatcher begins with take a fault by the name of the protocol and the role.
+    # The actors that a dispatcher begins with take a fault by the name of the protocol and the role.
     desk.begin(host, refund, 2)
     second = Dispatcher(host, log, [*others, (refund, "support", broken)], policy=QUICK, faults={("Refund", "support"): faults.append})
     (asked,) = await asked_by(second)

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tinderbox"
 version = "0.0.1"
 requires-python = ">=3.13"
-description = "Tinderbox: a host with a durable log, role fillers and a knowledge base, for the protocols of flint-lang"
+description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for the protocols of flint-lang"
 # The log needs nothing but the standard library.  The agent harness is on
 # Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
@@ -74,7 +74,7 @@ where = ["src"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"tinderbox.fillers" = ["templates/*.jinja"]
+"tinderbox.actors" = ["templates/*.jinja"]
 
 [tool.pytest.ini_options]
 # Tinderbox's own tests.  What is under apps/ has its own, and is run by its own command.

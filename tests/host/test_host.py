@@ -55,7 +55,7 @@ def asked_by(dispatcher: Dispatcher) -> list[Asked]:
 def one_return(log: SqliteLog, refund: Protocol, desk: ModuleType) -> Host:
     """A host with every role, after one return that support approves."""
     host = Host(log, all_roles(refund))
-    dispatcher = Dispatcher(host, log, desk.fillers(refund))
+    dispatcher = Dispatcher(host, log, desk.actors(refund))
     assert desk.begin(host, refund, 1) == ["R-1"]
     for asked in asked_by(dispatcher):
         assert asked["submitted"] is None or asked["submitted"]["outcome"]["outcome"] == "accepted"
@@ -118,7 +118,7 @@ def test_host_3_a_host_that_starts_again_has_the_same_records_and_writes_nothing
         assert log.end() == 12
         assert again.undelivered == []
         # It goes on: nothing is left to send, and a new return begins.
-        assert asked_by(Dispatcher(again, log, desk.fillers(refund))) == []
+        assert asked_by(Dispatcher(again, log, desk.actors(refund))) == []
         assert desk.begin(again, refund, 2) == ["R-2"]
         assert log.end() == 14
 
@@ -240,12 +240,12 @@ def test_host_8_two_hosts_with_a_log_each_have_the_records_that_one_host_has(tmp
     with SqliteLog.create(tmp_path / "front.sqlite") as front_log, SqliteLog.create(tmp_path / "back.sqlite") as back_log:
         front_host = Host(front_log, [(refund, role) for role in sorted(front)])
         back_host = Host(back_log, [(refund, role) for role in sorted(back)])
-        fillers = desk.fillers(refund)
-        front_fillers = [filler for filler in fillers if filler[1] in front]
-        back_fillers = [filler for filler in fillers if filler[1] in back]
+        actors = desk.actors(refund)
+        front_actors = [actor for actor in actors if actor[1] in front]
+        back_actors = [actor for actor in actors if actor[1] in back]
 
-        front_dispatcher = Dispatcher(front_host, front_log, front_fillers)
-        back_dispatcher = Dispatcher(back_host, back_log, back_fillers)
+        front_dispatcher = Dispatcher(front_host, front_log, front_actors)
+        back_dispatcher = Dispatcher(back_host, back_log, back_actors)
         desk.begin(front_host, refund, 1)
         carried_front = carried_back = 0
         for _ in range(50):
@@ -430,7 +430,7 @@ def test_host_15_a_message_from_another_host_needs_the_seed_of_its_enactment(tmp
         assert quote["in"] == {"item": "lamp"}
 
 
-# -- fillers, and threads ----------------------------------------------------------------
+# -- actors, and threads ----------------------------------------------------------------
 
 
 def test_host_17_several_threads_can_submit_and_each_message_has_an_offset_of_its_own(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:

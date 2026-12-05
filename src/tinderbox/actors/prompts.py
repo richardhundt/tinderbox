@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from jinja2 import BaseLoader, ChoiceLoader, DictLoader, Environment, FileSystemLoader, StrictUndefined
 
 if TYPE_CHECKING:
-    from tinderbox.fillers.model import Offer, Supply, TurnContext
+    from tinderbox.actors.model import Offer, Supply, TurnContext
 
 DEFAULTS = Path(__file__).parent / "templates"
 """The folder of the templates that Tinderbox has."""

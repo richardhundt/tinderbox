@@ -31,7 +31,7 @@ PACKAGES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
 PIECES: dict[str, set[str]] = {
     "log": set(),
     "host": {"flint"},
-    "fillers": {"flint", "pydantic_ai", "jinja2", "ag_ui"},
+    "actors": {"flint", "pydantic_ai", "jinja2", "ag_ui"},
     "knowledge": {"pydantic"},
     "gate": {"flint"},
     "identity": {"jwt", "pwdlib"},
@@ -48,14 +48,14 @@ import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
     "service": ({"knowledge", "gate", "identity"}, {"flint", "pydantic", "firebox"}),
-    "runtime": ({"log", "host", "fillers", "gate", "trajectory"}, {"flint", "pydantic_ai", "firebox"}),
+    "runtime": ({"log", "host", "actors", "gate", "trajectory"}, {"flint", "pydantic_ai", "firebox"}),
 }
 """For each service, the pieces that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
     "rest": ({"service", "runtime", "knowledge", "gate", "identity", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn", "firebox"}),
-    "tools": ({"service", "runtime", "knowledge", "gate", "fillers"}, {"pydantic_ai", "firebox"}),
+    "tools": ({"service", "runtime", "knowledge", "gate", "actors"}, {"pydantic_ai", "firebox"}),
     "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log"}, {"flint", "pydantic", "firebox"}),
 }
 """For each surface, the services and the pieces that it may import, and

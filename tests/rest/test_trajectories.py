@@ -1,7 +1,7 @@
 """What the agents did, over HTTP (``docs/trajectory.md``, TRAJ-12 and
 TRAJ-13): the returns desk of the turn routes, with the trajectories in a
 file and their routes.  Support is a person there, so a test keeps the
-events itself, through the recorder of the deployment, as the filler of
+events itself, through the recorder of the deployment, as the actor of
 an agent and the runtime would."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""A role that a decision model fills.
+"""A role that a decision model acts as.
 
 A decision model writes no text.  It is handed a state and typed
 questions about it, and it answers each with probabilities
@@ -6,7 +6,7 @@ questions about it, and it answers each with probabilities
 2026-12-02: "The decision model can only choose as far as I know. It can't
 generate text, so its choices would have to be defined as enumerations").
 
-``DecisionFiller`` is a filler like any other: a turn in, a transaction
+``DecisionActor`` is an actor like any other: a turn in, a transaction
 out.  It asks one request of the model:
 
 - which message the role sends, when it can send more than one;
@@ -14,9 +14,9 @@ out.  It asks one request of the model:
   of its enumeration, or yes or no for a ``Boolean``.
 
 The message that the model picks is sent, with the values that the model
-picked for it.  There is no answer that sends nothing.  A role whose
-messages supply a value of another type cannot be filled by a decision
-model, and that is an error when the filler is made.
+picked for it.  There is no answer that sends nothing.  A decision model
+cannot act as a role whose messages supply a value of another type, and
+that is an error when the actor is made.
 
 The model is Pydantic AI's ``DecisionModel``, which has the endpoint and
 checks each answer against its question.  The descriptions of the values
@@ -37,9 +37,9 @@ from flint.model.models import Adornment
 from flint.model.protocol import Protocol
 from pydantic_ai.models.decision import ChoiceAnswer, ChoiceQuestion, DecisionAnswer, DecisionModel, DecisionModelSettings, DecisionQuestion, DecisionRequest, NoulAnswer, NoulQuestion
 
-from tinderbox.fillers.model import ModelFiller, Offer, Supply, TurnContext, Undecided, Unsure
-from tinderbox.fillers.prompts import Prompts
-from tinderbox.fillers.turns import Turn, checked, kind
+from tinderbox.actors.model import ModelActor, Offer, Supply, TurnContext, Undecided, Unsure
+from tinderbox.actors.prompts import Prompts
+from tinderbox.actors.turns import Turn, checked, kind
 
 MESSAGE = "message"
 """The name of the question of which message the role sends.  The question
@@ -73,11 +73,11 @@ def yes_or_no(schema: Mapping[str, Any]) -> bool:
     return schema.get("type") == "boolean"
 
 
-class DecisionFiller(ModelFiller):
-    """A filler that a decision model drives: it chooses.
+class DecisionActor(ModelActor):
+    """An actor that a decision model drives: it chooses.
 
     *model* is a decision model of Pydantic AI.  *role* is the role that
-    the filler fills; each value that a message of the role supplies must
+    the actor acts as; each value that a message of the role supplies must
     be one that a decision model can choose.  *ontology* has the
     ``enumerations`` that describe the values: an enumeration describes a
     value of the protocol when it has exactly the same values.  With an
@@ -113,7 +113,7 @@ class DecisionFiller(ModelFiller):
         self.settings = settings
         self.descriptions = self._described(self._enumerations(ontology))
 
-    # -- when the filler is made -------------------------------------------------------
+    # -- when the actor is made -------------------------------------------------------
 
     @staticmethod
     def _enumerations(ontology: Mapping[str, Any] | None) -> dict[str, dict[str, str | None]] | None:
@@ -165,7 +165,7 @@ class DecisionFiller(ModelFiller):
                 else:
                     described[carried.name] = enumerations[names[0]]
         if len(wrong) > 0:
-            raise ValueError(f"a decision model cannot fill '{self.role}' of protocol '{self.protocol.name}': " + "; ".join(wrong))
+            raise ValueError(f"a decision model cannot act as '{self.role}' of protocol '{self.protocol.name}': " + "; ".join(wrong))
         return described
 
     # -- a turn ------------------------------------------------------------------------

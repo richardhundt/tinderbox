@@ -1,4 +1,4 @@
-"""The turn: what a filler is handed (``docs/fillers.md``)."""
+"""The turn: what an actor is handed (``docs/actors.md``)."""
 
 from __future__ import annotations
 

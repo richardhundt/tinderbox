@@ -1,5 +1,5 @@
 """The knowledge tools as a plugin: they are offered to the roles that an
-agent fills.
+agent acts as.
 
     - id: knowledge-tools
       name: knowledge-tools

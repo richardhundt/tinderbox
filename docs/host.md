@@ -16,7 +16,7 @@ host.receive(sent)                           # a message from another host
 host.record(hash, "support", keys)          # the record of one enactment
 host.records(hash, "support")               # one record for each enactment; it reads them all
 
-dispatcher = Dispatcher(host, log, fillers)  # ask the fillers as the log says
+dispatcher = Dispatcher(host, log, actors)  # ask the actors as the log says
 for asked in dispatcher.run(): ...           # to the end of the log
 ```
 
@@ -30,7 +30,7 @@ The log is what is true: each message that the engine accepts is an entry in it.
 {"protocol": "sha256:8ad5…", "role": "support", "templates": [...], "record": {...}}
 ```
 
-A turn is what a filler is handed for one enactment: the message templates that the role can send now, and the record of the role. Richard decided on 2026-12-02 that a filler gets its role's record beside its templates. The record has only what the role sent or received (HOST-2), so it tells the filler nothing that its role has not seen. [fillers.md](fillers.md) has the form.
+A turn is what an actor is handed for one enactment: the message templates that the role can send now, and the record of the role. Richard decided on 2026-12-02 that an actor gets its role's record beside its templates. The record has only what the role sent or received (HOST-2), so it tells the actor nothing that its role has not seen. [actors.md](actors.md) has the form.
 
 ## The entry
 
@@ -74,7 +74,7 @@ A turn is what a filler is handed for one enactment: the message templates that 
 | `cause` | The offset of the entry that led to the turn, or `null`. |
 | `error`, `why` | The last failure: the name of its class, and what it says. |
 | `reason` | `permanent`, or `exhausted` for a transient failure that the policy gave up. |
-| `attempts` | How often the filler was asked. |
+| `attempts` | How often the actor was asked. |
 
 The host writes both, as it writes each entry: `Host.park`, `Host.release`. `Host.parked()` is the turns that are parked now. A turn is parked from its `parked` entry until its `released` entry, or until an entry of a message in the record of that role in that enactment: the record changed, so it is a new turn. So the parked turns follow from the log alone, and a host that starts again has the same.
 
@@ -178,7 +178,7 @@ The files were 3.4 MB for the log and 2.5 MB for the state. A start in memory wa
 | HOST-13 | A host refuses, with `LogDoesNotFit`, a log with an entry that is not a host's, or that is of a protocol or a role that it was not given, or that the record of its role does not take. |
 | HOST-14 | A protocol with external parameters has a seed. The seed begins an enactment at a host, and each entry of the enactment has it. After that it is left out, or it is equal. |
 | HOST-15 | A message from another host begins an enactment here with the seed that comes with it. |
-| HOST-16 | Not used. It was the rule of `run`, which asked the fillers in a loop until none moved. Dispatch by the log took its place (below). |
+| HOST-16 | Not used. It was the rule of `run`, which asked the actors in a loop until none moved. Dispatch by the log took its place (below). |
 | HOST-17 | Several threads can call one host. Each call is whole: a send and its delivery are next to each other in the log. |
 | HOST-18 | A parked turn and its release are entries, and a host that starts again has the same parked turns. A message in the record of the role, sent or received, ends a parked turn. A turn of an enactment that the role has no record of is not parked. |
 | HOST-19 | A host refuses an entry of a turn that does not fit: another kind, other members, a protocol or an enactment that it does not have, or a release of a turn that is not parked. |
@@ -193,14 +193,14 @@ The files were 3.4 MB for the log and 2.5 MB for the state. A start in memory wa
 **Decided by Richard, 2026-12-02:** "we can have a record change, which triggers a dispatch, which writes to the log, which changes the record, which triggers a dispatch... […] It's still not `poll` until no more emissions. […] So everything still runs by the log."
 
 ```text
-an entry in the log -> the record of a role changes -> the role has a message enabled -> its filler is asked
+an entry in the log -> the record of a role changes -> the role has a message enabled -> its actor is asked
         ^                                                                                      |
         +------------------------------ what it sends is an entry <----------------------------+
 ```
 
-A `Dispatcher` is made from a host, the log that the host writes, and fillers: a function for a role of a protocol, from a turn to a transaction or to nothing. It reads the log; it keeps nothing that the log does not give again.
+A `Dispatcher` is made from a host, the log that the host writes, and actors: a function for a role of a protocol, from a turn to a transaction or to nothing. It reads the log; it keeps nothing that the log does not give again.
 
-`run` is a coroutine: `async for asked in dispatcher.run(): ...` (Richard, 2026-12-02: "I would also lean toward async as first class"). A filler is a coroutine function, which is awaited, or a plain function, which is called where it stands. The host and the log are not coroutines: their calls are short, and the wait for an entry has a thread.
+`run` is a coroutine: `async for asked in dispatcher.run(): ...` (Richard, 2026-12-02: "I would also lean toward async as first class"). An actor is a coroutine function, which is awaited, or a plain function, which is called where it stands. The host and the log are not coroutines: their calls are short, and the wait for an entry has a thread.
 
 Dispatch decides when a role is asked. It never decides whether a role sends. A role that can send again after its own message is asked again, for as long as the protocol lets it: a protocol that lets a role send without end is its author's (Richard, the same day: "I'm leaning toward it being the protocol author's problem").
 
@@ -210,18 +210,18 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 |---|---|
 | DISP-1 | A dispatcher begins when it is made. It first asks each role that then had a message enabled, once for each enactment. |
 | DISP-2 | After that, for each entry of the log from where it began, the role of the entry is asked, for the enactment of the entry, when it has a message enabled. The message that it sends names its cause: the envelope has the offset of that entry. |
-| DISP-3 | A filler that gives nothing is not asked again until its record changes. |
-| DISP-4 | A role with no filler is not asked. What somebody else submits for it is an entry like any other, and the roles that it reaches are asked. |
+| DISP-3 | An actor that gives nothing is not asked again until its record changes. |
+| DISP-4 | A role with no actor is not asked. What somebody else submits for it is an entry like any other, and the roles that it reaches are asked. |
 | DISP-5 | Dispatch does not begin an enactment. |
 | DISP-6 | A role that can send again after its own message is asked again. |
 | DISP-7 | A new dispatcher on the same log goes on from what the log has. |
-| DISP-8 | What the engine does not accept is reported with the ask, and nothing is written. The filler is not asked again until its record changes. |
-| DISP-9 | A filler is given for a role that the host takes, one for a role. |
+| DISP-8 | What the engine does not accept is reported with the ask, and nothing is written. The actor is not asked again until its record changes. |
+| DISP-9 | An actor is given for a role that the host takes, one for a role. |
 | DISP-10 | `run` ends at the end of the log, or waits a given time for an entry, or does not end. An entry wakes it. |
 | DISP-11 | Several enactments go on side by side, and each ask is for the enactment of the entry that caused it. |
-| DISP-12 | A filler is asked once for a record, also when two entries made it before the dispatcher came to the first. |
-| DISP-13 | An error that the policy does not name, of a filler that was given with no `fault`, comes out of `run`, and a second `run` goes on after it. |
-| DISP-14 | A filler is a coroutine function or a plain one. |
+| DISP-12 | An actor is asked once for a record, also when two entries made it before the dispatcher came to the first. |
+| DISP-13 | An error that the policy does not name, of an actor that was given with no `fault`, comes out of `run`, and a second `run` goes on after it. |
+| DISP-14 | An actor is a coroutine function or a plain one. |
 | DISP-15 | A transient failure is asked again under the policy, later each time. Each ask is of the same turn and names the same cause; a message that comes at a later ask says at which, in its envelope. `run` does not end while a turn waits. |
 | DISP-16 | A transient failure that the policy gives up is parked: the host writes an entry for it, and the operator is told. A parked turn is not asked again. |
 | DISP-17 | A permanent failure is parked at the first ask. The permanent classes are asked first, so a permanent class can be a subclass of a transient one. |
@@ -231,8 +231,8 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-21 | A turn that waits to be asked again is dropped when its record changes: the role is asked for the new record. |
 | DISP-22 | A parked turn is a new turn when its record changes: it is not parked any more, and the role is asked. |
 | DISP-23 | A dispatcher that begins reads the rows in which a role can send and the parked ones, and no other row. |
-| DISP-24 | A role is given its filler, and the filler is taken away, while the dispatcher runs. A filler that comes is asked each turn that its role is owed, also one that arose before it came, so the order in which fillers come does not matter. A filler that is given while the dispatcher waits ends the wait. When the filler has gone, its role is not asked, and its turns are owed. |
-| DISP-25 | A filler that was given with a `fault` and raises an error which the policy does not name is withdrawn, and the fault is called with the error. The error does not come out of `run`. Nothing is written and nothing is parked: the turn is owed, and a filler that is given again is asked it. |
+| DISP-24 | A role is given its actor, and the actor is taken away, while the dispatcher runs. An actor that comes is asked each turn that its role is owed, also one that arose before it came, so the order in which actors come does not matter. An actor that is given while the dispatcher waits ends the wait. When the actor has gone, its role is not asked, and its turns are owed. |
+| DISP-25 | An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, and the fault is called with the error. The error does not come out of `run`. Nothing is written and nothing is parked: the turn is owed, and an actor that is given again is asked it. |
 
 ### A turn that failed
 
@@ -242,7 +242,7 @@ A turn that failed is still owed an ask: dispatch may delay a turn, and it never
 
 ```python
 policy = RetryPolicy(transient=(...), permanent=(...), attempts=5, delay=1.0, factor=2.0, longest=60.0)
-dispatcher = Dispatcher(host, log, fillers, policy=policy, escalate=tell)
+dispatcher = Dispatcher(host, log, actors, policy=policy, escalate=tell)
 
 dispatcher.parked()                                   # the turns that are parked now
 dispatcher.release(protocol, "support", {"returnId": "R-1"})   # the operator: ask it again
@@ -254,7 +254,7 @@ dispatcher.release(protocol, "support", {"returnId": "R-1"})   # the operator: a
 | Permanent | Another ask cannot go well until somebody changes something. | Parks the turn at once. |
 | Neither | A fault of the program. | The error comes out of `run`. |
 
-The deployment says which classes of error are of which kind, because the host does not know the fillers. `tinderbox.fillers` has the two lists for its agent harness ([fillers.md](fillers.md)).
+The deployment says which classes of error are of which kind, because the host does not know the actors. `tinderbox.actors` has the two lists for its agent harness ([actors.md](actors.md)).
 
 **Parked** is a turn that is not asked again until somebody acts: a permanent failure, or a transient one that the policy gave up. The host writes an entry for it ("The entry of a turn", above). `escalate` is a function of the deployment; it is called for each turn that is parked, with what the entry has:
 
@@ -272,9 +272,9 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 | Choice | Why, and what it costs |
 |---|---|
 | The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
-| One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow filler delays every role. Dispatch may delay; it does not choose. |
-| A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the filler or of the operator. The cost: a role whose filler gave a wrong transaction waits for the next change of its record. |
-| An error in a filler ends `run`, unless the policy names its class as a failed turn, or the filler was given with a `fault` to call. | Fail loud. With a `fault`, the error goes to whoever gave the filler, which under the kernel is the filler's own plugin (DISP-25). A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
+| One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow actor delays every role. Dispatch may delay; it does not choose. |
+| A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the actor or of the operator. The cost: a role whose actor gave a wrong transaction waits for the next change of its record. |
+| An error in an actor ends `run`, unless the policy names its class as a failed turn, or the actor was given with a `fault` to call. | Fail loud. With a `fault`, the error goes to whoever gave the actor, which under the kernel is the actor's own plugin (DISP-25). A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
 | A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
 
 | A turn that waits to be asked again is in the dispatcher, not in the log. | Only what needs a person is kept: a parked turn. The cost: the count of asks does not outlive the process, and a new dispatcher asks such a turn as one that did not fail. |
@@ -286,7 +286,7 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 ### Known limits
 
 - **A release is made in the process of the host.** From outside it, an operator's `POST /parked/release` reaches the runtime while it runs, and `python -m tinderbox.runtime release` is for a deployment that does not run ([runtime.md](runtime.md)).
-- **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its filler answers.
+- **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its actor answers.
 - **No two asks at the same time.**
 - **A transaction that is not accepted waits** (the third choice above). It is not a failed turn, and the policy does not ask for it again.
 
@@ -314,7 +314,7 @@ Each is for Richard to change.
 |---|---|
 | One record for each role, also on one host. | One behaviour wherever a role runs; the transport of step 7 then changes no answer. The cost: a message between two roles of one host is two entries. |
 | The entry has a sent message of flint-lang, and its seed. | It is the form that travels, so a reader of the log needs one form. The cost: the seed is written with each entry. |
-| A filler does not begin an enactment. `opening` is apart from `turns`. | A role that can begin one enactment can always begin another, so a filler that is asked would begin them without end. Who begins one calls `submit`. |
+| An actor does not begin an enactment. `opening` is apart from `turns`. | A role that can begin one enactment can always begin another, so an actor that is asked would begin them without end. Who begins one calls `submit`. |
 | The log port stays as it is: no append that depends on the end. | Kafka has none. A host checks the offset that each append returns (HOST-12). The cost is below. |
 | A call that is not the role's is an error, not an outcome. | An outcome is the engine's word. flint-lang's driver does the same. |
 | The host does not say whether an enactment is done. | See below. |

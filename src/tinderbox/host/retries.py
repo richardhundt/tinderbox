@@ -1,8 +1,8 @@
 """The policy of a dispatcher for a turn that failed.
 
-A filler says that its turn failed by an error.  The deployment says which
+An actor says that its turn failed by an error.  The deployment says which
 classes of error are of which kind, because the host does not know the
-fillers:
+actors:
 
 - **transient**: another ask can go well.  The cause is outside the turn
   and clears with time, or the turn went through a model, whose answer is
@@ -25,10 +25,10 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Which errors of a filler are a failed turn, and how often and how
+    """Which errors of an actor are a failed turn, and how often and how
     soon such a turn is asked again.
 
-    ``attempts`` is how often a filler is asked for one state of its
+    ``attempts`` is how often an actor is asked for one state of its
     record, the first time counted.  The second ask comes ``delay`` seconds
     after the first failed; each later wait is ``factor`` times the one
     before, and none is longer than ``longest``.
@@ -43,7 +43,7 @@ class RetryPolicy:
 
     def __post_init__(self) -> None:
         if self.attempts < 1:
-            raise ValueError("a retry policy: a filler is asked once or more")
+            raise ValueError("a retry policy: an actor is asked once or more")
         if self.delay < 0 or self.factor < 1 or self.longest < self.delay:
             raise ValueError("a retry policy: the delay is 0 or more, the factor 1 or more, and the longest wait no shorter than the delay")
 

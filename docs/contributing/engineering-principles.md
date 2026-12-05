@@ -4,7 +4,7 @@ How code is built in Tinderbox, and why. Each principle says whose it is: Richar
 
 **Status, 2026-12-02:** written by Claude at Richard's word, from what he said while the first packages were built.
 
-**Beside this:** [PRINCIPLES.md](../../PRINCIPLES.md) says what the *system* is held to (one synchronous write, a filler proposes and the engine decides, one gate) and has the tripwires. It is proposed and not accepted. Where a principle below is also there, its number is given.
+**Beside this:** [PRINCIPLES.md](../../PRINCIPLES.md) says what the *system* is held to (one synchronous write, an actor proposes and the engine decides, one gate) and has the tripwires. It is proposed and not accepted. Where a principle below is also there, its number is given.
 
 ## 1. One concern for each piece
 
@@ -39,7 +39,7 @@ What two pieces need of each other is a form of data that is written down, not a
 
 > "we'd have the knowledge server be a service component which does the combining but knows nothing about HTTP, and we have a thin HTTP layer which uses FastAPI's DI to get a handle on that service object, handles all the HTTP input/output with a Pydantic typed self-documenting API, and dispatches to the service object. Again, two layers. Separate concerns. Wiring it all together can happen in `lifespan`" (Richard, 2026-12-02)
 
-- The service is usable with no HTTP at all: from a filler's tools, from a shell, from a test.
+- The service is usable with no HTTP at all: from an actor's tools, from a shell, from a test.
 - **Every refusal is in the service** (Claude's wording, in the design that Richard confirmed). A surface turns a named error into a status. A second surface is then held to the same rules without copying them.
 - Nothing is wired at import. `lifespan` opens the service and closes it.
 
@@ -84,7 +84,7 @@ What a caller awaits is a coroutine. A store is not one: its calls are short, an
 > "the RBAC system for our purposes is not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else." (Richard, 2026-12-02)
 
 - The core has what hosting a protocol usefully needs: [project-intent.md](project-intent.md) has the list. What is beyond that is an extension, and the core gets the seam for it, not the extension.
-- A seam is built so that an extension needs no edit of the core: a port, a filler, a surface, a method that a subclass replaces, a service that a plugin adds to.
+- A seam is built so that an extension needs no edit of the core: a port, an actor, a surface, a method that a subclass replaces, a service that a plugin adds to.
 - An extension is a plugin that the [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md) mounts from a deployment file. No piece imports the kernel: a package is made mountable by a plugin beside it.
 - Prefer leaving out to adding (principle 10). A thing is built for what Tinderbox does with it, not to be general. The kernel is the one part that is to be general: its question is whether a deployment could build what it wants with no change to Tinderbox.
 - When a general system exists for a job, a deployment that needs the general case uses that system, and Tinderbox has the seam for it.

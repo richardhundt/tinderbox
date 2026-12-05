@@ -1,4 +1,4 @@
-"""A role that a person fills: a turn as an HTML form, and what the person
+"""A role that a person acts as: a turn as an HTML form, and what the person
 posts as a transaction."""
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from flint.adapters.schemas import Schemas
 from flint.engine.types import Template, Transaction
 from flint.model.protocol import Protocol
 
-from tinderbox.fillers.turns import checked, kind, nullable, template_of
+from tinderbox.actors.turns import checked, kind, nullable, template_of
 
 _WHOLE = re.compile(r"-?[0-9]+")
 _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")

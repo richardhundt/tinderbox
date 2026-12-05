@@ -10,7 +10,7 @@ Richard's intent names "tools" and "knowledge management for the agents". Until 
 
 ```python
 service = KnowledgeService.open("kb")
-support = AgentFiller(refund, model, toolsets=[KnowledgeTools(service)])
+support = AgentActor(refund, model, toolsets=[KnowledgeTools(service)])
 ```
 
 | Tool | Its arguments | What the model gets |
@@ -116,8 +116,8 @@ One run of one model. It shows that the descriptions are enough for that model t
 
 | Choice | Why, and what it costs |
 |---|---|
-| A package of its own, `tinderbox.tools`, as a surface. | It needs the fillers' turn, the knowledge service and Pydantic AI together. No piece may hold that: the knowledge base knows no agent, and the fillers know no knowledge base. |
-| The role is read from the turn at each call. | One set of tools serves every role, and a model cannot name its own role. The cost: the tools read the form of the fillers' turn. |
+| A package of its own, `tinderbox.tools`, as a surface. | It needs the actors' turn, the knowledge service and Pydantic AI together. No piece may hold that: the knowledge base knows no agent, and the actors know no knowledge base. |
+| The role is read from the turn at each call. | One set of tools serves every role, and a model cannot name its own role. The cost: the tools read the form of the actors' turn. |
 | The scopes are asked at each call, not once for a turn. | A grant that is taken is gone at once. The cost: one read of the gate's store for each call. |
 | A refusal is told to the model, and does not end the turn. | The model can go on with what it may read. A turn that ended at each refusal would fail for a model that only looked around. |
 | `ToolFailed` for what will not change, `ModelRetry` for what the model can put right. | They are Pydantic AI's own two answers, and a failed call does not use up the model's retries. |

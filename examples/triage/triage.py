@@ -4,7 +4,7 @@
 
 A decision model writes no text: it answers typed questions about a state
 with probabilities.  The role ``triage`` of ``triage.charter`` supplies
-only values that can be chosen, so such a model can fill it: it picks
+only values that can be chosen, so such a model can act as it: it picks
 ``Route`` or ``Close``, and each value of the message that it picks.  The
 descriptions of the values are in ``ontology.json``.
 
@@ -35,7 +35,7 @@ from pydantic_ai.models.decision import DecisionModelSettings
 from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.providers.system_one import SystemOneProvider
 
-from tinderbox.fillers import PERMANENT, TRANSIENT, DecisionFiller
+from tinderbox.actors import PERMANENT, TRANSIENT, DecisionActor
 from tinderbox.host import FORM, Dispatcher, Host, Parked, RetryPolicy
 from tinderbox.log import SqliteLog
 
@@ -79,7 +79,7 @@ async def run(options: argparse.Namespace) -> int:
     model = SystemOneModel(options.model, provider=SystemOneProvider(base_url=options.url, api_key=key))
     of = protocol()
     found = of.content_hash
-    triage = DecisionFiller(
+    triage = DecisionActor(
         of,
         model,
         "triage",

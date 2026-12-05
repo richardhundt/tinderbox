@@ -3,19 +3,19 @@
     events.on(TurnParked, tell)                 # told of each turn that is parked
     events.on(AgentEvent, recorder.heard)       # told of each thing that an agent does
     events.on(AskEnded, recorder.ended)         # told what came of each ask
-    events.on(Asking, around)                   # around each ask of a filler
+    events.on(Asking, around)                   # around each ask of an actor
     events.on(ModelRequesting, around)          # around each request of an agent to its model
     events.on(ToolCalling, around)              # around each tool that an agent calls
 
 The first three tell (``Told``), and nothing of the runtime's waits on an
-answer.  The last three are waterfalls (``Around``): a listener is around the ask of a filler,
+answer.  The last three are waterfalls (``Around``): a listener is around the ask of an actor,
 around a request of an agent to its model, or around a tool that an agent
 calls.  Tinderbox has no such listener of its own.  One that does not go
 on, or that hands back something else, changes what the protocol's roles
 do, and answers for it (``PRINCIPLES.md``, 13).
 
 ``FiresEvents`` is what carries the last two out of Pydantic AI: a
-capability of its, which the plugin of an agent gives the filler.
+capability of its, which the plugin of an agent gives the actor.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
-from tinderbox.fillers import TurnContext
+from tinderbox.actors import TurnContext
 from tinderbox.host import Asked, Parked, Turn
 from firebox import Around, Events, Told
 
@@ -57,7 +57,7 @@ class AgentEvent(Told):
 
 @dataclass(frozen=True)
 class AskEnded(Told):
-    """What came of an ask, of an agent or of any other filler.  Fired
+    """What came of an ask, of an agent or of any other actor.  Fired
     with ``parallel``; what a listener raises is written to the log of the
     program."""
 
@@ -66,9 +66,9 @@ class AskEnded(Told):
 
 @dataclass(frozen=True)
 class Asking(Around[Any]):
-    """A filler is about to be asked for *turn*, as the role *role* by
+    """An actor is about to be asked for *turn*, as the role *role* by
     the name of its protocol.  Fired as a waterfall around the ask:
-    ``next`` gives what the filler returns, a transaction or ``None``."""
+    ``next`` gives what the actor returns, a transaction or ``None``."""
 
     role: str
     turn: Turn
