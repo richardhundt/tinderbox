@@ -1,6 +1,6 @@
 # Scope: plugins in firebox that wait for their services
 
-**Status, 2026-12-04:** scoped by Claude on Richard's word, checked against the paper, and built on his "yes, build it". The change is in `~/Code/firebox`, not committed. Firebox's rules KERNEL-22 to KERNEL-28 describe what was built, and its reference has the section "Changing a running group".
+**Status, 2026-12-04:** scoped by Claude on Richard's word, checked against the paper, and built on his "yes, build it". It was released as firebox 0.2.0 the same day. Firebox's rules KERNEL-22 to KERNEL-28 describe what was built, and its reference has the section "Changing a running group".
 
 What was built differs from the scope below in five places:
 
@@ -12,6 +12,8 @@ What was built differs from the scope below in five places:
 - **`plan` prints nothing new.** Under choice 1 no plugin waits at a start, so there is nothing for `plan` to report.
 
 Choice 5 is carried out: the parts that are out are issues 3 to 9 of `richardhundt/firebox` on GitHub, and issues 1 and 2 hold two decisions of the same day (`plan` prints settings; the kernel checks `group` entries before it mounts anything).
+
+**Status, 2026-12-05:** issues 1 and 2 are in firebox 0.2.0. Issues 3 and 5 to 9 were built and released as firebox 0.3.0, and issue 4 (replacing a module whose source changed) is closed as not planned. Issue 10 is open: `apply` replaces a whole group when one plugin inside it changed. Firebox's reference describes what was built, and its section "Compared with Cordis" lists each departure from Cordis with its reason.
 
 This document is about firebox (`~/Code/firebox`). It is kept here because firebox has no place for proposals yet. It can move into the firebox repository if it should be public.
 

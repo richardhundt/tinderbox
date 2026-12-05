@@ -871,6 +871,21 @@ On Richard's "Yes, create it": the public repository `richardhundt/firebox`, fro
 
 **What it costs.** A change that needs both is two commits in two repositories, and a release of firebox before Tinderbox can name it. Firebox's tests no longer run with Tinderbox's: they run in its own workflow.
 
+## Firebox 0.2.0 and 0.3.0 (2026-12-05)
+
+Richard, 2026-12-04, after he read how Cordis describes itself: "It seems problematic that a plugin cannot wait for a service. I'm sure the Cordis authors had a good reason for designing their kernel that way." Firebox 0.2.0 (2026-12-04) and 0.3.0 (2026-12-05) are the answer. The scope, with notes on the Cordis paper, is [firebox-reactive-lifecycle.md](firebox-reactive-lifecycle.md), and firebox's changelog lists each change.
+
+| Version | What firebox gained |
+|---|---|
+| 0.2.0 | A plugin can be added, removed and replaced while the kernel runs. A plugin waits for a service that has no provider yet, and the kernel mounts the plugins that depend on a changed plugin again. |
+| 0.3.0 | A service made for each consumer; kernel events for a plugin's state and its failure; the `supervisor` plugin; `apply` for a changed set of plugins; a reload of the deployment file on `SIGHUP`. |
+
+Richard on the direction, 2026-12-05, of Koishi, the framework that Cordis comes from: it "is a system that learned the hard way what shape their kernel should have. It's not just theoretical, so it's genuinely worth taking their design decisions seriously, and not just depart on a whim." Firebox therefore starts from Cordis's design, and its reference lists each departure with its reason.
+
+**What changed for Tinderbox.** Tinderbox requires `firebox>=0.3`. No source file of Tinderbox changed; two tests that compared the whole output of `plan` now compare the plugin lines only. `python -m firebox run` reloads the deployment file on `SIGHUP`, where the signal ended the process before.
+
+**What Tinderbox does not use yet.** No part of Tinderbox changes the plugins of a running kernel, and no deployment file has a `supervisor` entry. A hand run of the knowledge-server example showed that a replaced route plugin did not reach the served app. The web server now serves the app as it is at each request ([plugins.md](plugins.md), PLUGIN-5 and "Known limits").
+
 ## How decisions are kept
 
 Claude's choice, for Richard to change: this note is the record of decisions, as in flint-lang, with his words and the date. There is no folder of decision records yet.

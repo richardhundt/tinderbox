@@ -31,8 +31,9 @@
 ``Rest`` provides ``RestApp``: the app with its sign-in, to which another
 plugin adds its routes and shares the service that they are over.  Which
 routes a deployment has is which plugins it names.  ``WebServer`` serves
-the app with uvicorn, once every plugin is mounted, so that it has the
-routes of each.
+the app with uvicorn, as it is at each request: a plugin that the kernel
+mounts or unmounts while the server runs adds or removes its routes
+without a restart of the server.
 
 Signing in needs an ``Identity``, and what a caller's role holds is asked
 of a ``Gate``.  The knowledge server provides the two of its directory;
@@ -43,7 +44,6 @@ own, for a deployment with no knowledge server.
 from __future__ import annotations
 
 import math
-import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -54,7 +54,7 @@ from fastapi import APIRouter, FastAPI
 from pydantic import Field, field_validator
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.routing import Mount
+from starlette.types import Receive, Scope, Send
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
@@ -96,15 +96,40 @@ def mount_path(text: str) -> str:
     return text
 
 
+class Served:
+    """The app of a ``RestApp`` as an ASGI app that follows it.  At each
+    request it is the app with the routes, the services, the middleware
+    and the mounted apps that the ``RestApp`` has then.  It builds the
+    app again after a change, and a request that is open stays with the
+    app that took it."""
+
+    def __init__(self, rest: RestApp) -> None:
+        self.rest = rest
+        self._app: FastAPI | None = None
+        self._version = -1
+
+    def app(self) -> FastAPI:
+        """The app as the ``RestApp`` is now."""
+        if self._app is None or self._version != self.rest.version:
+            self._version, self._app = self.rest.version, self.rest.build()
+        return self._app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await self.app()(scope, receive, send)
+
+
 class RestApp:
-    """The app of a deployment, to which routes are added.  The app is
-    built when it is asked for, with the routes that are there then.
+    """The app of a deployment, to which routes are added.
+
+    ``build`` gives the app with what is there at that moment.
+    ``serving`` gives an app that follows this one: a route, a shared
+    service, a middleware or a mounted app that is added or taken away
+    later is there, or gone, at the next request.  A server serves that.
 
     Another app can be mounted under a path of this one (``mount``): its
     routes are then served there, with its own sign-in and whatever is put
     around it.  Whoever mounts says the path; the app that is mounted does
-    not know it.  An app that is mounted or taken away after this one was
-    built is there, or gone, at the next request.
+    not know it.
     """
 
     def __init__(self, identity: Identity, gate: Gate, *, title: str = TITLE, summary: str = SUMMARY) -> None:
@@ -117,7 +142,10 @@ class RestApp:
         self.middleware: list[Middleware] = []
         self.mounted: dict[str, RestApp] = {}
         """Each app that is mounted under a path of this one."""
-        self._built: weakref.WeakSet[FastAPI] = weakref.WeakSet()
+        self.version = 0
+        """Counts the changes to what the app has.  ``Served`` builds the
+        app again when it differs from the version that it built."""
+        self._served = Served(self)
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
@@ -126,10 +154,12 @@ class RestApp:
         ``Caller`` for who is asking, ``Seen`` and ``Admin`` over the
         knowledge service, ``AsRole`` and ``AsOperator`` over the runtime."""
         self.routers.append(router)
+        self.version += 1
         try:
             yield
         finally:
             self.routers.remove(router)
+            self.version += 1
 
     @contextmanager
     def share[T](self, kind: type[T], service: T) -> Iterator[None]:
@@ -138,10 +168,12 @@ class RestApp:
         if kind in self.services:
             raise ValueError(f"the app has a {kind.__name__} already")
         self.services[kind] = service
+        self.version += 1
         try:
             yield
         finally:
             self.services.pop(kind, None)
+            self.version += 1
 
     @contextmanager
     def wrap(self, middleware: Middleware) -> Iterator[None]:
@@ -149,10 +181,12 @@ class RestApp:
         has each request before any route and each answer after, the
         answer to an error too.  The first that is put is the outermost."""
         self.middleware.append(middleware)
+        self.version += 1
         try:
             yield
         finally:
             self.middleware.remove(middleware)
+            self.version += 1
 
     @contextmanager
     def mount(self, path: str, app: RestApp) -> Iterator[None]:
@@ -167,24 +201,27 @@ class RestApp:
         if app is self:
             raise NotAPath("an app is not mounted under itself")
         self.mounted[path] = app
-        for built in list(self._built):
-            built.mount(path, app.build())
+        self.version += 1
         try:
             yield
         finally:
             self.mounted.pop(path, None)
-            for built in list(self._built):
-                built.router.routes[:] = [route for route in built.router.routes if not (isinstance(route, Mount) and route.path == path)]
+            self.version += 1
 
     def build(self) -> FastAPI:
-        """The app, with its sign-in, each router that was added, each
-        middleware around it, and each app that is mounted under a path
-        of it."""
+        """The app as it is now, with its sign-in, each router that was
+        added, each middleware around it, and each app that is mounted
+        under a path of it.  A change to this ``RestApp`` after the call
+        does not reach the app that was built; a mounted app follows
+        its own ``RestApp``."""
         app = app_over(self.identity, self.gate, self.services, self.routers, title=self.title, summary=self.summary, middleware=self.middleware)
         for path, mounted in self.mounted.items():
-            app.mount(path, mounted.build())
-        self._built.add(app)
+            app.mount(path, mounted.serving())
         return app
+
+    def serving(self) -> Served:
+        """The app to hand to a server: it follows this ``RestApp``."""
+        return self._served
 
 
 class RestConfig(PluginConfig):
@@ -430,11 +467,11 @@ class WebServer(Plugin[WebServerConfig]):
         ctx.spawn(lambda: self.serve(rest, grace), stop=self.stop)
 
     async def serve(self, rest: RestApp, grace: float) -> None:
-        """Build the app, which by now has each plugin's routes, and serve
-        it until ``stop``.  When it is stopped, a request that is still
-        open has *grace* seconds, as the kernel gives this task: uvicorn
-        would otherwise wait for it for ever."""
-        config = uvicorn.Config(rest.build(), host=self.config.host, port=self.config.port, timeout_graceful_shutdown=math.ceil(grace))
+        """Serve the app until ``stop``, as it is at each request.  When
+        it is stopped, a request that is still open has *grace* seconds,
+        as the kernel gives this task: uvicorn would otherwise wait for
+        it for ever."""
+        config = uvicorn.Config(rest.serving(), host=self.config.host, port=self.config.port, timeout_graceful_shutdown=math.ceil(grace))
         self.server = uvicorn.Server(config)
         await self.server.serve()
 

@@ -1,5 +1,5 @@
 """The knowledge server as plugins (``docs/plugins.md``, PLUGIN-1 to
-PLUGIN-4): the example deployment under ``examples/knowledge-server``, over
+PLUGIN-5): the example deployment under ``examples/knowledge-server``, over
 a knowledge base in a temporary directory."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import socket
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -156,3 +157,46 @@ async def test_plugin_4_the_web_server_ends_within_the_grace_with_a_request_stil
             # A server that waited for the request would never return: this fails then, and does not hang.
             await asyncio.wait_for(running, timeout=8)
             assert time.monotonic() - began < 4
+
+
+async def test_plugin_5_the_web_server_serves_the_app_as_it_is_at_each_request(example: Path, directory: Path, owner_key: str) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+
+    def made(title: str) -> dict[str, Plugin[Any]]:
+        return plugins(over(example, directory, Entry(id="webserver", config={"port": free}), Entry(id="about", config={"title": title})))
+
+    first = made("first")
+    webserver = first["webserver"]
+    assert isinstance(webserver, WebServer)
+    kernel = Kernel(first, root=example.parent)
+    running = asyncio.create_task(kernel.run())
+    for _ in range(200):
+        if webserver.server is not None and webserver.server.started:
+            break
+        await asyncio.sleep(0.01)
+    server = webserver.server
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{free}", timeout=5) as client:
+        token = (await client.post("/token", data={"username": "owner", "password": owner_key})).json()["access_token"]
+        header = {"Authorization": f"Bearer {token}"}
+        assert (await client.get("/about", headers=header)).json()["title"] == "first"
+        # The kernel replaces the plugin of the route.  The next request has the new route, and the server was not started again.
+        assert (await kernel.apply(made("second"))).replaced == ("about",)
+        assert (await client.get("/about", headers=header)).json()["title"] == "second"
+        # Removed, its route is gone and the others answer.  Added, it is there again, and the app describes it.
+        await kernel.remove("about")
+        assert (await client.get("/about", headers=header)).status_code == 404
+        assert "/about" not in (await client.get("/openapi.json")).json()["paths"]
+        assert (await client.get("/entities/Order", headers=header)).status_code == 200
+        await kernel.add("about", made("third")["about"])
+        assert (await client.get("/about", headers=header)).json()["title"] == "third"
+        assert "/about" in (await client.get("/openapi.json")).json()["paths"]
+    assert webserver.server is server and kernel.plugins["webserver"] is webserver
+    # ``build`` gives the app as it is at the call, and a later change does not reach it.
+    rest = kernel.get(RestApp)
+    built = rest.build()
+    await kernel.remove("about")
+    assert "/about" in built.openapi()["paths"] and "/about" not in rest.build().openapi()["paths"]
+    webserver.stop()
+    await asyncio.wait_for(running, timeout=10)

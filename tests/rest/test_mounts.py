@@ -79,7 +79,7 @@ async def serving(tmp_path: Path, *mounts: Entry) -> AsyncIterator[tuple[Kernel,
     for name in ("acme", "globex"):
         keys[name] = await people(tmp_path / name, ("alice", "Refund/support"), ("carl", "Refund/customer"))
     async with Kernel(plugins(top(*mounts)), root=tmp_path) as kernel:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=kernel.get(RestApp).build()), base_url="http://desks") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=kernel.get(RestApp).serving()), base_url="http://desks") as client:
             yield kernel, client, keys
 
 
@@ -143,7 +143,7 @@ async def test_mount_3_an_app_is_mounted_and_taken_away_while_the_one_above_is_s
         app, acme = kernel.get(RestApp), kernel.groups()[0].own(RestApp)
         alice = await token(client, "/acme", "alice", keys["acme"]["alice"])
         assert (await client.get("/again/turns", headers=alice)).status_code == 404
-        # Mounted after the app was built: there at the next request.  Taken away: gone at the next.
+        # Mounted while the app is served: there at the next request.  Taken away: gone at the next.
         with app.mount("/again", acme):
             assert (await client.get("/again/turns", headers=alice)).status_code == 200
             assert sorted(app.mounted) == ["/acme", "/again"]
