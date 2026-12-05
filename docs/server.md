@@ -208,6 +208,8 @@ A member that a change does not have is refused. The OpenAPI document of a runni
 
 The body of each is `{"error": the name, "why": what it says}`.
 
+**An error of a plugin's own gets its status by its base class.** A route that a plugin adds can raise an error class of the plugin's own. The surface answers it with the status of the nearest class, in the error's own line of base classes, that this table knows: a subclass of `PermissionError` gets 403, a subclass of the knowledge base's `NotFound` gets 404, and a subclass of `ValueError` gets 422. The body names the plugin's own class. An error of no such class is a 500 (Kindling's note 025).
+
 | Rule | |
 |---|---|
 | REST-1 | The ontology and one entity. |

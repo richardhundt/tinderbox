@@ -85,6 +85,31 @@ In a deployment file:
 | A tool that fails | The model sees the failure and can go on, as with a knowledge tool that refuses. |
 | The trajectory | A call of an MCP tool is in the turn's trajectory like every tool call ([trajectory.md](trajectory.md)). So what an agent did outside the knowledge base is kept, though it is not in the log. |
 
+## What a server reads
+
+A server finds the turn in the request's metadata, under the key `tinderbox`. With `fastmcp` 4 a tool reads it from its context, and it is a plain dictionary:
+
+```python
+from fastmcp import Context, FastMCP
+
+server = FastMCP("shell")
+
+
+@server.tool
+def whoami(ctx: Context) -> dict:
+    meta = ctx.request_context.meta if ctx.request_context is not None else None
+    turn = (meta or {}).get("tinderbox") or {}
+    return {"protocol": turn["protocol"], "role": turn["role"], "keys": turn["keys"]}
+```
+
+| Key | What it holds |
+|---|---|
+| `protocol` | The protocol's name, `Work`. It is not the protocol's hash, which an entry of the log and a turn carry. |
+| `role` | The role's name within the protocol: `worker`. |
+| `keys` | The keys of the turn's enactment, as an object: `{"taskId": "T-1"}`. |
+
+The metadata says nothing about which ask of a turn a call belongs to. A turn that failed and is asked again reaches the server with the same three values, so the server finds whatever the failed ask left behind (Kindling's notes 023 and 027).
+
 ## Rules
 
 | Rule | |
