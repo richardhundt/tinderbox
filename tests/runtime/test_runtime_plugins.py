@@ -431,7 +431,8 @@ async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_pa
     def tenant(name: str, returns: int) -> Entry:
         """A group with a log, a state, a runtime and its fillers, in a directory of its own."""
         inner = [entry.model_dump() for entry in desk(begin(returns))]
-        return Entry(id=name, name="group", config={"root": name, "entries": inner})
+        # Each group has a log, a state and a runtime of its own: the group gives what its plugins provide a realm of its own.
+        return Entry(id=name, name="group", isolate=True, config={"root": name, "entries": inner})
 
     entries = [Entry(id="hears", name="runtime_data:Hears"), tenant("acme", 1), tenant("globex", 2)]
     async with Kernel(plugins(entries), root=tmp_path) as kernel:

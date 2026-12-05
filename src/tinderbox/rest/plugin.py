@@ -334,10 +334,18 @@ class MountedGroup(GroupOf[MountConfig]):
     ``rest`` of their own and add their routes to it as any deployment
     does, and do not know where they are served: one file of entries is
     mounted under as many paths as there are entries that include it.
+
+    The group is an app of its own, so every service that one of its
+    plugins provides is the group's own: its app, its sign-in and its
+    runtime are not those of the app above, and two such groups side by
+    side each have theirs.  An entry that names realms itself, with
+    ``isolate``, has those in place of this.
     """
 
+    isolate = True
+
     def needed(self, root: Path) -> tuple[type, ...]:
-        # What its entries need from above, and the app above, which is this plugin's own need.
+        # The app above, under a path of which the app of the group is served.
         return tuple(dict.fromkeys((*super().needed(root), RestApp)))
 
     async def mount(self, ctx: Context) -> None:

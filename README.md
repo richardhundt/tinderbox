@@ -8,6 +8,7 @@ A minimal but extensible runtime stack for hosting the protocols of [flint-lang]
 python3.13 -m venv _venv
 _venv/bin/pip install -e ../flint-lang      # the engine, from its checkout
 _venv/bin/pip install -e '.[test]'
+_venv/bin/pip install -e ../firebox --no-deps   # the kernel, from its checkout, while it is ahead of PyPI
 _venv/bin/python -m pytest
 _venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
 

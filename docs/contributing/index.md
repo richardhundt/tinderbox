@@ -26,9 +26,15 @@ Each package has a document of its own under `docs/`, with its rules, its choice
 python3.13 -m venv _venv
 _venv/bin/pip install -e ../flint-lang      # the engine, from its checkout
 _venv/bin/pip install -e '.[test]'
+_venv/bin/pip install -e ../firebox --no-deps   # the kernel, from its checkout, while it is ahead of PyPI
 ```
 
 flint-lang is used as a library from its checkout. Nothing in it is changed from here.
+
+**firebox between releases.** `pyproject.toml` names the last firebox release that Tinderbox ran on. While firebox's checkout is ahead of that release, Tinderbox uses the checkout, installed by the last line above. A firebox release is not made to move code into Tinderbox: firebox's work is collected and released together. Two rules keep the link traceable:
+
+- A Tinderbox commit that needs unreleased firebox must name the firebox commit that it was tested on, in its message: `Tested on firebox 9f07f92.`
+- The commit that follows a firebox release raises the floor in `pyproject.toml`, and the environment goes back to the released package: `_venv/bin/pip uninstall -y firebox && _venv/bin/pip install 'firebox>=X.Y'`.
 
 ## The loop
 

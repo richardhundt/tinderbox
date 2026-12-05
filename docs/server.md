@@ -296,7 +296,7 @@ A group of a deployment ([kernel.md](https://github.com/richardhundt/firebox/blo
 
 | | |
 |---|---|
-| `mount` | `tinderbox.rest.MountedGroup`: the plugin `group` with a `path`. It needs the app above, and what its entries need from above. |
+| `mount` | `tinderbox.rest.MountedGroup`: the plugin `group` with a `path`. It needs the app above. Every service that one of its entries provides is the group's own (`isolate = True` in the plugin's class), so the group's app, sign-in and runtime are not those of the app above. A plain `group` entry shares what its entries provide with the whole deployment unless it says `isolate`. |
 | `RestApp.mount(path, app)` | The same from code, until its block is left: for a plugin of a deployment's own that mounts groups while the deployment runs. An app that is mounted or taken away after the app above was built is there, or gone, at the next request. |
 | A path | Begins with a slash, does not end with one, and has no part that is empty or of dots. One path, one app. |
 | The cookie of a session | Is of the path that its app is served under: a browser sends the cookie of `/acme` to that app and to no app beside it. |

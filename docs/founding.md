@@ -795,6 +795,8 @@ So the question for a part of the kernel is whether a deployment could build a t
 
 **What is there** ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"; KERNEL-17 to 21, ROLE-12). A plugin mounts a group of plugins under itself, `ctx.group(plugins)`. A need is met in the group or else above; two groups side by side each have their own; the kernel is the group at the top. The plugin `group` mounts a list of entries, its own or a file's. On the shape, Richard: "Build it, allow shadowing and log it, and events travelling both up and down as you suggest".
 
+*Correction, 2026-12-05:* with [isolation for each service](firebox-isolation.md) a group no longer hides what its plugins provide. A service is shared by the whole kernel unless an entry says `isolate`, and `isolate: true` on a group gives what this paragraph describes. Events are unchanged.
+
 | Choice of Claude's | Why, and what it costs |
 |---|---|
 | "Group", not "scope". | A scope is the gate's: `Task:read`. Cordis's word for some entries together is a group. |
