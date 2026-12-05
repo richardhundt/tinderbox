@@ -82,6 +82,7 @@ Richard, 2026-12-02: "If it doesn't have a feature, it should be easy to add plu
 | `tinderbox.rest` | Surface | Both services over HTTP: the knowledge routes, the routes over the runtime, sign-in by identity; its plugins | None | FastAPI, Pydantic, flint-lang, uvicorn |
 | `tinderbox.runtime` | Service | The log, the host and the actors together: the protocols of a deployment, running; the recorder of what its agents did; its plugins | None | flint-lang, Pydantic AI |
 | `tinderbox.tools` | Surface | The knowledge service as tools of the agent harness, each of which reads; its plugin offers them to roles of the runtime | None | Pydantic AI |
+| `tinderbox.mcp` | Surface | The tools of an MCP server; its plugin offers them to roles of the runtime and tells the server which turn calls | None | Pydantic AI, fastmcp |
 | `tinderbox.bridge` | Surface | The facts of the messages of the log, written to the knowledge service through the gate; its plugin | None: its mark is in the knowledge store | flint-lang, Pydantic |
 
 The engine, the language and the verifier are flint-lang's. It is used as a library and is not copied.
@@ -165,7 +166,7 @@ Pieces couple through data, not imports.
 | Not built | Where it stands |
 |---|---|
 | A step in the host before a message is sent or received | Needed by transaction signing; waits for Richard's word, since it could refuse a message on receipt |
-| Extensions: A2A, MCP, AG-UI, transaction signing | Named by Richard as extensions; none is built |
+| Extensions: A2A, AG-UI as a surface, transaction signing | Named by Richard as extensions; not built. MCP is built: the plugin `mcp`. |
 | A second log on Kafka; transport between two hosts | Step 7 |
 | An agent writing to the knowledge base | On purpose: a tool reads, and a turn's one effect is the message that it sends. What a message makes true is the bridge's to write. |
 | `tb`, and an SDK under it | Named by Richard, 2026-12-03: an SDK that wraps the HTTP surface, and a command `tb` over it (`tb serve`, `tb auth login`), with the HTTP surface as the control plane. Not built. |

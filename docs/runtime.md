@@ -137,7 +137,7 @@ class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig is a Rol
 await ctx.enter(ctx.get(Toolsets).offer(["Refund/support"], KnowledgeTools(service)))
 ```
 
-So an agent's entry names no tools, and a plugin that brings tools knows no agent. `knowledge-tools` does this for the knowledge tools ([tools.md](tools.md)); a plugin for an MCP server would do the same with Pydantic AI's toolset for it.
+So an agent's entry names no tools, and a plugin that brings tools knows no agent. `knowledge-tools` does this for the knowledge tools ([tools.md](tools.md)); the plugin `mcp` does the same for the tools of an MCP server, with Pydantic AI's toolset for it ([mcp.md](mcp.md)).
 
 ## Somebody from outside: a role, or an operator
 

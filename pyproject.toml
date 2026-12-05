@@ -43,6 +43,7 @@ identity = "tinderbox.rest:IdentityOf"
 knowledge-routes = "tinderbox.rest:KnowledgeRoutes"
 knowledge-server = "tinderbox.service:KnowledgeServer"
 knowledge-tools = "tinderbox.tools:KnowledgeToolsFor"
+mcp = "tinderbox.mcp:McpTools"
 memory-state = "tinderbox.runtime:StateInMemory"
 mount = "tinderbox.rest:MountedGroup"
 rest = "tinderbox.rest:Rest"
@@ -56,6 +57,11 @@ trajectory-routes = "tinderbox.rest:TrajectoryRoutes"
 webserver = "tinderbox.rest:WebServer"
 
 [project.optional-dependencies]
+# The MCP client, for the plugin `mcp` alone (docs/mcp.md).
+mcp = [
+  "pydantic-ai-slim[mcp]>=2.77",
+]
+
 # jsonschema is for the tests only: they hold the schema of a model's answer
 # to what the reader of the answer takes.  No piece runs a schema.  httpx is
 # what FastAPI's test client speaks through.
@@ -65,6 +71,9 @@ test = [
   "pyyaml>=6",
   "pytest>=8",
   "pytest-asyncio>=1.5",
+  # The plugin `mcp` is tested against a real server, which is fastmcp's.
+  "pydantic-ai-slim[mcp]>=2.77",
+  "fastmcp>=4",
 ]
 
 # `tinderbox` has no module at the top.  Each package under it is a piece,

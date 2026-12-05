@@ -10,7 +10,7 @@ An actor acts as one role. It is handed a turn, and it gives a transaction or no
 |---|---|---|
 | A function | Nothing. The function is the actor, and the host's `Dispatcher` asks it. A coroutine function is awaited. | built |
 | A person | A turn as an HTML form, and the post as a transaction. | built |
-| A language model | The agent harness, on Pydantic AI: the model works with tools that read, then its answer is decoded as one message. | built |
+| A language model | The agent harness, on Pydantic AI: the model works with tools, which only read the knowledge base, then its answer is decoded as one message. | built |
 | A decision model | The decision actor, on Pydantic AI: the model picks the message and each of its values, which are enumerations and Booleans. | built |
 
 ## The turn

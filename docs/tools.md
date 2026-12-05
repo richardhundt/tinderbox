@@ -48,7 +48,9 @@ As a plugin, in a deployment file:
 
 The plugin offers the tools to those roles, and the agent of each is made with them ([runtime.md](runtime.md)). The entry of the agent names no tools.
 
-**Each tool reads.** An agent changes the world by the one message that its turn sends, and by nothing else. So there is no tool here that writes, and the two-phase rule of the harness stands: while the model works it reads, and then its answer is decoded as one message that the engine allows.
+**Each tool here reads.** An agent changes the knowledge base by the one message that its turn sends, and by nothing else: the protocol's enactment is what causes a write. So there is no knowledge tool that writes, and the two-phase rule of the harness stands: while the model works it reads the knowledge base, and then its answer is decoded as one message that the engine allows.
+
+**The rule is about the knowledge base, not about every tool.** Richard, 2026-12-05: "the 2-phase thing guards the write-model read-model separation for the protocol and knowledge base interaction. It doesn't preclude skills which have side effects outside of that context." A tool that acts outside the knowledge base, on the files of a workspace or in a shell, comes from an MCP server, and that server confines it.
 
 ## It is a surface
 

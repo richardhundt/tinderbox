@@ -60,6 +60,7 @@ Each is an entry point of the group `firebox.plugins` in Tinderbox's project fil
 | `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision` | The log, the state, the runtime and the actors of its roles | [runtime.md](runtime.md) |
 | `runtime-routes`, `event-routes` | The routes over the runtime | [runtime.md](runtime.md) |
 | `knowledge-tools` | The knowledge tools of an agent | [tools.md](tools.md) |
+| `mcp` | The tools of an MCP server, for the roles that the entry names. It needs the extra `tinderbox[mcp]`. | [mcp.md](mcp.md) |
 | `bridge` | The bridge between the log and the knowledge base | [bridge.md](bridge.md) |
 | `trajectory`, `trajectory-routes` | What an agent did inside a turn, and the routes over it | [trajectory.md](trajectory.md) |
 | `group` | firebox's own: some entries mounted as a group | [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups" |

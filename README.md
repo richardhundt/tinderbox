@@ -54,6 +54,7 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | Surface | `tinderbox.rest` | Both services over HTTP, on FastAPI: OAuth2's password form to sign in, a bearer token on every other route, Pydantic models in and out. The knowledge base as a role may read and write it; the runtime as a role acts in it, and as an operator releases a parked turn. It decides nothing. |
 | Service | `tinderbox.runtime` | The log, the host and the actors together: the protocols of a deployment, running. An actor for each role, the dispatcher that asks them, and the tools that are offered to roles. It keeps no store and knows no HTTP. |
 | Surface | `tinderbox.tools` | The knowledge service as tools of the agent harness: five tools that read, each answered through the scopes of the role whose turn it is. As a plugin they are offered to roles of the runtime. |
+| Surface | `tinderbox.mcp` | The tools of an MCP server, offered to roles: tools that act outside the knowledge base, on a workspace's files for one. Each call tells the server which turn makes it. An optional extra: `pip install 'tinderbox[mcp]'`. |
 | Surface | `tinderbox.bridge` | The log's messages as facts in the knowledge base: for each message that was sent, the entities and links that the deployment names. At least once, with its place beside the facts; an entry that cannot be applied is set aside and tried again. |
 
 ## What it is not
@@ -100,6 +101,9 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/tools.md` | the knowledge tools of an agent: what each gives, whose scopes answer, what the model is told, the rules, the choices and the limits |
 | `src/tinderbox/tools/` | the knowledge service as a toolset of Pydantic AI, and the plugin that offers it to roles |
 | `tests/tools/` | the rules of the tools as tests, alone and in the agent harness, and the example deployment of the returns desk |
+| `docs/mcp.md` | the plugin `mcp`: what it is for, what a call tells the server, the rules, the choices and the limits |
+| `src/tinderbox/mcp/` | the plugin that offers an MCP server's tools to roles |
+| `tests/mcp/` | its rules as tests, against a real server that the plugin starts |
 | [firebox](https://github.com/richardhundt/firebox) | the kernel, a package of its own on PyPI (`firebox`): plugins, services, groups, events, changes to a running deployment, a supervisor for failed plugins, the YAML deployment file, and the commands `plan` and `run`. Tinderbox depends on it and it knows nothing of Tinderbox. Its reference is [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md); its rules and tests are in its own repository. |
 | `docs/plugins.md` | Tinderbox's plugins on firebox: each by name, the plugins of the knowledge server with their rules, Tinderbox's events, and the choices and limits that are Tinderbox's |
 | `examples/knowledge-server/` | a knowledge server as a deployment file with a patch, and a plugin of its own that adds a route |
