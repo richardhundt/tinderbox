@@ -146,6 +146,8 @@ Kindling's friction notes 019, 020 and 022 follow from the first row. With the r
 
 **How a filler's fault reaches its plugin.** The paper says nothing about an error of a provider at the time of a request: its failures are those of a component that loads (section 4.4). This is at the boundary, so the design is firebox's and Tinderbox's own. The runtime calls a `fault` function that was given with the filler, and the filler's plugin ends a task of its own with that error, which is how firebox 0.3.0 marks a plugin as failed.
 
+**Status of the gaps, 2026-12-05.** G1 and G2 are in firebox 0.4.0 ([the shape](firebox-fiber-lifecycle.md)). G4 and G5 are in firebox 0.5.0 ([the shape](firebox-interception-and-loader.md)), with write-back into the patch beside the root file; `isolate` on an entry waits for G3. G7's guidance on `ready` is in the reference; what `run` waits for is not changed. G3 and G6 are not started.
+
 ## 5. A proposed order
 
 1. **Tinderbox's services (section 4).** No change to the kernel. It answers Kindling's open notes.
