@@ -96,7 +96,7 @@ A role that the gate has and that was granted nothing gets the tools, and each c
 | TOOL-6 | The names of the tools and what the model is told of each are the deployment's: `prefix=` and `descriptions=`. A description for a tool that there is not is refused. |
 | TOOL-7 | A subclass says which role a call is made as. |
 | TOOL-8 | In the agent harness the model reads while it works, is told what it may not read, and then decides. The decision still shows the tools, closed. |
-| TOOL-9 | The plugin offers one toolset, over the knowledge service of the deployment and with the settings of its entry, to each role that the entry names and to no other, until it is unmounted. A role that the runtime does not have, a role that the gate does not have, and a description of a tool that there is not each start nothing. |
+| TOOL-9 | The plugin offers one toolset, over the knowledge service of the deployment and with the settings of its entry, to each role that the entry names and to no other, until it is unmounted. A role that the runtime does not have, a role that the gate does not have, and a description of a tool that there is not each fail the plugin: under a strict start they start nothing. |
 | TOOL-10 | The example deployment, `examples/returns-desk/tinderbox.yml`, runs the returns desk to its end with a model of the tests at support: the agent reads the types that its role may read and the shop's policy with the tools that were offered to its role, is told what it may not read, and decides. The run ends by itself when each return is done. |
 
 ## A run against a model

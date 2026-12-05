@@ -100,7 +100,7 @@ python -m tinderbox.service grant kb bridge knowledge.marks:read
 python -m tinderbox.service grant kb bridge knowledge.marks:write      # to keep its place
 ```
 
-A role that lacks one is the service's refusal when the plugin is mounted, and nothing starts. The scopes are asked for each batch, so a grant that is taken is gone from the next write, and the entry is set aside.
+A role that lacks one is the service's refusal when the plugin is mounted: the plugin is failed, and a strict start starts nothing ([plugins.md](plugins.md), "A wrong deployment"). The scopes are asked for each batch, so a grant that is taken is gone from the next write, and the entry is set aside.
 
 `marks` is the service's own noun, like `grants`. A `*` for the noun is every entity type and does not reach it: whoever may write every type may not for that move the bridge's place.
 
@@ -153,7 +153,7 @@ It is a **surface**, as the tools are: it is where the runtime's log and the kno
 | BRIDGE-7 | A rewind applies the log again from an offset: after the facts were changed, each message makes what is named for it now. It keeps what was set aside before the offset and drops what was set aside from it on. It moves a bridge that runs. |
 | BRIDGE-8 | The steps are the deployment's to change: which changes an entry makes, written in code, and what is done when an entry is set aside. Two bridges have two marks. A bridge that is asked to stop first comes to the end of the log. Facts that do not fit are refused when a run begins. |
 | BRIDGE-9 | A deployment writes the facts of its messages through the gate, as the role of its entry. A grant that is taken is gone from the next write, and the entry is set aside in the service's words; granted again and tried again, the facts are there. Started again, it goes on from its mark. The bridge is a consumer of the runtime's log by the id of its entry, until it is unmounted. |
-| BRIDGE-10 | A role that lacks a scope that the facts or the mark take, facts that do not fit, and a deployment with no knowledge service start nothing. A `*` for the noun does not reach the marks. |
+| BRIDGE-10 | A role that lacks a scope that the facts or the mark take, facts that do not fit, and a deployment with no knowledge service leave the bridge's plugin unmounted: under a strict start they start nothing. A `*` for the noun does not reach the marks. |
 
 [knowledge.md](knowledge.md) has STORE-10, KB-10 and KB-11 for the mark and the merge, and [server.md](server.md) VIEW-9 for their scopes. TOOL-10 runs the example deployment with its bridge.
 

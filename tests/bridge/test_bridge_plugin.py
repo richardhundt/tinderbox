@@ -13,7 +13,7 @@ from flint.engine import Engine
 from bridge_data import DESK, DOCUMENT, FACTS, SHOP, until
 
 from tinderbox.bridge import BadFacts, Bridge, GatedBridge
-from firebox import BadEntry, Entry, Kernel, NotProvided, Unmet, plugins
+from firebox import BadEntry, Entry, Kernel, NotActive, NotProvided, plugins, Unmet
 from tinderbox.knowledge import Ontology
 from tinderbox.log import Log
 from tinderbox.runtime import Runtime
@@ -112,21 +112,21 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
         directory.mkdir()
         await shop(directory / "kb", scopes=tuple(scope for scope in SCOPES if scope != missing))
         kernel = Kernel(plugins(desk()), root=directory)
-        with pytest.raises(Refused, match=missing):
-            await kernel.start()
+        with pytest.raises(NotActive, match=missing):
+            await kernel.start(strict=True)
         with pytest.raises(NotProvided):
             kernel.get(Runtime)
     # Whoever may write every type may not for that keep a mark.
     (tmp_path / "star").mkdir()
     await shop(tmp_path / "star" / "kb", scopes=("*:*",))
-    with pytest.raises(Refused, match="knowledge.marks:read"):
-        await Kernel(plugins(desk()), root=tmp_path / "star").start()
+    with pytest.raises(NotActive, match="knowledge.marks:read"):
+        await Kernel(plugins(desk()), root=tmp_path / "star").start(strict=True)
 
     # The role is the one that the entry names.
     (tmp_path / "named").mkdir()
     await shop(tmp_path / "named" / "kb", role="writer")
-    with pytest.raises(Refused):
-        await Kernel(plugins(desk()), root=tmp_path / "named").start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins(desk()), root=tmp_path / "named").start(strict=True)
     async with Kernel(plugins(desk(**{"as": "writer", "mark": "returns"})), root=tmp_path / "named") as kernel:
         bridge = kernel.get(Bridge)
         assert isinstance(bridge, GatedBridge) and (bridge.role, bridge.name) == ("writer", "returns")
@@ -136,20 +136,20 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
         bridge = kernel.get(Bridge)
         assert type(bridge) is GatedBridge and (bridge.role, bridge.name, bridge.idle) == ("writer", "returns", 0.5)
         assert bridge.facts.of_message("Refund", "Approve")[0].model_dump()["set"] == {"decision": "decision", "label": "label"}
-    with pytest.raises(Refused):
-        await Kernel(plugins([Entry(id="bridge", name="bridge", config={"facts": FACTS}) if entry.id == "bridge" else entry for entry in desk()]), root=tmp_path / "named").start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins([Entry(id="bridge", name="bridge", config={"facts": FACTS}) if entry.id == "bridge" else entry for entry in desk()]), root=tmp_path / "named").start(strict=True)
 
     # Each scope is asked for what takes it: facts with no link take the scope to write the entity all the same.
     (tmp_path / "entity").mkdir()
     await shop(tmp_path / "entity" / "kb", scopes=("Order:read", "knowledge.marks:read", "knowledge.marks:write"))
     only_entities = {"Refund": {"RequestReturn": [{"entity": "Return", "id": "returnId", "set": {"item": "item"}}]}}
-    with pytest.raises(Refused, match="Return:write"):
-        await Kernel(plugins(desk(facts=only_entities)), root=tmp_path / "entity").start()
+    with pytest.raises(NotActive, match="Return:write"):
+        await Kernel(plugins(desk(facts=only_entities)), root=tmp_path / "entity").start(strict=True)
 
     # Facts that do not fit the protocols or the ontology: said when the plugin is mounted.
     for facts, said in (({"Order": {}}, "there is no protocol 'Order'"), ({"Refund": {"Approve": [{"entity": "Ticket", "id": "returnId"}]}}, "the ontology has no entity type 'Ticket'")):
-        with pytest.raises(BadFacts, match=said):
-            await Kernel(plugins(desk(**{"as": "writer", "facts": facts})), root=tmp_path / "named").start()
+        with pytest.raises(NotActive, match=said):
+            await Kernel(plugins(desk(**{"as": "writer", "facts": facts})), root=tmp_path / "named").start(strict=True)
     # And what is no fact at all, where the deployment file is read.
     with pytest.raises(BadEntry, match="the settings of 'bridge'"):
         plugins([Entry(id="bridge", name="bridge", config={"facts": {"Refund": {"Approve": "everything"}}})])
@@ -157,4 +157,4 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
         plugins([Entry(id="bridge", name="bridge", config={})])
     # Without a knowledge service there is no bridge.
     with pytest.raises(Unmet, match="'bridge' needs KnowledgeService"):
-        await Kernel(plugins([entry for entry in desk() if entry.id != "knowledge"]), root=tmp_path / "named").start()
+        Kernel(plugins([entry for entry in desk() if entry.id != "knowledge"]), root=tmp_path / "named").check()

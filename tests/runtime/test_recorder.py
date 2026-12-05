@@ -20,7 +20,7 @@ from flint.model.protocol import Protocol
 from runtime_data import DESK, FILLERS, QUICK, Flaky, Support, done, filled, until
 
 from tinderbox.host import Asked, RetryPolicy, Turn
-from firebox import Entry, Kernel, plugins
+from firebox import Entry, Kernel, NotActive, plugins
 from tinderbox.log import Log, SqliteLog
 from tinderbox.runtime import AgentEvent, AskEnded, Recorder, Runtime, UnknownRole
 from tinderbox.trajectory import SqliteTrajectories, TurnName
@@ -235,5 +235,5 @@ async def test_traj_11_the_plugin_keeps_a_file_beside_the_log_and_ends_what_a_st
         assert (recorder.roles, recorder.longest, recorder.keep) == (None, None, None) and (tmp_path / "plain" / "desk.trajectories").is_file()
     # A role that the runtime does not have starts nothing.
     (tmp_path / "wrong").mkdir()
-    with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
-        await Kernel(plugins(deployment(trajectory={"roles": ["Refund/nobody"]})), root=tmp_path / "wrong").start()
+    with pytest.raises(NotActive, match="there is no role 'Refund/nobody'"):
+        await Kernel(plugins(deployment(trajectory={"roles": ["Refund/nobody"]})), root=tmp_path / "wrong").start(strict=True)

@@ -307,7 +307,7 @@ A group of a deployment ([kernel.md](https://github.com/richardhundt/firebox/blo
 | MOUNT-1 | An app is served under a path of another, with its own sign-in: its routes are over its own services, a token of it is nothing to an app beside it or above it, and it describes itself under its path. |
 | MOUNT-2 | The cookie of a session is of the path that its app is served under: it is sent there and nowhere beside, and signing out of one app drops that app's cookie. |
 | MOUNT-3 | An app is mounted and taken away while the app above is served, and is there or gone at the next request. A path is of the form `/acme`, and is taken once. |
-| MOUNT-4 | The entry that mounts a group says the path, and the entries of the group do not. It is mounted after the app above, wherever it is listed. A path that is none, a path that two entries name, and a group with no app of its own start nothing. |
+| MOUNT-4 | The entry that mounts a group says the path, and the entries of the group do not. It is mounted after the app above, wherever it is listed. A path that is none, a path that two entries name, and a group with no app of its own fail the entry's plugin: under a strict start they start nothing. |
 | MOUNT-5 | A stream of a mounted app ends when the deployment stops, and the server does not wait for it. |
 
 ## Choices that Claude made

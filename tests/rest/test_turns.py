@@ -24,7 +24,7 @@ from rest_data import request
 
 from tinderbox.gate import Gate, SqliteGrantStore, UnknownNoun
 from tinderbox.identity import Identity
-from firebox import BadEntry, Clash, Entry, Kernel, NotProvided, Unmet, plugins
+from firebox import BadEntry, Clash, Entry, Kernel, NotActive, NotProvided, plugins, Unmet
 from tinderbox.log import Log, SqliteLog
 from tinderbox.rest import GateOf, RestApp, app_over, consumers, turns
 from tinderbox.rest.deps import NotShared
@@ -299,21 +299,21 @@ async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str,
     # The app needs an identity; the routes need the app and the runtime.
     without = [entry for entry in desk() if entry.id != "identity"]
     with pytest.raises(Unmet, match="'rest' needs Identity"):
-        await Kernel(plugins(without), root=tmp_path).start()
+        Kernel(plugins(without), root=tmp_path).check()
     # And a gate: what a caller's role holds is asked of it.
     with pytest.raises(Unmet, match="'rest' needs Gate"):
-        await Kernel(plugins([entry for entry in desk() if entry.id != "gate"]), root=tmp_path).start()
+        Kernel(plugins([entry for entry in desk() if entry.id != "gate"]), root=tmp_path).check()
     # There is no list of operators in the runtime's settings any more: who operates is who holds the scopes.
     with pytest.raises(BadEntry, match="operators"):
         plugins([Entry(id="runtime", name="runtime", config={"protocols": [str(DOCUMENT)], "operators": ["operator"]})])
     with pytest.raises(Unmet, match="'turns' needs Runtime"):
-        await Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "gate", "rest", "turns")]), root=tmp_path).start()
+        Kernel(plugins([entry for entry in desk() if entry.id in ("identity", "gate", "rest", "turns")]), root=tmp_path).check()
     # An identity that is not there is said when the plugin is mounted.
-    with pytest.raises(FileNotFoundError, match="has no identity"):
-        await Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "nowhere"})]), root=tmp_path).start()
+    with pytest.raises(NotActive, match="has no identity"):
+        await Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "nowhere"})]), root=tmp_path).start(strict=True)
     # And so is a gate that is not there.
-    with pytest.raises(FileNotFoundError):
-        await Kernel(plugins([Entry(id="gate", name="gate", config={"directory": "nowhere"})]), root=tmp_path).start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins([Entry(id="gate", name="gate", config={"directory": "nowhere"})]), root=tmp_path).start(strict=True)
     # Two plugins that each provide an identity: refused before anything is mounted.
     twice = [*desk(), Entry(id="knowledge", name="knowledge-server", config={"directory": "kb"})]
     with pytest.raises(Clash, match="both provide Identity"):

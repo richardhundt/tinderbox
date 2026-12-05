@@ -107,10 +107,10 @@ def test_plugin_3_the_plan_of_the_example(example: Path, tmp_path: Path, capsys:
         "about: About, needs RestApp, provides nothing",
         "webserver: WebServer, needs RestApp, provides nothing",
     ]
-    # A deployment whose knowledge base is not there fails when it is mounted, and says so.
+    # A deployment whose knowledge base is not there: the plugin fails when it is mounted, and a strict run ends and says so.
     nowhere = tmp_path / "nowhere.yml"
     nowhere.write_text(f"- id: knowledge\n  config:\n    directory: {tmp_path / 'no-such-kb'}\n")
-    assert main(["run", str(example), "--patch", str(nowhere)]) == 1
+    assert main(["run", str(example), "--patch", str(nowhere), "--strict"]) == 1
     assert "is no deployment" in capsys.readouterr().err
 
 

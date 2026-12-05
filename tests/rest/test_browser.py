@@ -237,7 +237,7 @@ async def test_session_4_the_plugin(tmp_path: Path, keys: dict[str, str]) -> Non
 
     # Without the app there are no sessions; and a cookie has a name.
     with pytest.raises(Unmet, match="needs RestApp"):
-        await Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "who"}), Entry(id="gate", name="gate", config={"directory": "scopes"}), SESSION]), root=tmp_path).start()
+        Kernel(plugins([Entry(id="identity", name="identity", config={"directory": "who"}), Entry(id="gate", name="gate", config={"directory": "scopes"}), SESSION]), root=tmp_path).check()
     with pytest.raises(BadEntry, match=r"the settings of 'session' \(session\) do not fit"):
         plugins([Entry(id="session", name="session", config={"cookie": ""})])
 
@@ -329,4 +329,4 @@ async def test_cors_2_the_plugin_and_what_is_put_around_the_app(tmp_path: Path, 
             plugins([Entry(id="cors", name="cors", config={"origins": given})])
         assert why in str(refused.value), given
     with pytest.raises(Unmet, match="needs RestApp"):
-        await Kernel(plugins([CORS]), root=tmp_path).start()
+        Kernel(plugins([CORS]), root=tmp_path).check()

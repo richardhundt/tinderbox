@@ -133,7 +133,7 @@ recorder.runs("Refund/support", {"returnId": "R-1"})
 | TRAJ-8 | An ask that failed ends its run as an error, with when it is asked again; the next ask is a new run, and so is the ask after a release. |
 | TRAJ-9 | A listener that fails fails no turn: what it raised is in the log of the program, and each other listener is told. |
 | TRAJ-10 | The recorder keeps the turns of the roles that it is given, of what a tool gave so many characters at most, and a run for so long after it ended; with nothing given, every role, the whole, and for ever. A reader that waits is woken by an event. |
-| TRAJ-11 | The plugin keeps a file beside the log, ends what a stopped deployment left open, and closes the file when it is unmounted. A role that the runtime does not have starts nothing. |
+| TRAJ-11 | The plugin keeps a file beside the log, ends what a stopped deployment left open, and closes the file when it is unmounted. A role that the runtime does not have fails the plugin: under a strict start it starts nothing. |
 | TRAJ-12 | `GET /trajectories` gives the runs of one turn to who holds `trajectory.events:read`, and is 403 otherwise. The gate is told of the noun. |
 | TRAJ-13 | `GET /trajectories/events` is every event as a stream from a place that the reader names, of one turn when one is named; `Last-Event-ID` goes on after it; a place that was never kept is 422 before any stream; an open stream ends when the deployment stops. |
 

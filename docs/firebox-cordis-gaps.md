@@ -11,7 +11,7 @@ This document is about firebox (`~/Code/firebox`). It is kept here, beside [the 
 ## Summary
 
 - **Python meets every requirement of section 6.4.** No object proxy is needed. Section 1 says why, and corrects what I said about proxies.
-- **The rules of firebox's lifecycle match Cordis. The way firebox executes them does not.** Firebox makes one change at a time under a lock, and Cordis runs each component as its own state machine. This is the largest gap (G1).
+- **The rules of firebox's lifecycle match Cordis. The way firebox executes them differs.** Firebox makes one change at a time under a lock, and Cordis runs each component as its own state machine. This is the largest gap (G1). Correction, the same day: one change at a time is a scheduling policy that the calculus allows (section 4.2.2), so the gap is to the implementation of section 5.1.3 and not to where a system settles. [The shape of G1 and G2](firebox-fiber-lifecycle.md) says what that buys.
 - **Six more gaps are in the kernel and the loader** (G2 to G7). For five of them my reason for departing was a habit of the static kernel or a wrong belief. One has an argument on both sides (G3, isolation).
 - **Today's problem with `ready` is not a gap in the kernel.** The paper puts an obligation on each provider of a service (section 3.4.2), and three of Tinderbox's services do not meet it. Section 4 lists them.
 

@@ -18,7 +18,7 @@ from pydantic_ai.messages import ToolReturnPart
 from tools_data import SHOP, Reads, called
 
 from tinderbox.fillers import TurnContext
-from firebox import BadEntry, Entry, Kernel, NotProvided, load, patched, plugins
+from firebox import BadEntry, Entry, Kernel, load, NotActive, NotProvided, patched, plugins
 from tinderbox.knowledge import Ontology
 from tinderbox.log import SqliteLog
 from tinderbox.runtime import Runtime, Toolsets, UnknownRole
@@ -60,20 +60,20 @@ async def test_tool_9_the_plugin_offers_the_tools_to_the_roles_of_its_entry(serv
 
     # A role that the runtime does not have is refused when the plugin is mounted, and nothing starts.
     kernel = Kernel(plugins(deployment(tmp_path / "kb", roles=["Refund/support", "Refund/nobody"])), root=tmp_path)
-    with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="there is no role 'Refund/nobody'"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Runtime)
     # So is a role that the gate does not have: here, a knowledge base into which the protocol was not loaded.
     KnowledgeService.create(tmp_path / "bare", Ontology.model_validate(SHOP)).close()
     kernel = Kernel(plugins(deployment(tmp_path / "bare", roles=["Refund/support"])), root=tmp_path)
-    with pytest.raises(RoleGone, match="'Refund/support' is no role any more"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="'Refund/support' is no role any more"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Toolsets)
     # A description of a tool that there is not is refused, as the tools refuse it; and the entry names its roles.
-    with pytest.raises(ValueError, match="there is no tool"):
-        await Kernel(plugins(deployment(tmp_path / "kb", roles=["Refund/support"], descriptions={"write": "x"})), root=tmp_path).start()
+    with pytest.raises(NotActive, match="there is no tool"):
+        await Kernel(plugins(deployment(tmp_path / "kb", roles=["Refund/support"], descriptions={"write": "x"})), root=tmp_path).start(strict=True)
     with pytest.raises(BadEntry, match="the settings of 'knowledge-tools'"):
         plugins(deployment(tmp_path / "kb"))
 

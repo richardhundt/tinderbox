@@ -20,7 +20,7 @@ from test_turns import DOCUMENT, filled
 
 from tinderbox.gate import Gate
 from tinderbox.identity import Identity
-from firebox import BadEntry, Entry, Kernel, NotProvided, plugins
+from firebox import BadEntry, Entry, Kernel, NotActive, NotProvided, plugins
 from firebox.__main__ import main
 from tinderbox.log import Log
 from tinderbox.rest import MountedGroup, NotAPath, PathTaken, RestApp, WebServer
@@ -184,12 +184,12 @@ async def test_mount_4_the_entry_that_mounts_a_group_says_the_path_and_the_entri
     # A path that is none, and a path that two entries name, start nothing.
     with pytest.raises(BadEntry, match="the settings of 'acme' .* do not fit"):
         plugins([desk("acme", "acme")])
-    with pytest.raises(PathTaken):
-        await Kernel(plugins(top(desk("acme", "/same"), desk("globex", "/same"))), root=tmp_path).start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins(top(desk("acme", "/same"), desk("globex", "/same"))), root=tmp_path).start(strict=True)
     # A group with no app of its own has nothing to serve: it is not the app above that is mounted under itself.
     bare = Entry(id="bare", name="mount", config={"path": "/bare", "entries": [{"id": "log", "name": "sqlite-log", "config": {"file": "bare.sqlite"}}]})
-    with pytest.raises(NotProvided, match="no mounted plugin of the group 'bare' provides RestApp"):
-        await Kernel(plugins(top(bare)), root=tmp_path).start()
+    with pytest.raises(NotActive, match="no mounted plugin of the group 'bare' provides RestApp"):
+        await Kernel(plugins(top(bare)), root=tmp_path).start(strict=True)
 
 
 async def test_mount_5_a_stream_of_a_mounted_app_ends_when_the_deployment_stops(tmp_path: Path) -> None:

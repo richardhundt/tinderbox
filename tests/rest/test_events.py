@@ -211,4 +211,4 @@ async def test_event_7_the_plugin_and_a_deployment_that_stops_ends_each_open_str
     # Without the app or the runtime there is no stream.
     for missing, said in (("rest", "RestApp"), ("runtime", "Runtime")):
         with pytest.raises(Unmet, match=f"needs {said}"):
-            await Kernel(plugins([entry for entry in served_desk(free_port()) if entry.id not in (missing, "turns", "webserver", "customer", "carrier")]), root=tmp_path).start()
+            Kernel(plugins([entry for entry in served_desk(free_port()) if entry.id not in (missing, "turns", "webserver", "customer", "carrier")]), root=tmp_path).check()

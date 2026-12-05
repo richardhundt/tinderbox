@@ -24,7 +24,7 @@ from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
 
 from tinderbox.fillers import PERMANENT, TRANSIENT, AgentFiller, DecisionFiller
 from tinderbox.host import Filler, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
-from firebox import BadEntry, Context, Entry, Kernel, NotProvided, State, Unmet, plugins, resolve
+from firebox import BadEntry, Context, Entry, Kernel, NotActive, NotProvided, plugins, resolve, State, Unmet
 from tinderbox.log import Log, NotALog, SqliteLog
 from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleFiller, Runtime, Toolsets, TwoFillers, UnknownRole
 
@@ -71,8 +71,8 @@ async def test_role_1_the_log_plugin_provides_the_log_of_a_file_which_is_made_wh
     assert caplog.records == []
     # A file that is no log is not taken for one.
     (tmp_path / "notes.sqlite").write_text("not a log")
-    with pytest.raises(NotALog):
-        await Kernel(plugins([Entry(id="log", name="sqlite-log", config={"file": "notes.sqlite"})]), root=tmp_path).start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins([Entry(id="log", name="sqlite-log", config={"file": "notes.sqlite"})]), root=tmp_path).start(strict=True)
 
 
 async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_runs_it(tmp_path: Path) -> None:
@@ -101,15 +101,15 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
     unsafe["head"]["verdicts"] = []
     (tmp_path / "unsafe.json").write_text(json.dumps(unsafe))
     kernel = Kernel(plugins([*log_and_state, Entry(id="runtime", name="runtime", config={"protocols": ["unsafe.json"]})]), root=tmp_path)
-    with pytest.raises(RuleBroken, match="is not shown safe"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="is not shown safe"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Log)
     # It needs a log and a state, and a setting that it does not have is refused.
     with pytest.raises(Unmet, match="'runtime' needs Log"):
-        await Kernel(plugins([runtime_entry]), root=tmp_path).start()
+        Kernel(plugins([runtime_entry]), root=tmp_path).check()
     with pytest.raises(Unmet, match="'runtime' needs StateStore"):
-        await Kernel(plugins([entries[0], runtime_entry]), root=tmp_path).start()
+        Kernel(plugins([entries[0], runtime_entry]), root=tmp_path).check()
     for config in ({"protocols": ["refund.protocol.json"], "retries": 3}, {"protocols": ["refund.protocol.json"], "retry": {"tries": 3}}, {}):
         with pytest.raises(BadEntry, match="the settings of 'runtime'"):
             plugins([Entry(id="runtime", name="runtime", config=config)])
@@ -118,17 +118,17 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
 async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wrong_starts_nothing(tmp_path: Path) -> None:
     # A role that the runtime does not have: refused when the plugin is mounted.
     kernel = Kernel(plugins(desk(Entry(id="nobody", name="function", config={"role": "Refund/nobody", "function": "runtime_data:carrier"}))), root=tmp_path)
-    with pytest.raises(UnknownRole, match="there is no role 'Refund/nobody'"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="there is no role 'Refund/nobody'"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Runtime)
 
-    # Two fillers for one role: refused when every plugin is mounted.  No task starts, and so nobody is asked.
+    # Two fillers for one role: the second plugin's mount is refused, and a strict start unmounts everything again.
     twice = desk(begin(1), Entry(id="support-too", name="function", config={"role": "Refund/support", "function": "runtime_data:support"}))
     kernel = Kernel(plugins(twice), root=tmp_path)
-    with pytest.raises(TwoFillers, match="'Refund/support' has a filler already"):
+    with pytest.raises(NotActive, match="TwoFillers: 'Refund/support' has a filler already"):
         async with asyncio.timeout(5):
-            await kernel.run()
+            await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Runtime)
     async with Kernel(plugins(desk(roles=())), root=tmp_path) as kernel:
@@ -157,8 +157,8 @@ async def test_role_3_a_filler_plugin_gives_one_role_its_filler_and_what_is_wron
         assert made == [("Refund", "carrier", "mine")] and runtime.filled() == ["Refund/carrier"]
     # The filler is the role's until its plugin is unmounted.
     assert runtime.filled() == []
-    with pytest.raises(NotImplementedError, match="Unwritten makes no filler"):
-        await Kernel({**plugins(desk(roles=())), "unwritten": Unwritten(RoleConfig(role="Refund/carrier"))}, root=tmp_path).start()
+    with pytest.raises(NotActive, match="Unwritten makes no filler"):
+        await Kernel({**plugins(desk(roles=())), "unwritten": Unwritten(RoleConfig(role="Refund/carrier"))}, root=tmp_path).start(strict=True)
 
 
 async def test_role_4_a_function_of_the_deployments_own_fills_a_role_by_its_name(tmp_path: Path) -> None:
@@ -169,8 +169,8 @@ async def test_role_4_a_function_of_the_deployments_own_fills_a_role_by_its_name
         ("carrier", "'carrier' is not of the form module:name"),
     ):
         kernel = Kernel(plugins(desk(Entry(id="carrier", name="function", config={"role": "Refund/carrier", "function": name}), roles=())), root=tmp_path)
-        with pytest.raises(BadEntry, match=said):
-            await kernel.start()
+        with pytest.raises(NotActive, match=said):
+            await kernel.start(strict=True)
         with pytest.raises(NotProvided):
             kernel.get(Runtime)
 
@@ -277,8 +277,8 @@ async def test_role_6_an_agent_has_the_tools_that_are_offered_to_its_role_when_a
     (tmp_path / "keyless").mkdir()
     keyless = Entry(id="support", name="agent", config={"role": "Refund/support", "model": {"name": "the-model", "url": "http://127.0.0.1:9/v1", "key_env": "TINDERBOX_TEST_KEY"}})
     kernel = Kernel(plugins(desk(keyless, roles=roles)), root=tmp_path / "keyless")
-    with pytest.raises(BadEntry, match="the variable TINDERBOX_TEST_KEY of the environment, which is to have the key of the model 'the-model', is not set"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="the variable TINDERBOX_TEST_KEY of the environment, which is to have the key of the model 'the-model', is not set"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(Runtime)
     # A setting that the agent does not have, and a limit that Pydantic AI does not have, are refused.
@@ -377,14 +377,14 @@ async def test_role_9_the_state_plugin_provides_the_state_of_a_file_and_a_deploy
     # A state that is not of this log is refused when the runtime is mounted, and nothing starts: here the log is gone, and a new one is made.
     (tmp_path / "desk.sqlite").unlink()
     kernel = Kernel(plugins(desk()), root=tmp_path)
-    with pytest.raises(StateDoesNotFit, match="the log has lost entries"):
-        await kernel.start()
+    with pytest.raises(NotActive, match="the log has lost entries"):
+        await kernel.start(strict=True)
     with pytest.raises(NotProvided):
         kernel.get(StateStore)
     # A file that is no state is not taken for one.
     (tmp_path / "notes.state").write_text("not a state, and longer than the header of a database" * 10)
-    with pytest.raises(NotAState):
-        await Kernel(plugins([Entry(id="state", name="sqlite-state", config={"file": "notes.state"})]), root=tmp_path).start()
+    with pytest.raises(NotActive):
+        await Kernel(plugins([Entry(id="state", name="sqlite-state", config={"file": "notes.state"})]), root=tmp_path).start(strict=True)
 
     # ``memory-state`` keeps the rows in the process: a deployment on it reads its log from the start each time.
     (tmp_path / "memory").mkdir()
