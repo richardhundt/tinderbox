@@ -88,8 +88,8 @@ async def test_plugin_2_the_web_server_serves_the_app_with_each_plugins_routes_u
         token = (await client.post("/token", data={"username": "owner", "password": owner_key})).json()["access_token"]
         about = await client.get("/about", headers={"Authorization": f"Bearer {token}"})
         assert about.json()["principal"] == "owner"
-    # The server is asked to end: ``run`` returns, and everything is unmounted.
-    webserver.stop()
+    # The run is ended: the server is asked to end, ``run`` returns, and everything is unmounted.
+    kernel.finish()
     await asyncio.wait_for(running, timeout=10)
     with pytest.raises(NotProvided):
         kernel.get(RestApp)
@@ -141,7 +141,8 @@ async def test_plugin_4_the_web_server_ends_within_the_grace_with_a_request_stil
     made["streams"] = Streams()
     webserver = made["webserver"]
     assert isinstance(webserver, WebServer)
-    running = asyncio.create_task(Kernel(made, root=example.parent, grace=1.0).run())
+    kernel = Kernel(made, root=example.parent, grace=1.0)
+    running = asyncio.create_task(kernel.run())
     for _ in range(200):
         if webserver.server is not None and webserver.server.started:
             break
@@ -151,9 +152,9 @@ async def test_plugin_4_the_web_server_ends_within_the_grace_with_a_request_stil
         token = (await client.post("/token", data={"username": "owner", "password": owner_key})).json()["access_token"]
         async with client.stream("GET", "/stream", headers={"Authorization": f"Bearer {token}"}) as response:
             assert await anext(response.aiter_bytes()) == b"first\n"
-            # The request is open, and would stay open for ever.  The server is asked to end.
+            # The request is open, and would stay open for ever.  The run is ended, so the server is asked to end.
             began = time.monotonic()
-            webserver.stop()
+            kernel.finish()
             # A server that waited for the request would never return: this fails then, and does not hang.
             await asyncio.wait_for(running, timeout=8)
             assert time.monotonic() - began < 4
@@ -198,5 +199,5 @@ async def test_plugin_5_the_web_server_serves_the_app_as_it_is_at_each_request(e
     built = rest.build()
     await kernel.remove("about")
     assert "/about" in built.openapi()["paths"] and "/about" not in rest.build().openapi()["paths"]
-    webserver.stop()
+    kernel.finish()
     await asyncio.wait_for(running, timeout=10)

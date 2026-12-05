@@ -65,11 +65,12 @@ class Returns(Plugin[ReturnsConfig]):
         for name in desk.begin(runtime.host, protocol, self.config.returns):
             logger.info("%s RequestReturn", name)
         if self.config.wait:
-            ctx.spawn(lambda: self.watch(runtime, protocol))
+            ctx.spawn(lambda: self.watch(ctx, runtime, protocol))
 
-    async def watch(self, runtime: Runtime, protocol: Protocol) -> None:
+    async def watch(self, ctx: Context, runtime: Runtime, protocol: Protocol) -> None:
         """Look at the log until each return is done or has a parked
-        turn."""
+        turn, and then end the run: without an error when each is done,
+        and with one when a turn is parked."""
         engine = Engine(protocol)
         while True:
             records = desk.whole(protocol, runtime.log)
@@ -79,7 +80,9 @@ class Returns(Plugin[ReturnsConfig]):
                 for name in sorted(done):
                     logger.info("done %s", name)
                 if len(parked - done) > 0:
-                    raise RuntimeError(f"{len(parked - done)} of {len(records)} returns have a parked turn: {', '.join(sorted(parked - done))}")
+                    ctx.home.fail(RuntimeError(f"{len(parked - done)} of {len(records)} returns have a parked turn: {', '.join(sorted(parked - done))}"))
+                else:
+                    ctx.home.finish()
                 return
             await asyncio.sleep(self.config.look)
 

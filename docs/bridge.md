@@ -81,7 +81,7 @@ Richard took Claude's lean here too: it is set aside, and the stream goes on.
 | What happens | Its offset, the name of the error and what the error says are kept in the mark. A line is written at the level of an error: `NOT APPLIED the entry at offset 412 (NotFound: there is no Order 'O-9')`. |
 | Later entries | Applied as usual. A later fact of the same entity may then be set aside as well, when the entity was not made. |
 | Tried again | At each start, and by `bridge.retry()`, the earliest first. What goes through leaves the list. An operator has it done over HTTP: `POST /consumers/{name}/retry`. |
-| Any other error | A fault: a store that cannot be written. It ends the run, and under the kernel the deployment stops. |
+| Any other error | A fault: a store that cannot be written. It ends the run. Under the kernel the bridge's plugin is then `failed`, and the deployment stops when it runs with `--strict` or under a supervisor with `give_up: stop`. |
 
 ## The consistency model
 

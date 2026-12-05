@@ -35,8 +35,8 @@ Firebox 0.2.0 and 0.3.0 let a deployment change while it runs, make a service fo
 
 ```bash
 python -m firebox plan tinderbox.yml     # what would be mounted, in which order
-python -m firebox run tinderbox.yml      # mount, run until a task ends, unmount
-python -m firebox run tinderbox.yml --strict   # the same, and a plugin that is not mounted ends the run
+python -m firebox run tinderbox.yml      # mount, run until it is stopped (Ctrl-C or SIGTERM), unmount
+python -m firebox run tinderbox.yml --strict   # the same, and a plugin that is not mounted, or that fails later, ends the run
 ```
 
 ```python
@@ -161,7 +161,7 @@ The kernel's own are in [kernel.md](https://github.com/richardhundt/firebox/blob
 - **A change to a running deployment is tested for a route plugin only.** Firebox can replace plugins while the kernel runs, and `python -m firebox run` applies the deployment file again on `SIGHUP` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). PLUGIN-5 covers a plugin that adds routes, and ROLE-13 a plugin that fills a role ([runtime.md](runtime.md)). No test covers a change to the runtime itself, the bridge or the knowledge server while they run. A hand run of `examples/knowledge-server` on 2026-12-05, with firebox 0.3.0, showed three things:
   - **A replaced route plugin changed nothing for a caller.** The web server built the app once, when its task started. This is corrected: the web server now serves the app as it is at each request (PLUGIN-5).
   - **A replaced `rest` or `knowledge` starts the web server again.** The kernel mounts the plugins that depend on the replaced plugin again, and the web server is one of them. Open connections are closed.
-  - **After such a restart, the run no longer ends when the web server ends.** Firebox ends a run only for a task that began at the start ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Limitations"). An interrupt still ends the run.
+  - **After such a restart, the run no longer ended when the web server ended.** Firebox ended a run only for a task that began at the start. *Since 2026-12-05 this is no longer a special case:* a run never ends because a task ends. A signal, `ctx.home.finish()` or `ctx.home.fail(error)` ends it ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping").
 - **During a change, a request can find a route gone.** The kernel unmounts a plugin before it mounts the plugin that replaces it. A request in between gets `404` for that plugin's routes. A request that is already open stays with the routes that it began with.
 
 - **The host has no step before a message is sent or received.** Transaction signing needs both. It is not built: such a step could refuse a message on receipt, and Claude asked for Richard's word on that first.
