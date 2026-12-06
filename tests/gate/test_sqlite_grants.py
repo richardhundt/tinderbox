@@ -9,7 +9,7 @@ from pathlib import Path
 import grant_rules
 import pytest
 
-from tinderbox.gate import NotAGrantStore, SqliteGrantStore
+from tinderbox.gate import InvalidGrantStoreError, SqliteGrantStore
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_grant_5_the_file_is_the_stores_alone_and_another_file_is_refused(tmp_pa
     assert [name for (name,) in connection.execute("select name from sqlite_master where type = 'table' order by name")] == ["grants", "roles"]
     connection.close()
     (tmp_path / "text.sqlite").write_text("not a database")
-    with pytest.raises(NotAGrantStore, match="is not a database"):
+    with pytest.raises(InvalidGrantStoreError, match="is not a database"):
         SqliteGrantStore.open(tmp_path / "text.sqlite")
     # A database that is another's, with tables of the same names, is not this store's.
     other = sqlite3.connect(tmp_path / "other.sqlite")
@@ -58,5 +58,5 @@ def test_grant_5_the_file_is_the_stores_alone_and_another_file_is_refused(tmp_pa
     other.execute("pragma application_id = 1234")
     other.commit()
     other.close()
-    with pytest.raises(NotAGrantStore, match="is not a grant store of form 2"):
+    with pytest.raises(InvalidGrantStoreError, match="is not a grant store of form 2"):
         SqliteGrantStore.open(tmp_path / "other.sqlite")

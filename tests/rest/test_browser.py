@@ -77,7 +77,7 @@ async def test_session_1_a_page_signs_in_to_a_cookie_that_it_cannot_read(tmp_pat
         assert (await client.get("/me")).json()["role"] == "Refund/finance"
         for scope, why in (({}, None), ({"scope": "Refund/support Refund/finance"}, "a session is for one role, and 'scope' names 2")):
             refused = await client.post("/session", data={"username": "alice", "password": keys["alice"], **scope})
-            assert refused.status_code == 400 and refused.json()["error"] == "RoleNeeded" and "set-cookie" not in refused.headers
+            assert refused.status_code == 400 and refused.json()["error"] == "RoleRequiredError" and "set-cookie" not in refused.headers
             assert why is None or refused.json()["why"] == why
         # A wrong key and a name that there is not are 401, in the same words, and no cookie.
         wrong = [await client.post("/session", data={"username": name, "password": key}) for name, key in (("carl", "not the key"), ("nobody", keys["carl"]))]
@@ -103,7 +103,7 @@ async def test_session_2_the_cookie_signs_a_request_that_has_no_header(tmp_path:
         # A request with a header is signed by the header, whatever the cookie says.
         assert (await client.get("/me", headers=headers["olga"])).json()["principal"] == "olga"
         refused = await client.get("/me", headers={"Authorization": "Bearer not-a-token"})
-        assert refused.status_code == 401 and refused.json()["error"] == "BadToken"
+        assert refused.status_code == 401 and refused.json()["error"] == "InvalidTokenError"
 
         # Signing out: the browser is told to drop the cookie, and the next request is not signed.
         out = await client.delete("/session")
@@ -114,7 +114,7 @@ async def test_session_2_the_cookie_signs_a_request_that_has_no_header(tmp_path:
         # A cookie that holds no good token is 401, as a header with one is.
         client.cookies.set(COOKIE, "not-a-token")
         bad = await client.get("/me")
-        assert bad.status_code == 401 and bad.json()["error"] == "BadToken" and bad.headers["www-authenticate"] == "Bearer"
+        assert bad.status_code == 401 and bad.json()["error"] == "InvalidTokenError" and bad.headers["www-authenticate"] == "Bearer"
 
 
 async def test_session_2_the_stream_of_events_takes_the_cookie_as_an_event_source_sends_it(tmp_path: Path, keys: dict[str, str]) -> None:  # noqa: F811
@@ -170,7 +170,7 @@ async def test_session_3_a_write_by_cookie_is_taken_from_a_page_that_the_deploym
                 assert answer.status_code == 201 and log.end() == before + 2, said
             else:
                 # Refused, in words that name the page, and nothing is written.
-                assert answer.status_code == 403 and answer.json()["error"] == "CrossSite" and log.end() == before, said
+                assert answer.status_code == 403 and answer.json()["error"] == "CrossSiteRequestError" and log.end() == before, said
                 where = said.get("Origin") or "another site"
                 assert answer.json()["why"] == f"a POST with the cookie of a session came from a page of {where}, which this deployment does not name"
 
@@ -183,7 +183,7 @@ async def test_session_3_a_write_by_cookie_is_taken_from_a_page_that_the_deploym
         # Signing in and out are writes too: another site's page cannot sign this browser in, or out.
         elsewhere = {"Sec-Fetch-Site": "cross-site", "Origin": "http://elsewhere.example"}
         for refused in (await client.post("/session", data={"username": "olga", "password": keys["olga"]}, headers=elsewhere), await client.delete("/session", headers=elsewhere)):
-            assert refused.status_code == 403 and refused.json()["error"] == "CrossSite" and "set-cookie" not in refused.headers
+            assert refused.status_code == 403 and refused.json()["error"] == "CrossSiteRequestError" and "set-cookie" not in refused.headers
         assert (await client.get("/me")).json()["principal"] == "carl"
         assert (await client.post("/session", data={"username": "olga", "password": keys["olga"]}, headers={"Sec-Fetch-Site": "same-site", "Origin": UI})).status_code == 200
 
@@ -197,7 +197,7 @@ async def test_session_3_a_write_by_cookie_is_taken_from_a_page_that_the_deploym
 class Other(Sessions):
     """Sessions of a deployment that takes a write from wherever."""
 
-    def trusted(self, request: Any) -> bool:
+    def is_trusted_origin(self, request: Any) -> bool:
         return True
 
 

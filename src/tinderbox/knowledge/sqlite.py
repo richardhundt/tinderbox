@@ -8,7 +8,7 @@ ontology document (``ontology``), and opaque consumer marks (``marks``).
 
 The SQLite file is owned exclusively by this store. ``SqliteStore.create``
 stamps ``PRAGMA application_id`` (``APPLICATION_ID``) and ``PRAGMA user_version``
-(``FORM``); ``SqliteStore.open`` raises ``NotAStore`` if either does not match.
+(``FORM``); ``SqliteStore.open`` raises ``InvalidStoreError`` if either does not match.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ APPLICATION_ID = 0x544B4E57
 """SQLite ``application_id`` magic number marking a Tinderbox knowledge store (``"TKNW"``)."""
 
 FORM = 3
-"""Database schema version stored in ``PRAGMA user_version``; ``open`` raises ``NotAStore`` on mismatch."""
+"""Database schema version stored in ``PRAGMA user_version``; ``open`` raises ``InvalidStoreError`` on mismatch."""
 
 _TABLES = (
     "CREATE TABLE entities (type TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (type, id)) WITHOUT ROWID",
@@ -54,7 +54,7 @@ _TABLES = (
 _SQL = {"=": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
 
-class NotAStore(Exception):
+class InvalidStoreError(Exception):
     """Raised when a file is not a Tinderbox knowledge store or has an incompatible schema version."""
 
 
@@ -76,10 +76,10 @@ class SqliteStore:
         Raises:
             FileExistsError: If *path* already exists.
         """
-        where = Path(path)
-        if where.exists():
-            raise FileExistsError(f"{where} is there already")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if file_path.exists():
+            raise FileExistsError(f"{file_path} is there already")
+        connection = cls._connect(file_path)
         connection.execute("PRAGMA journal_mode = WAL")
         with connection:
             for statement in _TABLES:
@@ -94,28 +94,28 @@ class SqliteStore:
 
         Raises:
             FileNotFoundError: If *path* does not exist.
-            NotAStore: If *path* is not a valid SQLite store matching
+            InvalidStoreError: If *path* is not a valid SQLite store matching
                 ``APPLICATION_ID`` and ``FORM``.
         """
-        where = Path(path)
-        if not where.is_file():
-            raise FileNotFoundError(f"{where} is not there")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"{file_path} is not there")
+        connection = cls._connect(file_path)
         try:
             (application,) = connection.execute("PRAGMA application_id").fetchone()
             (form,) = connection.execute("PRAGMA user_version").fetchone()
         except sqlite3.DatabaseError as error:
             connection.close()
-            raise NotAStore(f"{where} is not a database: {error}") from error
+            raise InvalidStoreError(f"{file_path} is not a database: {error}") from error
         if application != APPLICATION_ID or form != FORM:
             connection.close()
-            raise NotAStore(f"{where} is not a knowledge store of form {FORM}")
+            raise InvalidStoreError(f"{file_path} is not a knowledge store of form {FORM}")
         return cls(connection)
 
     @staticmethod
-    def _connect(where: Path) -> sqlite3.Connection:
-        # One connection, for any thread; the lock keeps one call at a time.
-        return sqlite3.connect(where, check_same_thread=False)
+    def _connect(path: Path) -> sqlite3.Connection:
+        # Share one connection across worker threads, serialized by self._lock.
+        return sqlite3.connect(path, check_same_thread=False)
 
     def close(self) -> None:
         with self._lock:
@@ -136,14 +136,14 @@ class SqliteStore:
 
     def set_ontology(self, document: JsonValue, writes: Sequence[Write] = ()) -> None:
         with self._lock, self._connection as connection:
-            # One transaction: the document and each write, or none of them.
+            # Commit the ontology document and all migration writes atomically.
             connection.execute("INSERT OR REPLACE INTO ontology VALUES (1, ?)", (json.dumps(document, ensure_ascii=False),))
-            self._make(connection, writes)
+            self._execute_writes(connection, writes)
 
     def apply(self, writes: Sequence[Write], mark: tuple[str, JsonValue] | None = None) -> None:
         with self._lock, self._connection as connection:
-            # One transaction: each write and the mark, or none.
-            self._make(connection, writes)
+            # Commit all writes and the optional mark atomically.
+            self._execute_writes(connection, writes)
             if mark is not None:
                 connection.execute("INSERT OR REPLACE INTO marks VALUES (?, ?)", (mark[0], json.dumps(mark[1], ensure_ascii=False)))
 
@@ -152,12 +152,12 @@ class SqliteStore:
             row = self._connection.execute("SELECT document FROM marks WHERE name = ?", (name,)).fetchone()
             return None if row is None else json.loads(row[0])
 
-    def _make(self, connection: sqlite3.Connection, writes: Sequence[Write]) -> None:
+    def _execute_writes(self, connection: sqlite3.Connection, writes: Sequence[Write]) -> None:
         for write in writes:
             if isinstance(write, SetEntity):
-                self._set(connection, write)
+                self._upsert_entity(connection, write)
             elif isinstance(write, DropEntity):
-                self._drop(connection, write.ref)
+                self._delete_entity(connection, write.ref)
             elif isinstance(write, AddLink):
                 connection.execute("INSERT OR IGNORE INTO links VALUES (?, ?, ?, ?, ?)", self._link_row(write.link))
             elif isinstance(write, DropLink):
@@ -168,7 +168,7 @@ class SqliteStore:
             else:
                 raise TypeError(f"{write!r} is not a write")
 
-    def _set(self, connection: sqlite3.Connection, write: SetEntity) -> None:
+    def _upsert_entity(self, connection: sqlite3.Connection, write: SetEntity) -> None:
         key = (write.ref.type, write.ref.id)
         connection.execute("INSERT OR IGNORE INTO entities VALUES (?, ?)", key)
         connection.execute("DELETE FROM attributes WHERE type = ? AND id = ?", key)
@@ -180,7 +180,7 @@ class SqliteStore:
         connection.executemany("INSERT INTO search VALUES (?, ?, ?, ?)", [(*key, name, text) for name, text in write.texts.items()])
 
     @staticmethod
-    def _drop(connection: sqlite3.Connection, ref: Ref) -> None:
+    def _delete_entity(connection: sqlite3.Connection, ref: Ref) -> None:
         key = (ref.type, ref.id)
         for table in ("entities", "attributes", "search"):
             connection.execute(f"DELETE FROM {table} WHERE type = ? AND id = ?", key)
@@ -207,12 +207,12 @@ class SqliteStore:
         arguments: list[Any] = [selection.type]
         sql = "SELECT e.id FROM entities e WHERE e.type = ?"
         for node in selection.where:
-            sql += " AND " + self._where(node, arguments)
+            sql += " AND " + self._compile_where(node, arguments)
         orders = []
         for order in selection.order:
             arguments.append(order.name)
             nulls = "" if order.nulls is None else f" NULLS {order.nulls.upper()}"
-            orders.append(f"({self._cell(order.column)}) {'DESC' if order.descending else 'ASC'}{nulls}")
+            orders.append(f"({self._attribute_subquery(order.column)}) {'DESC' if order.descending else 'ASC'}{nulls}")
         sql += " ORDER BY " + ", ".join([*orders, "e.id ASC"]) + " LIMIT ? OFFSET ?"
         arguments += [selection.limit, selection.offset]
         with self._lock:
@@ -224,16 +224,16 @@ class SqliteStore:
             return found
 
     @staticmethod
-    def _cell(column: str) -> str:
+    def _attribute_subquery(column: str) -> str:
         """Return a scalar subquery selecting ``a.<column>`` (``text`` or ``number``) for entity ``e``.
 
         Expects the property name as a single bound SQL parameter.
         """
         return f"SELECT a.{column} FROM attributes a WHERE a.type = e.type AND a.id = e.id AND a.name = ?"
 
-    def _where(self, node: Condition | Group, arguments: list[Any]) -> str:
+    def _compile_where(self, node: Condition | Group, arguments: list[Any]) -> str:
         if isinstance(node, Group):
-            inner = f" {node.conjunction.upper()} ".join(self._where(child, arguments) for child in node.children) or "1"
+            inner = f" {node.conjunction.upper()} ".join(self._compile_where(child, arguments) for child in node.children) or "1"
             return f"NOT ({inner})" if node.negated else f"({inner})"
         has = "EXISTS (SELECT 1 FROM attributes a WHERE a.type = e.type AND a.id = e.id AND a.name = ?"
         arguments.append(node.name)
@@ -245,7 +245,7 @@ class SqliteStore:
             arguments += values
             test = f"{column} IN ({', '.join('?' for _ in values)})"
         elif node.compare == "like":
-            # GLOB tells capitals from small letters; its own wildcards are taken as they are written.
+            # GLOB is case-sensitive; escape its literal '?' and '[' wildcards while keeping '*'.
             arguments.append("".join(f"[{one}]" if one in "?[" else one for one in str(node.value)))
             test = f"{column} GLOB ?"
         elif node.compare == "ilike":
@@ -254,7 +254,7 @@ class SqliteStore:
         else:
             arguments.append(node.value)
             test = f"{column} {_SQL[node.compare]} ?"
-        # A negated condition holds for an entity that has the property with another value.
+        # Negated conditions require the property to be present with a non-matching value.
         return f"{has} AND {'NOT ' if node.negated else ''}({test}))"
 
     def links(self, source: Ref | None, type: str | None, target: Ref | None) -> list[Link]:

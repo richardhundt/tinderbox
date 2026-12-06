@@ -40,7 +40,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, AgUi, NoMessage, Prompts, TurnContext
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, AgUi, NoMessageError, Prompts, TurnContext
 from tinderbox.host import Dispatcher, Host, RetryPolicy
 from tinderbox.log import SqliteLog
 
@@ -249,7 +249,7 @@ async def test_agent_7_an_answer_that_is_no_message_of_the_turn_is_told_why_and_
         says(json.dumps({"result": {"kind": "Approve", "data": other}})),
         sends("Approve", {"decision": 7, "label": "L"}),
     )
-    with pytest.raises(NoMessage, match="'support' gave no message that it can send") as raised:
+    with pytest.raises(NoMessageError, match="'support' gave no message that it can send") as raised:
         await AgentActor(refund, script.model, attempts=3)(turn)
     assert raised.value.role == "support"
     # Four requests: the work, and three times the decision.  Each later one says why the answer before it was not taken.
@@ -314,8 +314,8 @@ async def test_agent_10_a_subclass_changes_one_step(refund: Protocol) -> None:
     class Careful(AgentActor):
         """An actor of a shop that takes no return back without a label of its carrier."""
 
-        def accept(self, ctx: RunContext[TurnContext], given: dict[str, Any]) -> Any:
-            taken = super().accept(ctx, given)
+        def validate_decision(self, ctx: RunContext[TurnContext], given: dict[str, Any]) -> Any:
+            taken = super().validate_decision(ctx, given)
             if taken["message"] == "Approve" and not taken["out"]["label"].startswith("DHL-"):
                 raise ModelRetry("The label is not one of our carrier.")
             return taken
@@ -453,7 +453,7 @@ async def test_agent_13_a_model_that_gives_no_message_is_asked_again_and_then_it
     asks = await asked_by(dispatcher)
     # Each return is asked for twice, as the policy says: a model does not answer the same twice, so no message is transient.
     assert sorted((one["keys"]["returnId"], one["attempt"]) for one in asks) == [("R-1", 1), ("R-1", 2), ("R-2", 1), ("R-2", 2)]
-    assert all(one["failed"] is not None and (one["failed"]["error"], one["failed"]["kind"]) == ("NoMessage", "transient") for one in asks)
+    assert all(one["failed"] is not None and (one["failed"]["error"], one["failed"]["kind"]) == ("NoMessageError", "transient") for one in asks)
     assert sorted((one["keys"]["returnId"], one["reason"], one["attempts"]) for one in told) == [("R-1", "exhausted", 2), ("R-2", "exhausted", 2)]
     assert all("'support' gave no message that it can send" in one["why"] for one in told)
     # No message was written for support.  The log has the two openings, each sent and received, and the two parked turns.
@@ -471,7 +471,7 @@ async def test_agent_14_the_errors_of_the_actor_are_of_two_kinds_and_a_request_t
             return None
         return "permanent" if issubclass(error, policy.permanent) else "transient"
 
-    transient = (NoMessage, UsageLimitExceeded, ModelConnectionError, ModelTimeoutError, ModelRateLimitError, ModelServerError)
+    transient = (NoMessageError, UsageLimitExceeded, ModelConnectionError, ModelTimeoutError, ModelRateLimitError, ModelServerError)
     permanent = (ModelAuthenticationError, ModelNotFoundError, ModelContextWindowExceededError, ModelQuotaExceededError)
     assert [kind(error) for error in transient] == ["transient"] * 6 and [kind(error) for error in permanent] == ["permanent"] * 4
     # A fault of the program is of neither kind.
@@ -485,7 +485,7 @@ async def test_agent_14_the_errors_of_the_actor_are_of_two_kinds_and_a_request_t
     dispatcher = Dispatcher(host, log, [(refund, "support", AgentActor(refund, model))], policy=policy, escalate=told.append)
     desk.begin(host, refund, 1)
     (asked,) = await asked_by(dispatcher)
-    assert asked["failed"] is not None and (asked["failed"]["error"], asked["failed"]["kind"], asked["failed"]["again"]) == ("ModelAuthenticationError", "permanent", None)
+    assert asked["failed"] is not None and (asked["failed"]["error"], asked["failed"]["kind"], asked["failed"]["retry_after"]) == ("ModelAuthenticationError", "permanent", None)
     assert [(one["reason"], one["attempts"]) for one in told] == [("permanent", 1)] and "a-test-key" not in told[0]["why"]
     assert len(endpoint.bodies) == 1
 
@@ -555,14 +555,14 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
 
     # A turn that fails is told as far as it came, and each step that began is ended.
     heard.clear()
-    with pytest.raises(NoMessage):
+    with pytest.raises(NoMessageError):
         await AgentActor(refund, Script(says("Work."), says("no"), says("no")).model, attempts=2, observe=observe)(turn)
     assert told(heard)[-4:] == ["text assistant", "refused", "text assistant", "finished decide"] and told(heard).count("started decide") == 1
 
     # A subclass says a thing otherwise: here, no word of what the model is told.
     class Quiet(AgUi):
-        def text(self, role: Any, text: str) -> list[Any]:
-            return [] if role == "system" else super().text(role, text)
+        def text_events(self, role: Any, text: str) -> list[Any]:
+            return [] if role == "system" else super().text_events(role, text)
 
     heard.clear()
     await AgentActor(refund, Script(says("Work."), sends("Approve", APPROVE)).model, observe=observe, events=Quiet())(turn)

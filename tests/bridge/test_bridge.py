@@ -16,7 +16,7 @@ from bridge_data import DESK, FACTS, QUICK, ROLES, SHOP, applied, desk_run, runn
 from flint.model.protocol import Protocol
 from pydantic import JsonValue, ValidationError
 
-from tinderbox.bridge import BadFacts, Bridge, EntityFact, Facts, LinkFact, MarkDoesNotFit, Position, SetAside, digest
+from tinderbox.bridge import Bridge, EntityFact, Facts, InvalidFactsError, LinkFact, MarkMismatchError, Position, SetAside, digest
 from tinderbox.host import Host
 from tinderbox.knowledge import Change, Join, KnowledgeBase, Merge, Ontology, Ref, SqliteStore
 from tinderbox.log import Entry, SqliteLog
@@ -25,7 +25,7 @@ R1 = Ref(type="Return", id="R-1")
 
 
 def bridge_of(log: SqliteLog, knowledge: KnowledgeBase, refund: Protocol, facts: Mapping[str, Any] = FACTS, **more: Any) -> Bridge:
-    return Bridge(log, knowledge, [refund], Facts.of(facts), idle=QUICK, **more)
+    return Bridge(log, knowledge, [refund], Facts.from_mapping(facts), idle=QUICK, **more)
 
 
 def with_facts(**by_message: Any) -> dict[str, Any]:
@@ -34,12 +34,12 @@ def with_facts(**by_message: Any) -> dict[str, Any]:
 
 
 def test_fact_1_a_fact_is_an_entity_with_its_properties_or_a_link_between_two(refund: Protocol) -> None:
-    facts = Facts.of(FACTS)
-    entity, link = facts.of_message("Refund", "RequestReturn")
+    facts = Facts.from_mapping(FACTS)
+    entity, link = facts.for_message("Refund", "RequestReturn")
     assert isinstance(entity, EntityFact) and (entity.entity, entity.id, entity.set) == ("Return", "returnId", {"item": "item", "reason": "reason"})
     assert isinstance(link, LinkFact) and link.link == "of_order" and link.ends() == (("Return", "returnId"), ("Order", "orderId"))
     # A message that the deployment names nothing for makes no fact; so does a protocol that it does not name.
-    assert facts.of_message("Refund", "Ship") == [] and facts.of_message("Order", "Ask") == [] and Facts.of({}).of_message("Refund", "Approve") == []
+    assert facts.for_message("Refund", "Ship") == [] and facts.for_message("Order", "Ask") == [] and Facts.from_mapping({}).for_message("Refund", "Approve") == []
     # The changes of a message, with its values: an entity is merged by its identity, and a link is joined.
     values = {"returnId": "R-1", "orderId": "O-1", "item": "Shoes", "reason": "Too small"}
     assert facts.changes("Refund", "RequestReturn", values, Ontology.model_validate(SHOP)) == [
@@ -54,13 +54,13 @@ def test_fact_1_a_fact_is_an_entity_with_its_properties_or_a_link_between_two(re
         [{"link": "of_order", "from": {"Return": "returnId"}}],
     ):
         with pytest.raises(ValidationError):
-            Facts.of({"Refund": {"RequestReturn": wrong}})
+            Facts.from_mapping({"Refund": {"RequestReturn": wrong}})
 
 
 def test_fact_2_facts_that_do_not_fit_the_protocols_and_the_ontology_are_refused(refund: Protocol) -> None:
     ontology = Ontology.model_validate(SHOP)
-    Facts.of(FACTS).check([refund], ontology)
-    Facts.of({}).check([refund], ontology)
+    Facts.from_mapping(FACTS).validate([refund], ontology)
+    Facts.from_mapping({}).validate([refund], ontology)
     entity = {"entity": "Return", "id": "returnId"}
     for facts, said in (
         ({"Order": {"Ask": [entity]}}, "there is no protocol 'Order': the protocols are Refund"),
@@ -75,8 +75,8 @@ def test_fact_2_facts_that_do_not_fit_the_protocols_and_the_ontology_are_refused
         (with_facts(RequestReturn=[{"link": "of_order", "from": {"Order": "orderId"}, "to": {"Return": "returnId"}}]), "no relationship 'of_order' joins a Order to a Return"),
         (with_facts(RequestReturn=[{"link": "of_order", "from": {"Return": "returnId"}, "to": {"Order": "label"}}]), "Refund.RequestReturn has no value for 'label'"),
     ):
-        with pytest.raises(BadFacts, match=said):
-            Facts.of(facts).check([refund], ontology)
+        with pytest.raises(InvalidFactsError, match=said):
+            Facts.from_mapping(facts).validate([refund], ontology)
 
 
 async def test_bridge_1_the_facts_of_each_message_are_in_the_knowledge_base(log: SqliteLog, knowledge: KnowledgeBase, refund: Protocol) -> None:
@@ -124,7 +124,7 @@ async def test_bridge_2_a_message_makes_its_facts_once_and_no_other_entry_makes_
     host.park({"protocol": refund.content_hash, "role": "support", "keys": {"returnId": "R-1"}, "cause": 1, "error": "E", "why": "w", "reason": "permanent", "attempts": 1})
     host.release(refund.content_hash, "support", {"returnId": "R-1"})
     await desk_run(log, refund, 1)
-    bridge = Watched(log, knowledge, [refund], Facts.of(FACTS), idle=QUICK)
+    bridge = Watched(log, knowledge, [refund], Facts.from_mapping(FACTS), idle=QUICK)
     await applied(bridge, log)
     # Facts come from the entry of a message that was sent: once for each, and not again from the entry of its receipt.
     assert seen == [(2, "sent", "RequestReturn"), (1, "sent", "Approve"), (1, "sent", "Received"), (1, "sent", "Refund"), (1, "sent", "Refunded")]
@@ -133,7 +133,7 @@ async def test_bridge_2_a_message_makes_its_facts_once_and_no_other_entry_makes_
     # A message that the deployment names nothing for makes no fact, and the bridge passes it all the same.
     assert "Ship" in [kept.value["message"]["message"] for kept in log.read(0, 100) if kept.value["kind"] == "sent"] and bridge.offset == log.end()
     # A bridge that was not given the protocol of an entry makes nothing of it, whatever its facts name.
-    other = Bridge(log, knowledge, [], Facts.of(FACTS), name="nothing", idle=QUICK)
+    other = Bridge(log, knowledge, [], Facts.from_mapping(FACTS), name="nothing", idle=QUICK)
     assert all(other.changes(kept.value, knowledge.ontology) == [] for kept in log.read(0, 100))
     # A fact is made from any parameter of the message: also from one that it read, as ``Approve`` reads the item and the reason.
     with SqliteStore.create(tmp_path / "reads.sqlite") as store:
@@ -180,8 +180,8 @@ async def test_bridge_4_an_entry_that_cannot_be_applied_is_set_aside_and_the_str
     # Each entry of the second return is set aside, with what was wrong: first the link, and then, since the return was
     # not made, each later fact of it, which alone lacks what a return requires.
     assert [(one.error, one.why) for one in position.set_aside] == [
-        ("NotFound", "there is no Order 'O-2'"),
-        ("Unfit", "a Return has 'item'"),
+        ("NotFoundError", "there is no Order 'O-2'"),
+        ("SchemaViolationError", "a Return has 'item'"),
     ]
     aside = [one.offset for one in position.set_aside]
     assert [log.read(offset, 1)[0].value["message"]["keys"] for offset in aside] == [{"returnId": "R-2"}] * 2 and aside == sorted(aside)
@@ -189,8 +189,8 @@ async def test_bridge_4_an_entry_that_cannot_be_applied_is_set_aside_and_the_str
         await knowledge.get("Return", "R-2")
     # Each is said, at the level of an error.
     assert [record.getMessage() for record in caplog.records] == [
-        f"NOT APPLIED the entry at offset {aside[0]} (NotFound: there is no Order 'O-2'): it is set aside, and tried again at the next start",
-        f"NOT APPLIED the entry at offset {aside[1]} (Unfit: a Return has 'item'): it is set aside, and tried again at the next start",
+        f"NOT APPLIED the entry at offset {aside[0]} (NotFoundError: there is no Order 'O-2'): it is set aside, and tried again at the next start",
+        f"NOT APPLIED the entry at offset {aside[1]} (SchemaViolationError: a Return has 'item'): it is set aside, and tried again at the next start",
     ]
 
     # Tried again while what is wrong is still wrong: nothing is applied, and each stays.
@@ -260,7 +260,7 @@ async def test_bridge_5_a_bridge_goes_on_from_its_mark_and_the_facts_and_the_mar
     # A new bridge on the same knowledge base starts at the mark: it reads the entry before it, to know the log, and nothing below.
     await desk_run(log, refund, 2)
     watched = From(log, end - 1)
-    again = Bridge(watched, knowledge, [refund], Facts.of(FACTS), idle=QUICK)
+    again = Bridge(watched, knowledge, [refund], Facts.from_mapping(FACTS), idle=QUICK)
     await applied(again, log)
     assert again.offset == log.end() and (await knowledge.get("Return", "R-2")).properties["decision"] == "rejected"
     reference = await whole(knowledge)
@@ -272,7 +272,7 @@ async def test_bridge_5_a_bridge_goes_on_from_its_mark_and_the_facts_and_the_mar
             for number in (1, 2):
                 await other.put("Order", {"order_id": f"O-{number}", "item": "Trail Runner shoes, size 44"})
             with pytest.raises(OSError, match="the disk is full"):
-                await applied(Bridge(log, Faulty(other, failing), [refund], Facts.of(FACTS), idle=QUICK), log)  # type: ignore[arg-type]
+                await applied(Bridge(log, Faulty(other, failing), [refund], Facts.from_mapping(FACTS), idle=QUICK), log)  # type: ignore[arg-type]
             # The mark says exactly which entries have their facts: every message before it, and none from it on.
             position = Position.of(await other.mark("host-log"))
             written = {one.id for one in await other.find("Return")}
@@ -289,7 +289,7 @@ async def test_bridge_6_a_mark_that_is_not_of_this_log_is_refused_and_a_rewind_p
     with SqliteLog.create(tmp_path / "short.sqlite") as short:
         for kept in log.read(0, 5):
             short.append(kept.value)
-        with pytest.raises(MarkDoesNotFit, match=f"is at offset {log.end()}, and the log ends before that"):
+        with pytest.raises(MarkMismatchError, match=f"is at offset {log.end()}, and the log ends before that"):
             async with asyncio.timeout(5):
                 await bridge_of(short, knowledge, refund).run()
     # A log that is as long, and has another entry before the mark.
@@ -299,7 +299,7 @@ async def test_bridge_6_a_mark_that_is_not_of_this_log_is_refused_and_a_rewind_p
             other.append(value)
         other.append({**entries[-1], "envelope": {"another": "log"}})
         bridge = bridge_of(other, knowledge, refund)
-        with pytest.raises(MarkDoesNotFit, match="of another log: the entry before that offset is not the one"):
+        with pytest.raises(MarkMismatchError, match="of another log: the entry before that offset is not the one"):
             async with asyncio.timeout(5):
                 await bridge.run()
         # The operator says from where: the bridge is put at a place of this log, and applies it from there.
@@ -307,7 +307,7 @@ async def test_bridge_6_a_mark_that_is_not_of_this_log_is_refused_and_a_rewind_p
         await applied(bridge, other)
         assert (await bridge.position()).digest == digest(other.read(other.end() - 1, 1)[0].value)
     # The mark fits its own log again only when it is put there.
-    with pytest.raises(MarkDoesNotFit):
+    with pytest.raises(MarkMismatchError):
         async with asyncio.timeout(5):
             await bridge_of(log, knowledge, refund).run()
 
@@ -328,7 +328,7 @@ async def test_bridge_7_a_rewind_applies_the_log_again_from_an_offset(log: Sqlit
     assert (await knowledge.get("Return", "R-1")).properties["reason"] == "A full size too small" and len(await knowledge.links(type="of_order")) == 2
 
     # A rewind to an offset keeps what was set aside before it, and drops what was set aside from it on: that comes again.
-    aside = (SetAside(1, "Unfit", "one"), SetAside(4, "NotFound", "another"))
+    aside = (SetAside(1, "SchemaViolationError", "one"), SetAside(4, "NotFoundError", "another"))
     await knowledge.apply([], mark=("host-log", Position(log.end(), digest(log.read(log.end() - 1, 1)[0].value), aside).document()))
     await bridge_of(log, knowledge, refund).rewind(3)
     position = Position.of(await knowledge.mark("host-log"))
@@ -363,14 +363,14 @@ async def test_bridge_8_the_steps_are_the_deployments_to_change_and_two_bridges_
             # The second return gets a property that a return does not have.
             return [Merge(type="Return", properties={"return_id": name, "item": item, **({"colour": "red"} if name == "R-2" else {})})]
 
-        def aside(self, kept: Entry, error: Exception) -> None:
+        def on_set_aside(self, kept: Entry, error: Exception) -> None:
             asides.append((kept.offset, type(error).__name__))
 
-    own = OwnFacts(log, knowledge, [refund], Facts.of({}), name="in-capitals", idle=QUICK)
+    own = OwnFacts(log, knowledge, [refund], Facts.from_mapping({}), name="in-capitals", idle=QUICK)
     await applied(own, log)
     assert (await knowledge.get("Return", "R-1")).properties == {"return_id": "R-1", "item": "TRAIL RUNNER SHOES, SIZE 44"}
     # What its own step makes and the knowledge base does not take is set aside like any other, and its own step is told.
-    assert len(asides) == 1 and asides[0][1] == "Unfit" and [one.offset for one in (await own.position()).set_aside] == [asides[0][0]]
+    assert len(asides) == 1 and asides[0][1] == "SchemaViolationError" and [one.offset for one in (await own.position()).set_aside] == [asides[0][0]]
 
     # A second bridge on the same knowledge base, under another name, has a mark of its own and starts at the start.
     plain = bridge_of(log, knowledge, refund)
@@ -392,7 +392,7 @@ async def test_bridge_8_the_steps_are_the_deployments_to_change_and_two_bridges_
         await eager.run()
     assert eager.offset == log.end() and (await knowledge.get("Return", "R-3")).properties["settlement"] == "refunded"
     # Facts that do not fit are refused when the run begins, and nothing is read.
-    with pytest.raises(BadFacts, match="'Cancel' is no message"):
+    with pytest.raises(InvalidFactsError, match="'Cancel' is no message"):
         async with asyncio.timeout(5):
             await bridge_of(log, knowledge, refund, with_facts(Cancel=[]), name="unfit").run()
     assert await knowledge.mark("unfit") is None

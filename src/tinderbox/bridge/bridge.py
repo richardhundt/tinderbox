@@ -3,7 +3,7 @@
 Tails a host log and applies deployment-declared message facts (``facts.py``) to a
 knowledge base at least once::
 
-    bridge = Bridge(log, knowledge, [refund], Facts.of({"Refund": {...}}))
+    bridge = Bridge(log, knowledge, [refund], Facts.from_mapping({"Refund": {...}}))
     await bridge.run()                 # runs from persisted mark until ``stop``
 
 The host log is the source of truth and has no awareness of the bridge. The bridge
@@ -57,7 +57,7 @@ treated as a fatal fault and terminates ``run``.
 """
 
 
-class MarkDoesNotFit(Exception):
+class MarkMismatchError(Exception):
     """Raised on startup if the persisted mark does not match the current log.
 
     Occurs if the log ends before the mark's offset or if the entry preceding
@@ -127,9 +127,9 @@ class Bridge:
         batch: Maximum log entries read per iteration.
 
     Subclass hooks:
-        seen: Return the ``Knowledge`` handle used for the current batch.
+        get_knowledge: Return the ``Knowledge`` handle used for the current batch.
         changes: Translate a log entry into knowledge base ``Change`` operations.
-        aside: Handle notification or logging when an entry is set aside.
+        on_set_aside: Handle notification or logging when an entry is set aside.
     """
 
     def __init__(self, log: Log, knowledge: Knowledge, protocols: Iterable[Protocol], facts: Facts, *, name: str = MARK, idle: float = IDLE, batch: int = 100) -> None:
@@ -143,12 +143,12 @@ class Bridge:
         self._names = {protocol.content_hash: protocol.name for protocol in self.protocols}
         self._position: Position | None = None
         self._stopping = False
-        # One at a time: a batch of the run, a retry, a rewind.
+        # Serialize batch application, retry, and rewind operations.
         self._one = asyncio.Lock()
 
-    # -- the steps ---------------------------------------------------------------------
+    # -- subclass hooks ----------------------------------------------------------------
 
-    async def seen(self) -> Knowledge:
+    async def get_knowledge(self) -> Knowledge:
         """Return the ``Knowledge`` handle used to apply the current batch."""
         return self.knowledge
 
@@ -169,26 +169,26 @@ class Bridge:
         values = {**message.get("keys", {}), **message.get("in", {}), **message.get("out", {})}
         return self.facts.changes(protocol, message["message"], values, ontology)
 
-    def aside(self, kept: Entry, error: Exception) -> None:
+    def on_set_aside(self, entry: Entry, error: Exception) -> None:
         """Handle a rejected entry that has been set aside.
 
         Logs one ``ERROR`` message to the application logger by default.
         """
-        logger.error("NOT APPLIED the entry at offset %s (%s: %s): it is set aside, and tried again at the next start", kept.offset, type(error).__name__, error)
+        logger.error("NOT APPLIED the entry at offset %s (%s: %s): it is set aside, and tried again at the next start", entry.offset, type(error).__name__, error)
 
-    # -- where it is -------------------------------------------------------------------
+    # -- validation and cursor state ---------------------------------------------------
 
     async def check(self) -> None:
         """Validate configured facts against the protocols and knowledge base ontology.
 
         Raises:
-            BadFacts: If any declared fact is invalid.
+            InvalidFactsError: If any declared fact is invalid.
         """
-        self.facts.check(self.protocols, (await self.seen()).ontology)
+        self.facts.validate(self.protocols, (await self.get_knowledge()).ontology)
 
     async def position(self) -> Position:
         """Return the bridge's current ``Position`` as persisted in the knowledge base mark."""
-        return Position.of(await (await self.seen()).mark(self.name))
+        return Position.of(await (await self.get_knowledge()).mark(self.name))
 
     @property
     def offset(self) -> int | None:
@@ -201,13 +201,13 @@ class Bridge:
         if position.offset > 0:
             before = self.log.read(position.offset - 1, 1)
             if len(before) == 0:
-                raise MarkDoesNotFit(f"the mark '{self.name}' is at offset {position.offset}, and the log ends before that: the log has lost entries, or the knowledge base is of another log")
+                raise MarkMismatchError(f"the mark '{self.name}' is at offset {position.offset}, and the log ends before that: the log has lost entries, or the knowledge base is of another log")
             if digest(before[0].value) != position.digest:
-                raise MarkDoesNotFit(f"the mark '{self.name}' is at offset {position.offset} of another log: the entry before that offset is not the one that it has")
+                raise MarkMismatchError(f"the mark '{self.name}' is at offset {position.offset} of another log: the entry before that offset is not the one that it has")
         self._position = position
         return position
 
-    # -- the run -----------------------------------------------------------------------
+    # -- main loop ---------------------------------------------------------------------
 
     async def run(self) -> None:
         """Tail the log from the persisted position until ``stop`` is called.
@@ -222,15 +222,15 @@ class Bridge:
                 await self._retry()
             while True:
                 async with self._one:
-                    # Read and applied as one step: a rewind comes before it or after it, and never between.
+                    # Hold the lock across read and apply so rewind never interleaves between them.
                     assert self._position is not None
                     entries = self.log.read(self._position.offset, self.batch)
                     if len(entries) > 0:
-                        await self._take(entries)
+                        await self._apply_batch(entries)
                 if len(entries) == 0:
                     if self._stopping:
                         break
-                    # The log's wait blocks, so it has a thread; the loop is free meanwhile.
+                    # Offload blocking log.wait to a worker thread so the event loop stays responsive.
                     await asyncio.to_thread(self.log.wait, self._position.offset, self.idle)
         finally:
             self._stopping = False
@@ -243,13 +243,13 @@ class Bridge:
         """
         self._stopping = True
 
-    async def _take(self, entries: list[Entry]) -> None:
+    async def _apply_batch(self, entries: list[Entry]) -> None:
         """Apply a contiguous batch of *entries* starting at the current position.
 
         Commits each entry's facts and updated cursor position in a single
         transaction.
         """
-        knowledge = await self.seen()
+        knowledge = await self.get_knowledge()
         position = self._position
         assert position is not None
         written = True
@@ -257,7 +257,7 @@ class Bridge:
             after = replace(position, offset=kept.offset + 1, digest=digest(kept.value))
             changes = self.changes(kept.value, knowledge.ontology)
             if len(changes) == 0:
-                # An entry that makes no fact moves the place, which is written with the next write.
+                # Entry produces no facts: advance cursor in memory and flush with the next write.
                 position, written = after, False
                 continue
             try:
@@ -266,13 +266,13 @@ class Bridge:
             except NOT_APPLIED as error:
                 position = replace(after, set_aside=(*after.set_aside, SetAside(kept.offset, type(error).__name__, str(error))))
                 await knowledge.apply([], mark=(self.name, position.document()))
-                self.aside(kept, error)
+                self.on_set_aside(kept, error)
             written = True
         if not written:
             await knowledge.apply([], mark=(self.name, position.document()))
         self._position = position
 
-    # -- the operator ------------------------------------------------------------------
+    # -- operator controls -------------------------------------------------------------
 
     async def retry(self) -> list[int]:
         """Retry all set-aside entries and return the offsets that succeeded.
@@ -285,7 +285,7 @@ class Bridge:
             return await self._retry()
 
     async def _retry(self) -> list[int]:
-        knowledge = await self.seen()
+        knowledge = await self.get_knowledge()
         position = self._position
         assert position is not None
         applied: list[int] = []
@@ -318,5 +318,5 @@ class Bridge:
             position = self._position if self._position is not None else await self.position()
             before = None if offset == 0 else digest(self.log.read(offset - 1, 1)[0].value)
             position = Position(offset, before, tuple(one for one in position.set_aside if one.offset < offset))
-            await (await self.seen()).apply([], mark=(self.name, position.document()))
+            await (await self.get_knowledge()).apply([], mark=(self.name, position.document()))
             self._position = position

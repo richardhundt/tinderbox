@@ -17,7 +17,7 @@ next startup.
 **Use `parked` and `release` only against a stopped deployment.** A log allows
 only one active host writer at a time; releasing a turn from the CLI while a
 runtime is running introduces a second writer and causes the running runtime to
-stop on its next message (`NotAlone`). Released turns are dispatched when the
+stop on its next message (`ConcurrentWriterError`). Released turns are dispatched when the
 deployment next starts. For a running deployment, use `POST /parked/release`.
 
 Built with Typer.
@@ -35,12 +35,12 @@ from typing import Annotated
 import typer
 from flint.ail import CharterError
 
-from tinderbox.host import MemoryState, NotAState, SqliteState, StateDoesNotFit, StateStore
+from tinderbox.host import InvalidStateFileError, MemoryState, SqliteState, StateMismatchError, StateStore
 from tinderbox.log import SqliteLog
-from tinderbox.runtime.runtime import BUDGET, Runtime, document_of, protocol_of
+from tinderbox.runtime.runtime import BUDGET, Runtime, compile_protocol, load_protocol
 
 PROGRAM = "python -m tinderbox.runtime"
-ERRORS = (OSError, LookupError, ValueError, RuntimeError, StateDoesNotFit, NotAState, CharterError)
+ERRORS = (OSError, LookupError, ValueError, RuntimeError, StateMismatchError, InvalidStateFileError, CharterError)
 """Exceptions reported as a single line on stderr with exit code 1."""
 
 app = typer.Typer(help="A protocol document from its charter, and the parked turns of a deployment that does not run.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
@@ -51,11 +51,11 @@ State = Annotated[Path | None, typer.Option(help="The state file of the deployme
 
 
 @contextmanager
-def runtime_of(log: Path, protocols: Sequence[Path], state: Path | None) -> Iterator[Runtime]:
+def open_runtime(log: Path, protocols: Sequence[Path], state: Path | None) -> Iterator[Runtime]:
     """Yield a `Runtime` for a stopped deployment from its log, protocols, and optional state file."""
     store: StateStore = SqliteState.open(state) if state is not None else MemoryState()
     with SqliteLog.open(log) as opened, store:
-        yield Runtime(opened, [protocol_of(path) for path in protocols], state=store)
+        yield Runtime(opened, [load_protocol(path) for path in protocols], state=store)
 
 
 @app.command(name="compile")
@@ -66,7 +66,7 @@ def compile_charter(
     budget: Annotated[int, typer.Option(help="How many states each search of the verifier may try.")] = BUDGET,
 ) -> None:
     """Compile a charter into a verified protocol JSON document."""
-    made = document_of(charter.read_text(encoding="utf-8"), protocol, budget=budget)
+    made = compile_protocol(charter.read_text(encoding="utf-8"), protocol, budget=budget)
     where = out if out is not None else charter.with_name(charter.stem + ".protocol.json")
     where.write_text(json.dumps(made, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {where}: {made['body']['name']}, {made['head']['hash']}")
@@ -75,7 +75,7 @@ def compile_charter(
 @app.command()
 def parked(log: Log, protocols: Protocols, state: State = None) -> None:
     """Print each parked turn as one JSON object per line."""
-    with runtime_of(log, protocols, state) as runtime:
+    with open_runtime(log, protocols, state) as runtime:
         for turn in runtime.parked():
             print(json.dumps({**turn, "role": runtime.name(turn["protocol"], turn["role"])}, ensure_ascii=False))
 
@@ -89,7 +89,7 @@ def release(
     state: State = None,
 ) -> None:
     """Release a parked turn so it is dispatched when the deployment next starts."""
-    with runtime_of(log, protocols, state) as runtime:
+    with open_runtime(log, protocols, state) as runtime:
         given = json.loads(keys)
         if not isinstance(given, dict):
             raise ValueError("the keys are a JSON object")

@@ -27,7 +27,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from tinderbox.actors import TurnContext
 from tinderbox.gate import READ
-from tinderbox.knowledge import Knowledge, NotFound, Ref, parse_query_params
+from tinderbox.knowledge import Knowledge, NotFoundError, Ref, parse_query_params
 from tinderbox.service import KnowledgeService
 
 DESCRIPTIONS: dict[str, str] = {
@@ -63,9 +63,9 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         ValueError: If ``descriptions`` contains an unknown tool key.
 
     Subclass hooks:
-        Override ``role`` to customize the caller identity, ``seen`` to
-        customize the scoped ``Knowledge`` view, or ``answer`` to customize
-        error translation.
+        Override ``role`` to customize the caller identity,
+        ``scoped_knowledge`` to customize the scoped ``Knowledge`` view, or
+        ``run_read`` to customize error translation.
     """
 
     def __init__(self, service: KnowledgeService, *, prefix: str = "knowledge_", descriptions: Mapping[str, str] | None = None, limit: int = 20) -> None:
@@ -83,35 +83,35 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         self.add_function(self.search, takes_ctx=True, name=f"{prefix}search", description=texts["search"])
         self.add_function(self.neighbours, takes_ctx=True, name=f"{prefix}neighbours", description=texts["neighbours"])
 
-    # -- whose call it is --------------------------------------------------------------
+    # -- caller identity and error handling --------------------------------------------
 
     def role(self, ctx: RunContext[TurnContext]) -> str:
         """Return the protocol-qualified role identity (``Protocol/role``) for the active turn."""
         return f"{ctx.deps.protocol.name}/{ctx.deps.turn['role']}"
 
-    async def seen(self, ctx: RunContext[TurnContext]) -> Knowledge:
+    async def scoped_knowledge(self, ctx: RunContext[TurnContext]) -> Knowledge:
         """Return the ``Knowledge`` view scoped to the active turn's role."""
-        return await self.service.seen(self.role(ctx))
+        return await self.service.for_role(self.role(ctx))
 
-    async def answer(self, reading: Awaitable[Any]) -> Any:
+    async def run_read(self, reading: Awaitable[Any]) -> Any:
         """Await ``reading`` and translate service errors into Pydantic AI tool exceptions.
 
         Raises:
-            ToolFailed: On ``PermissionError`` or ``NotFound`` (non-retryable).
+            ToolFailed: On ``PermissionError`` or ``NotFoundError`` (non-retryable).
             ModelRetry: On ``ValueError`` (malformed or invalid query).
         """
         try:
             return await reading
-        except (PermissionError, NotFound) as error:
+        except (PermissionError, NotFoundError) as error:
             raise ToolFailed(str(error)) from error
         except ValueError as error:
-            # A query that is not in the syntax, or that the ontology does not bear; a search that is too short.
+            # Malformed query syntax, unknown ontology property, or search text too short.
             raise ModelRetry(str(error)) from error
 
-    # -- the tools ---------------------------------------------------------------------
+    # -- read-only tools ---------------------------------------------------------------
 
     async def types(self, ctx: RunContext[TurnContext]) -> dict[str, Any]:
-        return await self.answer(self._types(ctx))
+        return await self.run_read(self._types(ctx))
 
     async def _types(self, ctx: RunContext[TurnContext]) -> dict[str, Any]:
         scopes = await self.service.scopes(self.role(ctx))
@@ -131,10 +131,10 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             type: The type of the entity, as `knowledge_types` names it.
             id: The id of the entity: the value of its identity property.
         """
-        return await self.answer(self._get(ctx, type, id))
+        return await self.run_read(self._get(ctx, type, id))
 
     async def _get(self, ctx: RunContext[TurnContext], type: str, id: str) -> dict[str, Any]:
-        return (await (await self.seen(ctx)).get(type, id)).model_dump()
+        return (await (await self.scoped_knowledge(ctx)).get(type, id)).model_dump()
 
     async def find(self, ctx: RunContext[TurnContext], type: str, query: dict[str, str] | None = None) -> list[dict[str, Any]]:
         """
@@ -142,11 +142,11 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             type: The type of the entities, as `knowledge_types` names it.
             query: Conditions, order, limit and select, in PostgREST's syntax. Left out: the first entities by their id.
         """
-        return await self.answer(self._find(ctx, type, query))
+        return await self.run_read(self._find(ctx, type, query))
 
     async def _find(self, ctx: RunContext[TurnContext], type: str, query: dict[str, str] | None) -> list[dict[str, Any]]:
         parsed = parse_query_params({"limit": str(self.limit), **(query or {})})
-        return [one.model_dump() for one in await (await self.seen(ctx)).find(type, parsed)]
+        return [one.model_dump() for one in await (await self.scoped_knowledge(ctx)).find(type, parsed)]
 
     async def search(self, ctx: RunContext[TurnContext], text: str, type: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
         """
@@ -155,10 +155,10 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             type: Look in one type only. Left out: in every type that you may read.
             limit: How many results at most.
         """
-        return await self.answer(self._search(ctx, text, type, limit))
+        return await self.run_read(self._search(ctx, text, type, limit))
 
     async def _search(self, ctx: RunContext[TurnContext], text: str, type: str | None, limit: int) -> list[dict[str, Any]]:
-        return [one.model_dump() for one in await (await self.seen(ctx)).search(text, type=type, limit=limit)]
+        return [one.model_dump() for one in await (await self.scoped_knowledge(ctx)).search(text, type=type, limit=limit)]
 
     async def neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool = False) -> list[dict[str, Any]]:
         """
@@ -168,8 +168,8 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             relationship: The type of the relationship, as `knowledge_types` names it.
             incoming: False for the entities that this one links to; true for the ones that link to it.
         """
-        return await self.answer(self._neighbours(ctx, type, id, relationship, incoming))
+        return await self.run_read(self._neighbours(ctx, type, id, relationship, incoming))
 
     async def _neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool) -> list[dict[str, Any]]:
-        found = await (await self.seen(ctx)).neighbours(Ref(type=type, id=id), relationship, incoming=incoming)
+        found = await (await self.scoped_knowledge(ctx)).neighbours(Ref(type=type, id=id), relationship, incoming=incoming)
         return [one.model_dump() for one in found]

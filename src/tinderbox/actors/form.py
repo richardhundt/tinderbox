@@ -12,13 +12,13 @@ from flint.adapters.schemas import Schemas
 from flint.engine.types import Template, Transaction
 from flint.model.protocol import Protocol
 
-from tinderbox.actors.turns import checked, kind, nullable, template_of
+from tinderbox.actors.turns import describe_schema, is_nullable, template_of, validate_turn
 
 _WHOLE = re.compile(r"-?[0-9]+")
 _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 
-def _shape(schema: Mapping[str, Any]) -> str:
+def _input_kind(schema: Mapping[str, Any]) -> str:
     """Return the HTML input kind for ``schema``: ``choice``, ``boolean``, ``integer``, ``number``, ``date``, ``text``, or ``json``."""
     if "enum" in schema:
         return "choice"
@@ -31,22 +31,22 @@ def _shape(schema: Mapping[str, Any]) -> str:
     return str(named[0])
 
 
-def _shown(value: Any) -> str:
+def _format_value(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _input(name: str, schema: Mapping[str, Any]) -> str:
+def _render_input(name: str, schema: Mapping[str, Any]) -> str:
     """Render the HTML form input element for outgoing parameter ``name``."""
     field = escape(f"out.{name}", quote=True)
-    shape, can_be_null = _shape(schema), nullable(schema)
-    # A String can be empty, so its input is not required.  Each other value that cannot be null is.
+    shape, can_be_null = _input_kind(schema), is_nullable(schema)
+    # Plain strings may be empty and are not marked required; all other non-nullable inputs are required.
     plain = shape == "text" and "x-type" not in schema
     required = "" if can_be_null or plain else " required"
-    hint = escape(kind(schema), quote=True)
+    hint = escape(describe_schema(schema), quote=True)
     if shape == "choice" or (shape == "boolean" and can_be_null):
         values = [value for value in schema.get("enum", [True, False]) if value is not None]
         options = ['<option value=""></option>'] if can_be_null else []
-        options += [f'<option value="{escape(_option(value), quote=True)}">{escape(_option(value))}</option>' for value in values]
+        options += [f'<option value="{escape(_render_option(value), quote=True)}">{escape(_render_option(value))}</option>' for value in values]
         return f'<select name="{field}" title="{hint}"{required}>{"".join(options)}</select>'
     if shape == "boolean":
         return f'<input type="checkbox" name="{field}" value="true" title="{hint}">'
@@ -56,11 +56,11 @@ def _input(name: str, schema: Mapping[str, Any]) -> str:
     return f'<input {kinds[shape]} name="{field}" title="{hint}"{required}>'
 
 
-def _option(value: Any) -> str:
+def _render_option(value: Any) -> str:
     return "true" if value is True else "false" if value is False else str(value)
 
 
-def _one(protocol: Protocol, schemas: Schemas, template: Template, action: str, instruction: str | None) -> str:
+def _render_form(protocol: Protocol, schemas: Schemas, template: Template, action: str, instruction: str | None) -> str:
     properties = schemas.supply(template)["properties"]
     lines = [f'<form method="post" action="{escape(action, quote=True)}">', f"<h3>{escape(template['message'])}</h3>"]
     if instruction is not None:
@@ -69,9 +69,9 @@ def _one(protocol: Protocol, schemas: Schemas, template: Template, action: str, 
     lines.append(f'<input type="hidden" name="keys" value="{escape(json.dumps(template["keys"], ensure_ascii=False, sort_keys=True), quote=True)}">')
     known = {**template["keys"], **template["in"]}
     if len(known) > 0:
-        lines.append("<dl>" + "".join(f"<dt>{escape(name)}</dt><dd>{escape(_shown(known[name]))}</dd>" for name in sorted(known)) + "</dl>")
+        lines.append("<dl>" + "".join(f"<dt>{escape(name)}</dt><dd>{escape(_format_value(known[name]))}</dd>" for name in sorted(known)) + "</dl>")
     for name in template["supply"]:
-        lines.append(f"<p><label>{escape(name)} {_input(name, properties[name])}</label> <small>{escape(kind(properties[name]))}</small></p>")
+        lines.append(f"<p><label>{escape(name)} {_render_input(name, properties[name])}</label> <small>{escape(describe_schema(properties[name]))}</small></p>")
     lines.append(f"<p><button type=\"submit\">Send {escape(template['message'])}</button></p>")
     lines.append("</form>")
     return "\n".join(lines)
@@ -94,22 +94,22 @@ def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Ma
     Returns:
         An HTML ``<section class="turn">`` string.
     """
-    turn = checked(protocol, turn)
+    turn = validate_turn(protocol, turn)
     schemas = Schemas(protocol)
     forms = [
-        _one(protocol, schemas, template, action, None if instructions is None else instructions.get(template["message"]))
+        _render_form(protocol, schemas, template, action, None if instructions is None else instructions.get(template["message"]))
         for template in turn["templates"]
     ]
     return '<section class="turn">\n' + "\n".join(forms) + "\n</section>"
 
 
-def _value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> Any:
+def _parse_field_value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> Any:
     """Parse the posted string value for ``field`` according to ``schema``.
 
     Unparseable input is returned as the raw string so the engine can report
     the type error.
     """
-    shape, can_be_null = _shape(schema), nullable(schema)
+    shape, can_be_null = _input_kind(schema), is_nullable(schema)
     if shape == "boolean" and not can_be_null:
         return field in fields
     raw = fields.get(field, "")
@@ -147,7 +147,7 @@ def transaction(protocol: Protocol, turn: object, fields: Mapping[str, str]) -> 
         ValueError: If ``turn`` is invalid or ``fields`` do not match any
             message template and key set available in ``turn``.
     """
-    turn = checked(protocol, turn)
+    turn = validate_turn(protocol, turn)
     try:
         keys = json.loads(fields.get("keys", ""))
     except ValueError:
@@ -156,5 +156,5 @@ def transaction(protocol: Protocol, turn: object, fields: Mapping[str, str]) -> 
     if template is None:
         raise ValueError("the form is not of this turn: the role cannot send that message with those keys now")
     properties = Schemas(protocol).supply(template)["properties"]
-    out = {name: _value(properties[name], fields, f"out.{name}") for name in template["supply"]}
+    out = {name: _parse_field_value(properties[name], fields, f"out.{name}") for name in template["supply"]}
     return {"protocol": template["protocol"], "message": template["message"], "keys": dict(template["keys"]), "out": out}

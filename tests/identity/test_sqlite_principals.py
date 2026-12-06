@@ -9,7 +9,7 @@ from pathlib import Path
 import principal_rules
 import pytest
 
-from tinderbox.identity import NotAPrincipalStore, SqlitePrincipalStore
+from tinderbox.identity import InvalidPrincipalStoreError, SqlitePrincipalStore
 
 
 @pytest.fixture
@@ -45,8 +45,8 @@ def test_principal_3_a_store_that_is_opened_again_has_what_it_had_and_the_file_i
     with pytest.raises(FileNotFoundError):
         SqlitePrincipalStore.open(tmp_path / "nowhere.sqlite")
     (tmp_path / "text.sqlite").write_text("not a database")
-    with pytest.raises(NotAPrincipalStore, match="is not a database"):
+    with pytest.raises(InvalidPrincipalStoreError, match="is not a database"):
         SqlitePrincipalStore.open(tmp_path / "text.sqlite")
     sqlite3.connect(tmp_path / "other.sqlite").execute("create table principals (name, key)").connection.close()
-    with pytest.raises(NotAPrincipalStore, match="is not a principal store of form 1"):
+    with pytest.raises(InvalidPrincipalStoreError, match="is not a principal store of form 1"):
         SqlitePrincipalStore.open(tmp_path / "other.sqlite")

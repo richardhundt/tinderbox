@@ -128,4 +128,4 @@ class QuickBridge(BridgePlugin):
     """The bridge plugin, with the ``idle`` of the tests."""
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
-        return GatedBridge(log, service, self.config.role, protocols, Facts.of(self.config.facts), name=self.config.mark, idle=QUICK)
+        return GatedBridge(log, service, self.config.role, protocols, Facts.from_mapping(self.config.facts), name=self.config.mark, idle=QUICK)

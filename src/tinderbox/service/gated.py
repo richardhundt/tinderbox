@@ -1,8 +1,8 @@
 """Scope-enforced facade (`GatedKnowledge`) over a `Knowledge` instance.
 
-    seen = GatedKnowledge(knowledge, await gate.scopes("Refund/support"))
-    await seen.get("Order", "O-1")          # allowed with Order:read
-    await seen.put("Order", {...})          # raises Refused without Order:write
+    view = GatedKnowledge(knowledge, await gate.scopes("Refund/support"))
+    await view.get("Order", "O-1")          # allowed with Order:read
+    await view.put("Order", {...})          # raises PermissionDeniedError without Order:write
 
 Bridges `Gate` and `Knowledge` without coupling either piece to the other:
 `Gate` evaluates `noun:verb` rules, `Knowledge` performs storage operations,
@@ -15,22 +15,22 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
 
-from tinderbox.gate import READ, WRITE, Refused, Scopes
-from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref
+from tinderbox.gate import READ, WRITE, PermissionDeniedError, Scopes
+from tinderbox.knowledge import Change, Delete, Entity, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref, SearchHit
 
 MARKS = "knowledge.marks"
 """Owned noun guarding knowledge-base marks (`knowledge.marks:read` /
 `knowledge.marks:write`). Because it is dot-qualified, `*` grants do not cover
 it (see `tinderbox.gate.Scope.allows`)."""
 
-__all__ = ["GatedKnowledge", "MARKS", "Refused"]
+__all__ = ["GatedKnowledge", "MARKS", "PermissionDeniedError"]
 
 
 class GatedKnowledge:
     """A `Knowledge` facade enforcing a fixed `Scopes` snapshot.
 
     Permitted operations delegate transparently to `knowledge`; disallowed
-    operations raise `Refused` (a `PermissionError`) before touching the store
+    operations raise `PermissionDeniedError` (a `PermissionError`) before touching the store
     so callers cannot probe the existence of unreadable types.
 
     Instantiate per request or per turn so revoked grants take effect
@@ -41,7 +41,7 @@ class GatedKnowledge:
         scopes: `Scopes` snapshot to enforce.
 
     Subclass hooks:
-        Override `need` to customize denial handling, `check` to alter
+        Override `require` to customize denial handling, `authorize_change` to alter
         per-change scope requirements, or `readable` to control which types
         untyped searches span.
     """
@@ -52,9 +52,9 @@ class GatedKnowledge:
         self.ontology = knowledge.ontology
         """Full ontology schema; `GatedKnowledge` restricts access to entity data, not type definitions."""
 
-    def need(self, verb: str, noun: str) -> None:
-        """Require `verb` on `noun`, raising `Refused` if not permitted."""
-        self.scopes.need(verb, noun)
+    def require(self, verb: str, noun: str) -> None:
+        """Require `verb` on `noun`, raising `PermissionDeniedError` if not permitted."""
+        self.scopes.require(verb, noun)
 
     def readable(self) -> list[str]:
         """Return the ontology entity-type labels readable under `self.scopes`."""
@@ -63,14 +63,14 @@ class GatedKnowledge:
     # -- reads -------------------------------------------------------------------------
 
     async def get(self, type: str, id: str) -> Entity:
-        self.need(READ, type)
+        self.require(READ, type)
         return await self.knowledge.get(type, id)
 
     async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
-        self.need(READ, type)
+        self.require(READ, type)
         return await self.knowledge.find(type, query)
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
+    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]:
         """Search readable entity types for `text`.
 
         If `type` is given, requires `read` on that type. If `type` is `None`,
@@ -78,53 +78,53 @@ class GatedKnowledge:
         standard search order (descending score, then type, then ID).
         """
         if type is not None:
-            self.need(READ, type)
-            return await self.knowledge.search(text, type=type, limit=limit, least=least)
+            self.require(READ, type)
+            return await self.knowledge.search(text, type=type, limit=limit, min_score=min_score)
         readable = self.readable()
         if len(readable) == len(self.ontology.entity_types):
-            return await self.knowledge.search(text, limit=limit, least=least)
-        found = [one for label in readable for one in await self.knowledge.search(text, type=label, limit=limit, least=least)]
+            return await self.knowledge.search(text, limit=limit, min_score=min_score)
+        found = [one for label in readable for one in await self.knowledge.search(text, type=label, limit=limit, min_score=min_score)]
         return sorted(found, key=lambda one: (-one.score, one.entity.type, one.entity.id))[:limit]
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
         """Return links whose source and target types are both readable.
 
         Raises:
-            Refused: If `source` or `target` names an unreadable entity type.
+            PermissionDeniedError: If `source` or `target` names an unreadable entity type.
         """
         for end in (source, target):
             if end is not None:
-                self.need(READ, end.type)
+                self.require(READ, end.type)
         found = await self.knowledge.links(source=source, type=type, target=target)
         return [link for link in found if self.scopes.allows(READ, link.source.type) and self.scopes.allows(READ, link.target.type)]
 
-    async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
-        """Return readable neighbours of `of`, requiring `read` on `of.type`."""
-        self.need(READ, of.type)
-        found = await self.knowledge.neighbours(of, type, incoming=incoming)
-        return [entity for entity in found if self.scopes.allows(READ, entity.type)]
+    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
+        """Return readable neighbours of `entity`, requiring `read` on `entity.type`."""
+        self.require(READ, entity.type)
+        found = await self.knowledge.neighbours(entity, type, incoming=incoming)
+        return [neighbour for neighbour in found if self.scopes.allows(READ, neighbour.type)]
 
     # -- writes ------------------------------------------------------------------------
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
         """Atomically authorize and apply `changes` (and optional `mark`).
 
-        Every change and mark is checked up front; if any check fails, `Refused`
-        is raised before any mutation runs. Writing `mark` requires
-        `knowledge.marks:write`.
+        Every change and mark is checked up front; if any check fails,
+        `PermissionDeniedError` is raised before any mutation runs. Writing
+        `mark` requires `knowledge.marks:write`.
         """
         for change in changes:
-            self.check(change)
+            self.authorize_change(change)
         if mark is not None:
-            self.need(WRITE, MARKS)
+            self.require(WRITE, MARKS)
         await self.knowledge.apply(changes, mark=mark)
 
     async def mark(self, name: str) -> JsonValue | None:
         """Return mark `name`, requiring `knowledge.marks:read`."""
-        self.need(READ, MARKS)
+        self.require(READ, MARKS)
         return await self.knowledge.mark(name)
 
-    def check(self, change: Change) -> None:
+    def authorize_change(self, change: Change) -> None:
         """Verify the scopes required by `change`.
 
         Entity mutations (`Put`, `Patch`, `Merge`, `Delete`) require `write` on
@@ -133,20 +133,20 @@ class GatedKnowledge:
         `change.target.type`.
 
         Raises:
-            Refused: If any required scope is missing.
+            PermissionDeniedError: If any required scope is missing.
             TypeError: If `change` is not a recognized change type.
         """
         if isinstance(change, (Put, Patch, Merge, Delete)):
-            self.need(WRITE, change.type)
+            self.require(WRITE, change.type)
         elif isinstance(change, (Join, Part)):  # pyright: ignore[reportUnnecessaryIsInstance]
-            self.need(WRITE, change.source.type)
-            self.need(READ, change.target.type)
+            self.require(WRITE, change.source.type)
+            self.require(READ, change.target.type)
         else:
             raise TypeError(f"{change!r} is not a change")
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
         """Write an entity (requires `write` on `type`) and return it."""
-        self.need(WRITE, type)
+        self.require(WRITE, type)
         return await self.knowledge.put(type, properties)
 
     async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
@@ -155,20 +155,20 @@ class GatedKnowledge:
         Because the full entity is returned, write-only callers must submit a
         `Patch` via `apply` instead.
         """
-        self.need(WRITE, type)
-        self.need(READ, type)
+        self.require(WRITE, type)
+        self.require(READ, type)
         return await self.knowledge.patch(type, id, properties)
 
     async def delete(self, type: str, id: str) -> None:
-        self.need(WRITE, type)
+        self.require(WRITE, type)
         await self.knowledge.delete(type, id)
 
     async def link(self, source: Ref, type: str, target: Ref) -> None:
-        self.need(WRITE, source.type)
-        self.need(READ, target.type)
+        self.require(WRITE, source.type)
+        self.require(READ, target.type)
         await self.knowledge.link(source, type, target)
 
     async def unlink(self, source: Ref, type: str, target: Ref) -> None:
-        self.need(WRITE, source.type)
-        self.need(READ, target.type)
+        self.require(WRITE, source.type)
+        self.require(READ, target.type)
         await self.knowledge.unlink(source, type, target)

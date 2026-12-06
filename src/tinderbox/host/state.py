@@ -80,7 +80,7 @@ class Mark:
     delivered: int
 
 
-class StateDoesNotFit(Exception):
+class StateMismatchError(Exception):
     """Raised when a state store does not match this host's log or role set.
 
     Raised if the stored roles differ, the state's offset is ahead of the log,
@@ -146,7 +146,7 @@ class MemoryState:
         return self._rows.get((protocol, role, enactment))
 
     def rows(self, protocol: str, role: str) -> list[Row]:
-        # A dictionary keeps the order in which its keys were first put.
+        # Dict preserves insertion order, matching enactment creation order.
         return [row for row in self._rows.values() if row.protocol == protocol and row.role == role]
 
     def open_rows(self, protocol: str, role: str) -> list[Row]:
@@ -157,7 +157,7 @@ class MemoryState:
 
     def write(self, rows: Sequence[Row], mark: Mark) -> None:
         for row in rows:
-            # A copy: what the caller does with its row afterwards is not in the store.
+            # Copy each row so later caller mutations do not affect stored state.
             self._rows[row.key] = replace(row)
         self._mark = mark
 
@@ -171,4 +171,4 @@ class MemoryState:
         self.close()
 
 
-__all__ = ["Mark", "MemoryState", "Row", "StateDoesNotFit", "StateStore"]
+__all__ = ["Mark", "MemoryState", "Row", "StateMismatchError", "StateStore"]

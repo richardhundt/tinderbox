@@ -20,13 +20,13 @@ Example::
 a log entry updates its record and leaves at least one message enabled::
 
     dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...], policy=RetryPolicy(...), escalate=tell)
-    async for asked in dispatcher.run(): ...                 # sequential, one turn at a time
-    async for due in dispatcher.due(): ...                   # manual scheduling of due turns
+    async for result in dispatcher.run(): ...                # sequential, one turn at a time
+    async for pending in dispatcher.pending(): ...           # manual scheduling of pending turns
 
 ``Dispatcher`` never spawns ``asyncio`` tasks itself: ``run()`` dispatches one
-turn at a time, while callers of ``due()`` schedule invocations however they
+turn at a time, while callers of ``pending()`` schedule invocations however they
 choose (for example, the runtime runs one task per invocation) and report each
-result via ``answered()`` (or ``ended()`` / ``failed()`` / ``dropped()``).
+result via ``execute()`` (or ``complete()`` / ``fail()`` / ``abort()``).
 
 Failed turns are retried according to ``RetryPolicy``, or parked in the log
 and escalated to the operator. Inspect parked turns with ``dispatcher.parked()``
@@ -39,15 +39,28 @@ Layer: piece. Imports ``flint-lang`` and the standard library only. Does not
 import ``tinderbox.log``; accepts any log implementing ``append`` and ``read``.
 """
 
-from tinderbox.host.dispatch import Actor, Asked, Dispatcher, Due, Escalate, Failed, Fault, Registration
-from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, Entry, LogDoesNotFit, Parked
-from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Turn, Undelivered
+from tinderbox.host.dispatch import (
+    Actor,
+    Dispatcher,
+    DispatchFailure,
+    DispatchResult,
+    Escalate,
+    Fault,
+    FollowableLog,
+    PendingDispatch,
+    Registration,
+    TurnKey,
+)
+from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, HostEntry, InvalidLogEntryError, Parked
+from tinderbox.host.host import ConcurrentWriterError, Host, Log, LogEntry, ReceiveResult, SubmitResult, Turn, UndeliveredMessage
 from tinderbox.host.retries import RetryPolicy
-from tinderbox.host.sqlite import NotAState, SqliteState
-from tinderbox.host.state import Mark, MemoryState, Row, StateDoesNotFit, StateStore
+from tinderbox.host.sqlite import InvalidStateFileError, SqliteState
+from tinderbox.host.state import Mark, MemoryState, Row, StateMismatchError, StateStore
 
 __all__ = [
     "FORM", "PARKED", "RECEIVED", "RELEASED", "SENT", "TURN_FORM",
-    "Asked", "Dispatcher", "Entry", "Escalate", "Failed", "Fault", "Actor", "Host", "Kept", "Log", "LogDoesNotFit", "Mark", "MemoryState", "NotAState", "NotAlone", "Parked",
-    "Received", "Registration", "RetryPolicy", "Row", "SqliteState", "StateDoesNotFit", "StateStore", "Submitted", "Turn", "Undelivered",
+    "Actor", "ConcurrentWriterError", "DispatchFailure", "DispatchResult", "Dispatcher", "Escalate", "Fault",
+    "FollowableLog", "Host", "HostEntry", "InvalidLogEntryError", "InvalidStateFileError", "Log", "LogEntry",
+    "Mark", "MemoryState", "Parked", "PendingDispatch", "ReceiveResult", "Registration", "RetryPolicy", "Row",
+    "SqliteState", "StateMismatchError", "StateStore", "SubmitResult", "Turn", "TurnKey", "UndeliveredMessage",
 ]

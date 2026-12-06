@@ -30,7 +30,7 @@ Column = Literal["text", "number"]
 _DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
-class Unfit(ValueError):
+class SchemaViolationError(ValueError):
     """Raised when a write violates the ontology or a value does not match its property type."""
 
 
@@ -89,7 +89,7 @@ class EntityType(BaseModel):
     description: str | None = None
     properties: list[Property]
 
-    def named(self, name: str) -> Property | None:
+    def get_property(self, name: str) -> Property | None:
         """Return the property named *name*, or ``None`` if undefined."""
         return next((one for one in self.properties if one.name == name), None)
 
@@ -120,7 +120,7 @@ class Ontology(BaseModel):
     enumerations: dict[str, list[EnumValue]] = {}
 
     @model_validator(mode="after")
-    def _holds_together(self) -> Ontology:
+    def _validate_references(self) -> Ontology:
         labels = [entity_type.label for entity_type in self.entity_types]
         for label in labels:
             if labels.count(label) > 1:
@@ -144,44 +144,44 @@ class Ontology(BaseModel):
                     raise ValueError(f"the relationship '{relationship.type}' names the entity type '{end}', which is not there")
         return self
 
-    # -- what a write is held to -------------------------------------------------------
+    # -- schema validation helpers -----------------------------------------------------
 
     def entity_type(self, label: str) -> EntityType:
-        """Return the ``EntityType`` for *label*, or raise ``Unfit`` if undefined."""
+        """Return the ``EntityType`` for *label*, or raise ``SchemaViolationError`` if undefined."""
         found = next((one for one in self.entity_types if one.label == label), None)
         if found is None:
-            raise Unfit(f"'{label}' is not an entity type of the ontology")
+            raise SchemaViolationError(f"'{label}' is not an entity type of the ontology")
         return found
 
     def joins(self, source: str, type: str, target: str) -> bool:
         """Return ``True`` if the ontology permits a *type* link from *source* to *target*."""
         return any(one.type == type and one.source == source and one.target == target for one in self.relationships)
 
-    def column(self, described: Property) -> Column | None:
-        """Return the comparison column for *described*, or ``None`` if not comparable."""
-        if described.type in ("integer", "float", "decimal", "boolean"):
+    def column(self, prop: Property) -> Column | None:
+        """Return the comparison column for *prop*, or ``None`` if not comparable."""
+        if prop.type in ("integer", "float", "decimal", "boolean"):
             return "number"
-        return None if described.type == "json" else "text"
+        return None if prop.type == "json" else "text"
 
-    def cell(self, label: str, described: Property, value: Any) -> Cell:
-        """Validate and normalize *value* for property *described* on *label*.
+    def cell(self, label: str, prop: Property, value: Any) -> Cell:
+        """Validate and normalize *value* for property *prop* on *label*.
 
         Returns:
             ``Cell`` containing the canonical value and its comparison key.
 
         Raises:
-            Unfit: If *value* is invalid for *described*'s scalar type or enumeration.
+            SchemaViolationError: If *value* is invalid for *prop*'s scalar type or enumeration.
         """
-        where, kind = f"'{label}.{described.name}'", described.type
+        where, kind = f"'{label}.{prop.name}'", prop.type
         if kind in self.enumerations:
             values = [one.value for one in self.enumerations[kind]]
             if value not in values:
-                raise Unfit(f"{where} is one of {values}, not {value!r}")
+                raise SchemaViolationError(f"{where} is one of {values}, not {value!r}")
             return Cell(value=value, text=value)
         try:
             return _SCALAR[kind](value)
         except (TypeError, ValueError, InvalidOperation) as error:
-            raise Unfit(f"{where} is a {kind}, and {value!r} is not: {error}") from error
+            raise SchemaViolationError(f"{where} is a {kind}, and {value!r} is not: {error}") from error
 
 
 def _string(value: Any) -> Cell:

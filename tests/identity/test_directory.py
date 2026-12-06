@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tinderbox.identity import PRINCIPALS, SECRET, BadToken, Identity, NotBound
+from tinderbox.identity import PRINCIPALS, SECRET, Identity, InvalidTokenError, RoleNotBoundError
 from tinderbox.identity.__main__ import main
 
 
@@ -37,7 +37,7 @@ async def test_id_8_an_identity_lives_in_a_directory_with_its_principals_and_its
         Identity.open(tmp_path / "nowhere")
     # Another directory has another secret: its tokens are not this one's.
     with Identity.create(tmp_path / "other") as other:
-        with pytest.raises(BadToken):
+        with pytest.raises(InvalidTokenError):
             await other.claims(token.text)
     assert (tmp_path / "other" / SECRET).read_text() != (where / SECRET).read_text()
 
@@ -60,12 +60,12 @@ def test_id_9_the_principals_of_a_directory_from_a_shell(tmp_path: Path, capsys:
     assert asyncio.run(signs_in(key, "operator")) == "operator"
     # A role that is taken, another key, and a principal that is removed.
     assert main(["unbind", where, "alice", "operator"]) == 0
-    with pytest.raises(NotBound):
+    with pytest.raises(RoleNotBoundError):
         asyncio.run(signs_in(key, "operator"))
     assert main(["rekey", where, "alice"]) == 0
     new = capsys.readouterr().out.strip()
     assert new != key and asyncio.run(signs_in(new, "Refund/support")) == "Refund/support"
     assert main(["remove", where, "bob"]) == 0 and main(["principals", where]) == 0 and capsys.readouterr().out.splitlines() == ["alice Refund/support"]
     # What is wrong is said, and the command ends with 1.
-    for arguments, said in ((["add", where, "alice"], "NameTaken"), (["bind", where, "nobody", "x"], "UnknownPrincipal"), (["principals", str(tmp_path / "nowhere")], "FileNotFoundError"), (["create", where], "FileExistsError")):
+    for arguments, said in ((["add", where, "alice"], "PrincipalExistsError"), (["bind", where, "nobody", "x"], "UnknownPrincipalError"), (["principals", str(tmp_path / "nowhere")], "FileNotFoundError"), (["create", where], "FileExistsError")):
         assert main(arguments) == 1 and said in capsys.readouterr().err

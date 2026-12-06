@@ -10,8 +10,8 @@
 
     token = await service.token("desk-agent", key)                # authenticate caller
     claims = await service.claims(token.text)
-    seen = await service.seen(claims.role)                        # role-scoped Knowledge view
-    await seen.find("Order")
+    view = await service.for_role(claims.role)                    # role-scoped Knowledge view
+    await view.find("Order")
 
 Layer boundary: service (not a piece). A piece owns a single concern and its
 own store without importing other pieces; a service composes pieces without
@@ -25,8 +25,8 @@ for rules, design choices, and limits.
 """
 
 from tinderbox.service.admin import GRANTS, ONTOLOGY, OWNED, PRINCIPALS, Administration, GatedAdministration, nouns
-from tinderbox.service.gated import MARKS, GatedKnowledge, Refused
+from tinderbox.service.gated import MARKS, GatedKnowledge, PermissionDeniedError
 from tinderbox.service.plugin import KnowledgeServer, KnowledgeServerConfig
-from tinderbox.service.service import KnowledgeService, RoleGone
+from tinderbox.service.service import KnowledgeService, RoleRemovedError
 
-__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "OWNED", "PRINCIPALS", "Refused", "RoleGone", "nouns"]
+__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "OWNED", "PRINCIPALS", "PermissionDeniedError", "RoleRemovedError", "nouns"]

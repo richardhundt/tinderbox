@@ -17,7 +17,7 @@ continue to authenticate via that header.
 
 Because browsers attach cookies to cross-site requests, cookie-authenticated
 writes are accepted only from the app's own origin or from origins configured
-in ``Origins`` (``Sessions.trusted``). This CSRF check is the only refusal
+in ``Origins`` (``Sessions.is_trusted_origin``). This CSRF check is the only refusal
 enforced by the HTTP surface itself, as backend services have no knowledge of
 cookies or HTTP headers.
 
@@ -48,11 +48,11 @@ permission.
 """
 
 
-class NotAnOrigin(ValueError):
+class InvalidOriginError(ValueError):
     """Raised when a configured origin is not a bare ``scheme://host[:port]``."""
 
 
-class CrossSite(PermissionError):
+class CrossSiteRequestError(PermissionError):
     """Raised when a cookie-authenticated write arrives from an untrusted origin."""
 
 
@@ -66,12 +66,12 @@ def origin(text: str) -> str:
         Normalized lowercase ``scheme://netloc`` string.
 
     Raises:
-        NotAnOrigin: If ``text`` lacks an ``http``/``https`` scheme or host,
+        InvalidOriginError: If ``text`` lacks an ``http``/``https`` scheme or host,
             contains a wildcard ``*``, or includes a path, query, or fragment.
     """
     parts = urlsplit(text)
     if parts.scheme not in ("http", "https") or parts.netloc == "" or parts.path or parts.query or parts.fragment or "*" in text:
-        raise NotAnOrigin(f"'{text}' is not an origin: an origin is a scheme, a host and a port and nothing after, as 'http://localhost:5173' is")
+        raise InvalidOriginError(f"'{text}' is not an origin: an origin is a scheme, a host and a port and nothing after, as 'http://localhost:5173' is")
     return f"{parts.scheme}://{parts.netloc}".lower()
 
 
@@ -87,8 +87,8 @@ class Origins:
     def __init__(self, origins: Iterable[str]) -> None:
         self.origins = tuple(origin(one) for one in origins)
 
-    def __contains__(self, given: object) -> bool:
-        return isinstance(given, str) and given.lower() in self.origins
+    def __contains__(self, value: object) -> bool:
+        return isinstance(value, str) and value.lower() in self.origins
 
 
 class Sessions:
@@ -98,8 +98,8 @@ class Sessions:
         cookie: Cookie name used for storing the session token.
 
     Subclass hooks:
-        * :meth:`trusted`: Override to customize CSRF origin verification.
-        * :meth:`keep`: Override to customize cookie attributes when signing in.
+        * :meth:`is_trusted_origin`: Override to customize CSRF origin verification.
+        * :meth:`set_cookie`: Override to customize cookie attributes when signing in.
     """
 
     def __init__(self, cookie: str = COOKIE) -> None:
@@ -115,26 +115,26 @@ class Sessions:
             The token string, or ``None`` if the session cookie is absent.
 
         Raises:
-            CrossSite: If ``request`` is a state-changing method from an
+            CrossSiteRequestError: If ``request`` is a state-changing method from an
                 untrusted origin.
         """
         kept = request.cookies.get(self.cookie)
         if kept is None:
             return None
-        self.check(request)
+        self.require_trusted_origin(request)
         return kept
 
-    def check(self, request: Request) -> None:
+    def require_trusted_origin(self, request: Request) -> None:
         """Verify that a state-changing request originates from a trusted site.
 
         Raises:
-            CrossSite: If ``request.method`` is not in ``READS`` and
-                :meth:`trusted` returns ``False``.
+            CrossSiteRequestError: If ``request.method`` is not in ``READS`` and
+                :meth:`is_trusted_origin` returns ``False``.
         """
-        if request.method not in READS and not self.trusted(request):
-            raise CrossSite(f"a {request.method} with the cookie of a session came from a page of {request.headers.get('origin') or 'another site'}, which this deployment does not name")
+        if request.method not in READS and not self.is_trusted_origin(request):
+            raise CrossSiteRequestError(f"a {request.method} with the cookie of a session came from a page of {request.headers.get('origin') or 'another site'}, which this deployment does not name")
 
-    def trusted(self, request: Request) -> bool:
+    def is_trusted_origin(self, request: Request) -> bool:
         """Return whether ``request`` comes from a trusted origin or non-browser client.
 
         Checks the configured ``Origins`` allowlist first, then
@@ -154,7 +154,7 @@ class Sessions:
             return urlsplit(said).netloc == request.headers.get("host")
         return True
 
-    def keep(self, response: Response, request: Request, token: Token, now: float) -> None:
+    def set_cookie(self, response: Response, request: Request, token: Token, now: float) -> None:
         """Set the ``HttpOnly``, ``SameSite=strict`` session cookie on ``response``.
 
         Sets ``max_age`` from ``token.expires - now``, marks the cookie
@@ -171,7 +171,7 @@ class Sessions:
             secure=request.url.scheme == "https",
         )
 
-    def forget(self, response: Response, request: Request) -> None:
+    def clear_cookie(self, response: Response, request: Request) -> None:
         """Instruct the browser to delete the session cookie."""
         response.delete_cookie(self.cookie, path=self.path(request), httponly=True, samesite="strict", secure=request.url.scheme == "https")
 

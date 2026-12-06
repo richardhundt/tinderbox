@@ -2,7 +2,7 @@
 
 Projects facts from sent protocol messages in a host log into a knowledge base:
 
-    bridge = Bridge(log, knowledge, [refund], Facts.of({"Refund": {"RequestReturn": [...]}}))
+    bridge = Bridge(log, knowledge, [refund], Facts.from_mapping({"Refund": {"RequestReturn": [...]}}))
     await bridge.run()
 
 The bridge tails the host log and writes the deployment-declared facts for each
@@ -23,11 +23,11 @@ Architecture:
 See ``docs/bridge.md`` for rules, design decisions, and limits.
 """
 
-from tinderbox.bridge.bridge import IDLE, MARK, NOT_APPLIED, Bridge, MarkDoesNotFit, Position, SetAside, digest
-from tinderbox.bridge.facts import BadFacts, EntityFact, Fact, Facts, LinkFact
+from tinderbox.bridge.bridge import IDLE, MARK, NOT_APPLIED, Bridge, MarkMismatchError, Position, SetAside, digest
+from tinderbox.bridge.facts import EntityFact, Fact, Facts, InvalidFactsError, LinkFact
 from tinderbox.bridge.plugin import BridgeConfig, BridgePlugin, GatedBridge
 
 __all__ = [
-    "BadFacts", "Bridge", "BridgeConfig", "BridgePlugin", "EntityFact", "Fact", "Facts", "GatedBridge", "IDLE", "LinkFact", "MARK", "MarkDoesNotFit", "NOT_APPLIED", "Position",
+    "Bridge", "BridgeConfig", "BridgePlugin", "EntityFact", "Fact", "Facts", "GatedBridge", "IDLE", "InvalidFactsError", "LinkFact", "MARK", "MarkMismatchError", "NOT_APPLIED", "Position",
     "SetAside", "digest",
 ]

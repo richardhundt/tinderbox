@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from log_rules import LogRules
 
-from tinderbox.log import Entry, NotALog, SqliteLog
+from tinderbox.log import Entry, InvalidLogError, SqliteLog
 
 
 class TestSqliteLog(LogRules):
@@ -84,18 +84,18 @@ def test_log_10_open_refuses_a_path_with_no_file_and_makes_none(tmp_path: Path) 
 
 def test_log_10_open_refuses_a_file_that_is_not_a_log(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("not a database at all, " * 10)
-    with pytest.raises(NotALog):
+    with pytest.raises(InvalidLogError):
         SqliteLog.open(tmp_path / "notes.txt")
 
     connection = sqlite3.connect(tmp_path / "other.sqlite")
     connection.execute("CREATE TABLE entry (offset INTEGER PRIMARY KEY, value TEXT NOT NULL)")
     connection.commit()
     connection.close()
-    with pytest.raises(NotALog):
+    with pytest.raises(InvalidLogError):
         SqliteLog.open(tmp_path / "other.sqlite")
 
     (tmp_path / "empty.sqlite").write_bytes(b"")
-    with pytest.raises(NotALog):
+    with pytest.raises(InvalidLogError):
         SqliteLog.open(tmp_path / "empty.sqlite")
 
 
@@ -104,5 +104,5 @@ def test_log_10_open_refuses_a_log_of_another_form(tmp_path: Path) -> None:
     connection = sqlite3.connect(tmp_path / "log.sqlite")
     connection.execute("PRAGMA user_version = 2")
     connection.close()
-    with pytest.raises(NotALog, match="form 1"):
+    with pytest.raises(InvalidLogError, match="form 1"):
         SqliteLog.open(tmp_path / "log.sqlite")

@@ -161,7 +161,7 @@ async def test_event_6_a_role_gets_the_entries_of_its_own_messages_and_what_is_w
         # No token: 401.  A role that is neither a role of a protocol here nor an operator: 403, in the runtime's words.
         assert (await client.get("/events")).status_code == 401
         refused = await client.get("/events", headers=headers["eve"])
-        assert refused.status_code == 403 and refused.json()["error"] == "MayNotAct"
+        assert refused.status_code == 403 and refused.json()["error"] == "UnauthorizedRoleError"
         # A start that the log does not have, and what is no start: 422 as an error, before any stream begins.
         for params, last, said in (
             ({"from": 9}, None, "the log has no offset 9"),

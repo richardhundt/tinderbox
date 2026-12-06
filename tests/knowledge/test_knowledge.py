@@ -13,21 +13,21 @@ from pydantic import ValidationError
 
 from tinderbox.knowledge import (
     Delete,
-    DoesNotFit,
     Join,
-    Merge,
     KnowledgeBase,
-    NoOntology,
-    NotFound,
+    Merge,
+    NoOntologyError,
+    NotFoundError,
     Ontology,
+    OntologyMigrationError,
     Part,
     Patch,
     Put,
     QueryParseError,
     QueryValidationError,
     Ref,
-    Unfit,
-    compiled,
+    SchemaViolationError,
+    compile_query,
     fold,
     parse_query_params,
 )
@@ -45,7 +45,7 @@ def changed(**changes: Any) -> dict[str, Any]:
 
 def test_ont_1_the_ontology_has_the_shape_of_the_platform_and_a_member_that_is_not_known_is_refused(ontology: Ontology) -> None:
     assert [one.label for one in ontology.entity_types] == ["Customer", "Order"]
-    assert ontology.entity_type("Order").identity.name == "order_id" and ontology.entity_type("Order").named("price").type == "decimal"  # type: ignore[union-attr]
+    assert ontology.entity_type("Order").identity.name == "order_id" and ontology.entity_type("Order").get_property("price").type == "decimal"  # type: ignore[union-attr]
     assert ontology.joins("Order", "placed_by", "Customer") and not ontology.joins("Customer", "placed_by", "Order")
     assert Ontology.model_validate(ontology.model_dump()) == ontology
     for shop in (
@@ -77,7 +77,7 @@ def test_ont_2_an_entity_type_names_one_property_as_its_identity_and_each_type_i
 
 def test_ont_3_a_value_has_the_normal_form_of_its_type_and_what_it_is_compared_by(ontology: Ontology) -> None:
     def cell(name: str, value: Any, of: str = "Order") -> tuple[Any, str | None, float | None]:
-        made = ontology.cell(of, ontology.entity_type(of).named(name), value)  # type: ignore[arg-type]
+        made = ontology.cell(of, ontology.entity_type(of).get_property(name), value)  # type: ignore[arg-type]
         return made.value, made.text, made.number
 
     assert cell("note", "Laces") == ("Laces", "Laces", None)
@@ -97,9 +97,9 @@ def test_ont_4_a_value_that_is_not_of_its_type_is_unfit(ontology: Ontology) -> N
         ("price", 89.9, "Order"), ("price", "89,90", "Order"), ("paid", 1, "Order"), ("placed_on", "1 October", "Order"),
         ("since", "2024-03-01T09:00:00", "Customer"), ("tier", "silver", "Customer"),
     ):  # fmt: skip
-        with pytest.raises(Unfit, match=f"'{of}.{name}'"):
-            ontology.cell(of, ontology.entity_type(of).named(name), value)  # type: ignore[arg-type]
-    with pytest.raises(Unfit, match="'Shop' is not an entity type"):
+        with pytest.raises(SchemaViolationError, match=f"'{of}.{name}'"):
+            ontology.cell(of, ontology.entity_type(of).get_property(name), value)  # type: ignore[arg-type]
+    with pytest.raises(SchemaViolationError, match="'Shop' is not an entity type"):
         ontology.entity_type("Shop")
 
 
@@ -107,7 +107,7 @@ def test_ont_5_a_knowledge_base_has_the_ontology_of_its_store(tmp_path: Any, ont
     from tinderbox.knowledge import SqliteStore
 
     with SqliteStore.create(tmp_path / "k.sqlite") as store:
-        with pytest.raises(NoOntology, match="the store has no ontology"):
+        with pytest.raises(NoOntologyError, match="the store has no ontology"):
             KnowledgeBase(store)
         assert KnowledgeBase.create(store, ontology).ontology == ontology
         with pytest.raises(ValueError, match="has an ontology already"):
@@ -145,9 +145,9 @@ async def test_ont_7_an_ontology_that_what_is_there_does_not_fit_is_refused_and_
     narrower["relationships"] = [narrower["relationships"][1]]
     narrower["entity_types"][1]["properties"] = [one for one in narrower["entity_types"][1]["properties"] if one["name"] != "note"]
     narrower["entity_types"][1]["properties"].append({"name": "currency", "required": True})
-    with pytest.raises(DoesNotFit) as refused:
+    with pytest.raises(OntologyMigrationError) as refused:
         await shop.replace(Ontology.model_validate(narrower))
-    assert isinstance(refused.value, Unfit) and refused.value.misfits == [
+    assert isinstance(refused.value, SchemaViolationError) and refused.value.misfits == [
         "Order 'O-1': 'note' is not a property of 'Order'",
         "Order 'O-2': 'note' is not a property of 'Order'",
         "Order 'O-3': a Order has 'currency'",
@@ -170,7 +170,7 @@ async def test_ont_7_an_ontology_that_what_is_there_does_not_fit_is_refused_and_
         (retyped, "Order 'O-1': 'Order.placed_on' is a integer"),
         (renamed, "Customer 'C-1': its identity would be 'Hans Müller'"),
     ):
-        with pytest.raises(DoesNotFit, match=said):
+        with pytest.raises(OntologyMigrationError, match=said):
             await shop.replace(Ontology.model_validate(changed))
     # Nothing changed: not the ontology, not the store's, not an entity.
     assert shop.ontology == before and KnowledgeBase(shop.store).ontology == before
@@ -178,7 +178,7 @@ async def test_ont_7_an_ontology_that_what_is_there_does_not_fit_is_refused_and_
     # Many misfits are counted, and twenty are named.
     for number in range(30):
         await shop.put("Order", {"order_id": f"X-{number:02}", "price": "1.00", "note": "x"})
-    with pytest.raises(DoesNotFit, match=r"and 18 more$") as many:
+    with pytest.raises(OntologyMigrationError, match=r"and 18 more$") as many:
         await shop.replace(Ontology.model_validate(narrower))
     assert len(many.value.misfits) == 38
 
@@ -190,9 +190,9 @@ async def test_kb_1_an_entity_is_put_and_got_with_each_value_in_its_normal_form(
     made = await empty.put("Customer", {"customer_id": "C-1", "name": "Hans Müller", "since": "2024-03-01T09:00:00+01:00"})
     assert made.model_dump() == {"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Hans Müller", "since": "2024-03-01T08:00:00.000000Z"}}
     assert await empty.get("Customer", "C-1") == made and made.ref == customer("C-1")
-    with pytest.raises(NotFound, match="there is no Customer 'C-9'"):
+    with pytest.raises(NotFoundError, match="there is no Customer 'C-9'"):
         await empty.get("Customer", "C-9")
-    with pytest.raises(Unfit):
+    with pytest.raises(SchemaViolationError):
         await empty.get("Shop", "S-1")
 
 
@@ -203,11 +203,11 @@ async def test_kb_2_a_put_replaces_each_property_and_a_patch_sets_some(shop: Kno
     assert patched.properties == {"order_id": "O-1", "price": "95.00", "note": "Laces", "paid": True}
     # ``None`` unsets a property.
     assert (await shop.patch("Order", "O-1", {"note": None})).properties == {"order_id": "O-1", "price": "95.00", "paid": True}
-    with pytest.raises(NotFound):
+    with pytest.raises(NotFoundError):
         await shop.patch("Order", "O-9", {"note": "x"})
-    with pytest.raises(Unfit, match="the identity of Order 'O-1' does not change"):
+    with pytest.raises(SchemaViolationError, match="the identity of Order 'O-1' does not change"):
         await shop.patch("Order", "O-1", {"order_id": "O-7"})
-    with pytest.raises(Unfit, match="a Order has 'price'"):
+    with pytest.raises(SchemaViolationError, match="a Order has 'price'"):
         await shop.patch("Order", "O-1", {"price": None})
 
 
@@ -218,9 +218,9 @@ async def test_kb_3_a_write_that_does_not_fit_the_ontology_is_unfit_and_nothing_
         ({"order_id": "O-1", "price": "1.00", "colour": "red"}, "'colour' is not a property of 'Order'"),
         ({"order_id": "O-1", "price": "cheap"}, "'Order.price' is a decimal"),
     ):
-        with pytest.raises(Unfit, match=said):
+        with pytest.raises(SchemaViolationError, match=said):
             await empty.put("Order", properties)  # type: ignore[arg-type]
-    with pytest.raises(Unfit, match="'Shop' is not an entity type"):
+    with pytest.raises(SchemaViolationError, match="'Shop' is not an entity type"):
         await empty.put("Shop", {"id": "S"})
     assert await empty.find("Order") == []
 
@@ -230,11 +230,11 @@ async def test_kb_4_a_link_joins_two_entities_that_are_there_by_a_relationship_o
     assert [link.source.id for link in await shop.links(target=customer("C-1"), type="placed_by")] == ["O-1", "O-2"]
     await shop.link(order("O-1"), "placed_by", customer("C-1"))  # the same link again is one link
     assert len(await shop.links(type="placed_by")) == 4
-    with pytest.raises(Unfit, match="no relationship 'placed_by' joins a Customer to a Order"):
+    with pytest.raises(SchemaViolationError, match="no relationship 'placed_by' joins a Customer to a Order"):
         await shop.link(customer("C-1"), "placed_by", order("O-1"))
-    with pytest.raises(Unfit, match="no relationship 'owns'"):
+    with pytest.raises(SchemaViolationError, match="no relationship 'owns'"):
         await shop.link(order("O-1"), "owns", customer("C-1"))
-    with pytest.raises(NotFound, match="there is no Customer 'C-9'"):
+    with pytest.raises(NotFoundError, match="there is no Customer 'C-9'"):
         await shop.link(order("O-1"), "placed_by", customer("C-9"))
     await shop.unlink(order("O-1"), "placed_by", customer("C-1"))
     await shop.unlink(order("O-1"), "placed_by", customer("C-1"))  # one that is not there is no error
@@ -249,10 +249,10 @@ async def test_kb_5_the_neighbours_of_an_entity_are_one_link_away_in_either_dire
 
 async def test_kb_6_an_entity_that_is_deleted_takes_its_links_with_it(shop: KnowledgeBase) -> None:
     await shop.delete("Customer", "C-1")
-    with pytest.raises(NotFound):
+    with pytest.raises(NotFoundError):
         await shop.get("Customer", "C-1")
     assert await shop.links(target=customer("C-1")) == [] and (await shop.get("Order", "O-1")).id == "O-1"
-    with pytest.raises(NotFound):
+    with pytest.raises(NotFoundError):
         await shop.delete("Customer", "C-1")
 
 
@@ -265,9 +265,9 @@ async def test_kb_7_a_batch_is_made_whole_or_not_at_all_and_each_change_sees_the
     ])  # fmt: skip
     assert (await empty.get("Order", "O-1")).properties["note"] == "Laces" and len(await empty.links()) == 1
     # The last change does not fit, so the first is not made either.
-    with pytest.raises(Unfit):
+    with pytest.raises(SchemaViolationError):
         await empty.apply([Put(type="Order", properties={"order_id": "O-2", "price": "1.00"}), Put(type="Order", properties={"order_id": "O-3"})])
-    with pytest.raises(NotFound):
+    with pytest.raises(NotFoundError):
         await empty.apply([Delete(type="Order", id="O-1"), Join(source=order("O-1"), type="placed_by", target=customer("C-1"))])
     assert [one.id for one in await empty.find("Order")] == ["O-1"]
     await empty.apply([Part(source=order("O-1"), type="placed_by", target=customer("C-1")), Delete(type="Customer", id="C-1")])
@@ -366,7 +366,7 @@ async def test_find_9_a_value_in_quotes_is_taken_as_it_is_written_in_a_list_and_
     # A quote that is not closed, and text after one that is, are not in the syntax.
     for query in ({"note": 'in.("Laces)'}, {"note": 'in.("Laces"x,y)'}, {"or": '(note.eq."Laces,price.lt.10)'}, {"or": '(note.eq."Laces"x,price.lt.10)'}):
         with pytest.raises(QueryParseError):
-            compiled(Ontology.model_validate(SHOP), "Order", parse_query_params(query))
+            compile_query(Ontology.model_validate(SHOP), "Order", parse_query_params(query))
 
 
 async def test_find_6_order_limit_offset_and_select(shop: KnowledgeBase) -> None:
@@ -404,9 +404,9 @@ async def test_find_7_a_query_that_the_ontology_does_not_bear_is_refused(shop: K
 def test_find_8_a_query_that_is_not_in_the_syntax_is_a_parse_error() -> None:
     for query in ({"price": "100"}, {"price": "above.100"}, {"limit": "ten"}, {"Price": "eq.1"}, {"price": "in.9,10"}, {"note": "is.maybe"}, {"order": "price.up"}):
         with pytest.raises((QueryParseError, QueryValidationError)):
-            from tinderbox.knowledge import Ontology as _Ontology, compiled
+            from tinderbox.knowledge import Ontology as _Ontology, compile_query
 
-            compiled(_Ontology.model_validate(SHOP), "Order", parse_query_params(query))
+            compile_query(_Ontology.model_validate(SHOP), "Order", parse_query_params(query))
 
 
 # -- the search ------------------------------------------------------------------------
@@ -430,16 +430,16 @@ async def test_search_3_a_text_with_a_mistake_finds_what_shares_enough_of_its_tr
     assert await found(shop, "mueler") == [("C-2", 0.75)]
     assert await found(shop, "trail runer shoes") == [("O-1", 0.93)]
     # "meuller" has five trigrams.  "muller" has three of them, "mueller" two and "meunier" one; the order is by that share.
-    assert await found(shop, "meuller", least=0.1) == [("C-1", 0.6), ("C-2", 0.4), ("C-3", 0.2)]
-    assert await found(shop, "meuller", least=0.3) == [("C-1", 0.6), ("C-2", 0.4)]
-    assert await found(shop, "meuller") == [("C-1", 0.6)] and await found(shop, "meuller", least=0.1, limit=1) == [("C-1", 0.6)]
+    assert await found(shop, "meuller", min_score=0.1) == [("C-1", 0.6), ("C-2", 0.4), ("C-3", 0.2)]
+    assert await found(shop, "meuller", min_score=0.3) == [("C-1", 0.6), ("C-2", 0.4)]
+    assert await found(shop, "meuller") == [("C-1", 0.6)] and await found(shop, "meuller", min_score=0.1, limit=1) == [("C-1", 0.6)]
 
 
 async def test_search_4_a_search_can_be_of_one_type_and_reads_text_properties_only(shop: KnowledgeBase) -> None:
     assert await found(shop, "ller", type="Order") == [] and await found(shop, "ller", type="Customer") == [("C-1", 1.0), ("C-2", 1.0)]
     # An identity, a decimal, a date and an enumeration are found by a list, not by the search: "gold" is a tier.
     assert await found(shop, "gold") == [] and await found(shop, "89.90") == [] and [one for one, _ in await found(shop, "O-1")] == ["O-1"]
-    with pytest.raises(Unfit):
+    with pytest.raises(SchemaViolationError):
         await shop.search("ller", type="Shop")
 
 
@@ -469,7 +469,7 @@ async def test_kb_10_a_merge_makes_an_entity_or_sets_some_of_its_properties(empt
     # An entity that is not there is made, with what the change has: so a new one has what its type requires.
     await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "price": "5.00"})])
     assert (await empty.get("Order", "O-1")).properties == {"order_id": "O-1", "price": "5.00"}
-    with pytest.raises(Unfit, match="a Order has 'price'"):
+    with pytest.raises(SchemaViolationError, match="a Order has 'price'"):
         await empty.apply([Merge(type="Order", properties={"order_id": "O-2", "note": "no price"})])
     # One that is there keeps what it has, and gets what the change sets; ``null`` unsets.
     await empty.apply([Merge(type="Order", properties={"order_id": "O-1", "note": "Laces"})])
@@ -483,7 +483,7 @@ async def test_kb_10_a_merge_makes_an_entity_or_sets_some_of_its_properties(empt
     # It is held to the ontology like any write, names its identity, and sees the changes before it in its batch.
     unfit: list[tuple[dict[str, Any], str]] = [({"price": "1.00"}, "a merge of a Order names its 'order_id'"), ({"order_id": "O-1", "colour": "red"}, "'colour' is not a property"), ({"order_id": "O-1", "price": "cheap"}, "price")]
     for properties, said in unfit:
-        with pytest.raises(Unfit, match=said):
+        with pytest.raises(SchemaViolationError, match=said):
             await empty.apply([Merge(type="Order", properties=properties)])
     await empty.apply([Merge(type="Customer", properties={"customer_id": "C-1", "name": "Hans"}), Merge(type="Customer", properties={"customer_id": "C-1", "tier": "gold"})])
     assert (await empty.get("Customer", "C-1")).properties == {"customer_id": "C-1", "name": "Hans", "tier": "gold"}
@@ -494,9 +494,9 @@ async def test_kb_11_a_mark_is_kept_with_a_batch_and_the_knowledge_base_does_not
     await empty.apply([Put(type="Order", properties={"order_id": "O-1", "price": "5.00"})], mark=("host-log", {"offset": 7, "anything": ["at", "all"]}))
     assert await empty.mark("host-log") == {"offset": 7, "anything": ["at", "all"]}
     # A batch that is not made keeps no mark: the facts and the place are never apart.
-    with pytest.raises(Unfit):
+    with pytest.raises(SchemaViolationError):
         await empty.apply([Put(type="Order", properties={"order_id": "O-2"})], mark=("host-log", {"offset": 8}))
-    with pytest.raises(NotFound):
+    with pytest.raises(NotFoundError):
         await empty.apply([Patch(type="Order", id="O-9", properties={"note": "x"})], mark=("host-log", {"offset": 8}))
     assert await empty.mark("host-log") == {"offset": 7, "anything": ["at", "all"]}
     await empty.apply([], mark=("host-log", {"offset": 8}))

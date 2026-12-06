@@ -16,8 +16,8 @@ from flint.model.protocol import Protocol
 from runtime_data import DESK
 
 from tinderbox.log import Log, SqliteLog
-from tinderbox.gate import Refused, Scopes
-from tinderbox.runtime import Runtime, TwoConsumers, UnknownConsumer
+from tinderbox.gate import PermissionDeniedError, Scopes
+from tinderbox.runtime import DuplicateConsumerError, Runtime, UnknownConsumerError
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ def test_consumer_1_a_consumer_is_attached_by_a_name_until_the_block_is_left(log
             assert list(runtime.consumers().items()) == [("bridge", first), ("index", second)]
             assert runtime.consumer("bridge") is first and runtime.consumer("index") is second
             # A second one by a name is refused, and takes nothing away.
-            with pytest.raises(TwoConsumers, match="a consumer 'bridge' is attached already"):
+            with pytest.raises(DuplicateConsumerError, match="a consumer 'bridge' is attached already"):
                 with runtime.attach("bridge", second):
                     pass
             assert runtime.consumer("bridge") is first
@@ -88,12 +88,12 @@ def test_consumer_1_a_consumer_is_attached_by_a_name_until_the_block_is_left(log
             runtime.consumers()["other"] = second
             assert sorted(runtime.consumers()) == ["bridge", "index"]
         assert list(runtime.consumers()) == ["bridge"]
-        with pytest.raises(UnknownConsumer, match="there is no consumer 'index': the consumers are bridge"):
+        with pytest.raises(UnknownConsumerError, match="there is no consumer 'index': the consumers are bridge"):
             runtime.consumer("index")
     assert runtime.consumers() == {}
-    with pytest.raises(UnknownConsumer, match="the consumers are none"):
+    with pytest.raises(UnknownConsumerError, match="the consumers are none"):
         runtime.consumer("bridge")
-    assert issubclass(UnknownConsumer, LookupError) and issubclass(TwoConsumers, ValueError)
+    assert issubclass(UnknownConsumerError, LookupError) and issubclass(DuplicateConsumerError, ValueError)
     # The runtime asks nothing of a consumer by itself: attaching one moved nothing.
     assert first.at == At() and first.applied == []
 
@@ -104,7 +104,7 @@ async def test_consumer_2_an_operator_sees_how_far_each_consumer_has_come(log: S
     with runtime.attach("ahead", ahead), runtime.attach("behind", behind):
         # Only who holds the scope to read the consumers: to write them is another, and so is every entity type.
         for held in (Scopes(), Scopes(["runtime.consumers:write", "runtime.parked:read", "*:read"])):
-            with pytest.raises(Refused, match="no scope lets a caller read runtime.consumers: it takes runtime.consumers:read"):
+            with pytest.raises(PermissionDeniedError, match="no scope lets a caller read runtime.consumers: it takes runtime.consumers:read"):
                 await runtime.operating(held).consumers()
         operator = runtime.operating(Scopes(["runtime.consumers:read"]))
         assert await operator.consumers() == [{"name": "ahead", "offset": 0, "end": 0, "set_aside": []}, {"name": "behind", "offset": 0, "end": 0, "set_aside": []}]
@@ -135,7 +135,7 @@ async def test_consumer_3_an_operator_has_a_consumer_retry_and_rewind(log: Sqlit
         # A retry and a rewind take the scope to write the consumers; who may only see them does neither, and nothing is done.
         looking = runtime.operating(Scopes(["runtime.consumers:read", "runtime.parked:write"]))
         for refused in (looking.retry("tally"), looking.rewind("tally", 0)):
-            with pytest.raises(Refused, match="no scope lets a caller write runtime.consumers: it takes runtime.consumers:write"):
+            with pytest.raises(PermissionDeniedError, match="no scope lets a caller write runtime.consumers: it takes runtime.consumers:write"):
                 await refused
         assert len(tally.at.set_aside) == 4 and tally.applied == []
         # A retry while what was wrong is still wrong: nothing is applied, and what stays is shown as it was said this time.
@@ -164,7 +164,7 @@ async def test_consumer_3_an_operator_has_a_consumer_retry_and_rewind(log: Sqlit
         assert tally.at.offset == 4
 
         # A name that no consumer has.
-        with pytest.raises(UnknownConsumer, match="there is no consumer 'nobody'"):
+        with pytest.raises(UnknownConsumerError, match="there is no consumer 'nobody'"):
             await operator.retry("nobody")
-        with pytest.raises(UnknownConsumer, match="there is no consumer 'nobody'"):
+        with pytest.raises(UnknownConsumerError, match="there is no consumer 'nobody'"):
             await operator.rewind("nobody", 0)

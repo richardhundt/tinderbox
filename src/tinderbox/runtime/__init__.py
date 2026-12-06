@@ -21,17 +21,17 @@ Plugins (configured in `tinderbox.yml`):
 
 `Runtime.run` runs each actor dispatch in its own task, allowing concurrent
 invocations across enactments and roles. `Runtime` imposes no concurrency cap;
-`Runtime.open` lists active dispatches, and the `ask-limits` plugin
+`Runtime.active_dispatches` lists active dispatches, and the `concurrency-limits` plugin
 (`tinderbox.limits`) throttles dispatches until a slot is free.
 
 `Runtime.attach` registers named log consumers (such as the bridge) so operators
-can inspect consumer progress via `Operating.consumers`.
+can inspect consumer progress via `OperatorClient.consumers`.
 
 `Feed` fans out appended log entries to multiple concurrent readers, each from
 its own offset. `Runtime.watching` determines which entries a reader may see.
 
 The runtime emits `firebox.Events`: notifications (`TurnParked`, `AgentEvent`,
-`AskEnded`) and three waterfalls (`Asking` around each actor dispatch,
+`DispatchFinished`) and three waterfalls (`Dispatching` around each actor dispatch,
 `ModelRequesting` around each LLM request, and `ToolCalling` around each agent
 tool execution). Under the kernel, plugins subscribe via `ctx.on`. `Recorder`
 persists agent activity per turn as AG-UI events and supports multiple
@@ -71,17 +71,53 @@ from tinderbox.runtime.plugin import (
     TrajectoryConfig,
     TrajectoryFile,
 )
-from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Operating, ParkedTurn
-from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retried, SetAside, TwoConsumers, UnknownConsumer
+from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, OperatorClient, ParkedTurn, RoleClient, UnauthorizedRoleError
+from tinderbox.runtime.consuming import (
+    Consumer,
+    ConsumerPosition,
+    ConsumerStatus,
+    DuplicateConsumerError,
+    RetryResult,
+    SetAsideEntry,
+    SetAsideRecord,
+    UnknownConsumerError,
+)
 from tinderbox.runtime.feed import Feed
-from tinderbox.runtime.signals import AgentEvent, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked
+from tinderbox.runtime.signals import (
+    AgentEvent,
+    DispatchFinished,
+    Dispatching,
+    ModelRequesting,
+    RuntimeEventsCapability,
+    ToolCalling,
+    TurnParked,
+)
 from tinderbox.runtime.trajectory import Recorder
-from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Open, Running, Runtime, SameName, TwoActors, UnknownRole, document_of, protocol_of
+from tinderbox.runtime.runtime import (
+    BUDGET,
+    IDLE,
+    ActiveDispatch,
+    AlreadyRunningError,
+    DuplicateActorError,
+    DuplicateProtocolError,
+    ProtocolNotFoundError,
+    Runtime,
+    UnknownRoleError,
+    UnsafeProtocolError,
+    compile_protocol,
+    load_protocol,
+)
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
-    "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
-    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Open", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleActor", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
-    "AgentEvent", "AskEnded", "Asking", "FiresEvents", "ModelRequesting", "Recorder", "ToolCalling", "TurnParked", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
-    "Toolsets", "TwoConsumers", "TwoActors", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
+    "ActiveDispatch", "AgentConfig", "AgentEvent", "AgentRole", "AlreadyRunningError", "BUDGET", "CONSUMERS",
+    "Consumer", "ConsumerPosition", "ConsumerStatus", "DecisionConfig", "DecisionRole", "DispatchFinished",
+    "Dispatching", "DuplicateActorError", "DuplicateConsumerError", "DuplicateProtocolError", "Feed",
+    "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "ModelConfig", "ModelRequesting",
+    "NOUNS", "OWNER", "OperatorClient", "PARKED", "ParkedTurn", "ProtocolNotFoundError", "ProtocolRuntime",
+    "Recorder", "RetentionConfig", "RetryConfig", "RetryResult", "RoleActor", "RoleClient", "RoleConfig",
+    "Runtime", "RuntimeConfig", "RuntimeEventsCapability", "SetAsideEntry", "SetAsideRecord", "StateFile",
+    "StateFileConfig", "StateInMemory", "ToolCalling", "Toolsets", "TrajectoryConfig", "TrajectoryFile",
+    "TurnParked", "UnauthorizedRoleError", "UnknownConsumerError", "UnknownRoleError", "UnsafeProtocolError",
+    "compile_protocol", "load_protocol",
 ]

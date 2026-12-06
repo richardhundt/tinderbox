@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.actors import NoMessage
+from tinderbox.actors import NoMessageError
 from tinderbox.host import StateStore
 from tinderbox.log import Log
 from tinderbox.runtime import ProtocolRuntime, Runtime
@@ -79,7 +79,7 @@ def waiting_carrier(turn: Any) -> Any:
     """A carrier whose endpoint is down until a test says that it is
     mended: a failed turn, of a kind that passes."""
     if not MENDED:
-        raise NoMessage("carrier", "the endpoint is down")
+        raise NoMessageError("carrier", "the endpoint is down")
     return Engine.fill(next(one for one in turn["templates"] if one["message"] == "Received"), {"receivedAt": "2026-11-05T15:30:00Z"})
 
 

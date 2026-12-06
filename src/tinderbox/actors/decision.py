@@ -35,9 +35,9 @@ from flint.model.models import Adornment
 from flint.model.protocol import Protocol
 from pydantic_ai.models.decision import ChoiceAnswer, ChoiceQuestion, DecisionAnswer, DecisionModel, DecisionModelSettings, DecisionQuestion, DecisionRequest, NoulAnswer, NoulQuestion
 
-from tinderbox.actors.model import ModelActor, Offer, Supply, TurnContext, Undecided, Unsure
+from tinderbox.actors.model import LowConfidenceError, ModelActor, Offer, Supply, TurnContext, UndecidedError
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, checked, kind
+from tinderbox.actors.turns import Turn, describe_schema, validate_turn
 
 MESSAGE = "message"
 """Question key for selecting which message to send; value questions use ``<offer>.<value>``."""
@@ -53,7 +53,7 @@ def options(schema: Mapping[str, Any]) -> dict[str, Any] | None:
 
     Returns ``None`` if a decision model cannot supply the schema via a
     ``ChoiceQuestion``—including non-nullable booleans, which are handled as
-    yes/no questions via ``yes_or_no``.
+    yes/no questions via ``is_required_boolean``.
 
     Raises:
         ValueError: If two distinct values serialize to the same option label.
@@ -70,7 +70,7 @@ def options(schema: Mapping[str, Any]) -> dict[str, Any] | None:
     return found
 
 
-def yes_or_no(schema: Mapping[str, Any]) -> bool:
+def is_required_boolean(schema: Mapping[str, Any]) -> bool:
     """Return whether ``schema`` represents a non-nullable boolean (yes/no) question."""
     return schema.get("type") == "boolean"
 
@@ -93,7 +93,7 @@ class DecisionActor(ModelActor):
             has the exact same set of non-null values; if an ontology is
             provided, every enumeration used by the role must match uniquely.
         threshold: Optional minimum confidence probability in ``[0, 1]`` for
-            each picked answer; picks below it raise ``Unsure``.
+            each selected answer; picks below it raise ``LowConfidenceError``.
         settings: Optional ``DecisionModelSettings`` merged over model defaults
             on each request.
 
@@ -104,8 +104,8 @@ class DecisionActor(ModelActor):
             the role's enumerations.
 
     Subclass hooks:
-        Override individual steps via ``questions``, ``question``, ``read``,
-        or ``picked``.
+        Override individual steps via ``build_questions``, ``build_question``,
+        ``parse_answers``, or ``select_answer``.
     """
 
     def __init__(
@@ -130,12 +130,12 @@ class DecisionActor(ModelActor):
         self.role = role
         self.threshold = threshold
         self.settings = settings
-        self.descriptions = self._described(self._enumerations(ontology))
+        self.descriptions = self._build_descriptions(self._extract_enumerations(ontology))
 
-    # -- when the actor is made -------------------------------------------------------
+    # -- initialization and ontology validation ----------------------------------------
 
     @staticmethod
-    def _enumerations(ontology: Mapping[str, Any] | None) -> dict[str, dict[str, str | None]] | None:
+    def _extract_enumerations(ontology: Mapping[str, Any] | None) -> dict[str, dict[str, str | None]] | None:
         """Parse ``ontology["enumerations"]`` into ``{enum_name: {value: description}}``."""
         if ontology is None:
             return None
@@ -150,7 +150,7 @@ class DecisionActor(ModelActor):
             found[name] = {one["value"]: one.get("description") for one in values}
         return found
 
-    def _described(self, enumerations: dict[str, dict[str, str | None]] | None) -> dict[str, dict[str, str | None]]:
+    def _build_descriptions(self, enumerations: dict[str, dict[str, str | None]] | None) -> dict[str, dict[str, str | None]]:
         """Validate the role's outgoing parameters and resolve enumeration descriptions.
 
         Raises:
@@ -169,11 +169,11 @@ class DecisionActor(ModelActor):
                 if carried.adornment is not Adornment.OUT:
                     continue
                 schema = properties[carried.name]
-                if yes_or_no(schema):
+                if is_required_boolean(schema):
                     continue
                 offered = options(schema)
                 if offered is None:
-                    wrong.append(f"'{carried.name}' ({kind(schema)}) of '{message.name}' is not a value that a decision model can choose")
+                    wrong.append(f"'{carried.name}' ({describe_schema(schema)}) of '{message.name}' is not a value that a decision model can choose")
                     continue
                 if enumerations is None or "enum" not in schema:
                     continue
@@ -189,40 +189,40 @@ class DecisionActor(ModelActor):
             raise ValueError(f"a decision model cannot act as '{self.role}' of protocol '{self.protocol.name}': " + "; ".join(wrong))
         return described
 
-    # -- a turn ------------------------------------------------------------------------
+    # -- turn execution ----------------------------------------------------------------
 
     async def __call__(self, turn: Turn) -> Transaction:
         """Execute ``turn`` via the decision model and return the accepted ``Transaction``.
 
         Raises:
-            Undecided: If an answer does not match its question or the engine
+            UndecidedError: If an answer does not match its question or the engine
                 rejects the assembled transaction.
-            Unsure: If a picked answer's probability falls below ``threshold``.
+            LowConfidenceError: If a selected answer's probability falls below ``threshold``.
         """
-        context = self.context(checked(self.protocol, turn))
-        request = DecisionRequest(state=self.prompts.state(context), questions=self.questions(context))
+        context = self.context(validate_turn(self.protocol, turn))
+        request = DecisionRequest(state=self.prompts.state(context), questions=self.build_questions(context))
         settings = cast(DecisionModelSettings, {**(self.model.settings or {}), **(self.settings or {})})
         response = await self.model.decide(request, settings)
-        given = self.read(context, request.questions, response.answers)
+        given = self.parse_answers(context, request.questions, response.answers)
         outcome = self.engine.decide(turn["record"], given)
         if outcome["outcome"] != "accepted":
-            raise Undecided(turn["role"], "the engine does not accept what it chose: " + json.dumps(outcome, ensure_ascii=False, sort_keys=True))
+            raise UndecidedError(turn["role"], "the engine does not accept what it chose: " + json.dumps(outcome, ensure_ascii=False, sort_keys=True))
         return given
 
-    def questions(self, context: TurnContext) -> dict[str, DecisionQuestion]:
+    def build_questions(self, context: TurnContext) -> dict[str, DecisionQuestion]:
         """Build the decision questions for ``context``: message selection (if multiple offers) plus each offer's ``OUT`` values."""
-        asked: dict[str, DecisionQuestion] = {}
+        questions: dict[str, DecisionQuestion] = {}
         if len(context.offers) > 1:
-            asked[MESSAGE] = ChoiceQuestion(instructions=self.prompts.choose(context), criteria={offer.label: offer.instruction for offer in context.offers})
+            questions[MESSAGE] = ChoiceQuestion(instructions=self.prompts.choose(context), criteria={offer.label: offer.instruction for offer in context.offers})
         for offer in context.offers:
             for supply in offer.supplies:
-                asked[f"{offer.label}.{supply.name}"] = self.question(context, offer, supply)
-        return asked
+                questions[f"{offer.label}.{supply.name}"] = self.build_question(context, offer, supply)
+        return questions
 
-    def question(self, context: TurnContext, offer: Offer, supply: Supply) -> DecisionQuestion:
+    def build_question(self, context: TurnContext, offer: Offer, supply: Supply) -> DecisionQuestion:
         """Build the ``DecisionQuestion`` (``NoulQuestion`` or ``ChoiceQuestion``) for one ``supply``."""
         instructions = self.prompts.value(context, offer, supply)
-        if yes_or_no(supply.schema):
+        if is_required_boolean(supply.schema):
             return NoulQuestion(instructions=instructions)
         offered = options(supply.schema)
         if offered is None:
@@ -230,7 +230,7 @@ class DecisionActor(ModelActor):
         described = self.descriptions.get(supply.name, {})
         return ChoiceQuestion(instructions=instructions, criteria={option: described.get(option) for option in offered})
 
-    def read(self, context: TurnContext, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Transaction:
+    def parse_answers(self, context: TurnContext, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Transaction:
         """Assemble the ``Transaction`` from ``answers`` for the chosen offer only.
 
         Ignores answers submitted for offers that were not selected.
@@ -238,29 +238,29 @@ class DecisionActor(ModelActor):
         offers = context.offers
         chosen = 0
         if MESSAGE in questions:
-            chosen = [offer.label for offer in offers].index(self.picked(context, MESSAGE, questions, answers))
+            chosen = [offer.label for offer in offers].index(self.select_answer(context, MESSAGE, questions, answers))
         offer, template = offers[chosen], context.turn["templates"][chosen]
         values: dict[str, Any] = {}
         for supply in offer.supplies:
-            picked = self.picked(context, f"{offer.label}.{supply.name}", questions, answers)
-            values[supply.name] = picked if yes_or_no(supply.schema) else (options(supply.schema) or {})[picked]
+            selected = self.select_answer(context, f"{offer.label}.{supply.name}", questions, answers)
+            values[supply.name] = selected if is_required_boolean(supply.schema) else (options(supply.schema) or {})[selected]
         return Engine.fill(template, values)
 
-    def picked(self, context: TurnContext, name: str, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Any:
+    def select_answer(self, context: TurnContext, name: str, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Any:
         """Extract the selected option or boolean for question ``name``.
 
         Raises:
-            Undecided: If the answer is missing or does not fit its question.
-            Unsure: If ``threshold`` is set and the pick's probability is below it.
+            UndecidedError: If the answer is missing or does not fit its question.
+            LowConfidenceError: If ``threshold`` is set and the pick's probability is below it.
         """
         role, question, answer = context.turn["role"], questions[name], answers.get(name)
         if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer) and answer.choice in question.criteria:
-            picked, probability, probabilities = answer.choice, answer.probabilities.get(answer.choice, 0.0), answer.probabilities
+            selected, probability, probabilities = answer.choice, answer.probabilities.get(answer.choice, 0.0), answer.probabilities
         elif isinstance(question, NoulQuestion) and isinstance(answer, NoulAnswer):
-            picked = answer.noul >= 0.5
+            selected = answer.noul >= 0.5
             probability, probabilities = max(answer.noul, 1 - answer.noul), {"true": answer.noul, "false": 1 - answer.noul}
         else:
-            raise Undecided(role, f"the answer to '{name}' does not fit its question: {answer!r}")
+            raise UndecidedError(role, f"the answer to '{name}' does not fit its question: {answer!r}")
         if self.threshold is not None and probability < self.threshold:
-            raise Unsure(role, name, probability, self.threshold, probabilities)
-        return picked
+            raise LowConfidenceError(role, name, probability, self.threshold, probabilities)
+        return selected

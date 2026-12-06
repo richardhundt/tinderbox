@@ -38,14 +38,14 @@ Name = Annotated[str, typer.Argument(help="The name of the principal.")]
 Role = Annotated[str, typer.Argument(help="The role, by the name of its protocol: Refund/support.")]
 
 
-def done[T](directory: Path, action: Callable[[Identity], Awaitable[T]]) -> T:
+def _run_with_identity[T](directory: Path, action: Callable[[Identity], Awaitable[T]]) -> T:
     """Open the identity in `directory`, await `action` against it, and close it."""
     with Identity.open(directory) as identity:
-        return asyncio.run(_awaited(action(identity)))
+        return asyncio.run(_resolve(action(identity)))
 
 
-async def _awaited[T](given: Awaitable[T]) -> T:
-    return await given
+async def _resolve[T](result: Awaitable[T]) -> T:
+    return await result
 
 
 @app.command()
@@ -57,37 +57,37 @@ def create(directory: Directory) -> None:
 @app.command()
 def add(directory: Directory, name: Name) -> None:
     """Add a principal and print its key (shown once)."""
-    print(done(directory, lambda identity: identity.add(name)))
+    print(_run_with_identity(directory, lambda identity: identity.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
     """Rotate a principal's key and print the new key (shown once)."""
-    print(done(directory, lambda identity: identity.rekey(name)))
+    print(_run_with_identity(directory, lambda identity: identity.rekey(name)))
 
 
 @app.command()
 def remove(directory: Directory, name: Name) -> None:
     """Remove a principal and its role bindings."""
-    done(directory, lambda identity: identity.remove(name))
+    _run_with_identity(directory, lambda identity: identity.remove(name))
 
 
 @app.command()
 def bind(directory: Directory, name: Name, role: Role) -> None:
     """Bind a principal to a role."""
-    done(directory, lambda identity: identity.bind(name, role))
+    _run_with_identity(directory, lambda identity: identity.bind(name, role))
 
 
 @app.command()
 def unbind(directory: Directory, name: Name, role: Role) -> None:
     """Unbind a role from a principal."""
-    done(directory, lambda identity: identity.unbind(name, role))
+    _run_with_identity(directory, lambda identity: identity.unbind(name, role))
 
 
 @app.command()
 def principals(directory: Directory) -> None:
     """List all principals and their bound roles."""
-    for one in done(directory, lambda identity: identity.principals()):
+    for one in _run_with_identity(directory, lambda identity: identity.principals()):
         print(" ".join([one.name, *one.roles]))
 
 

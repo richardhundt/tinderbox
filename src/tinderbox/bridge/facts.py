@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tinderbox.knowledge import Change, Join, Merge, Ontology, Ref
 
 
-class BadFacts(ValueError):
+class InvalidFactsError(ValueError):
     """Raised when declared message facts do not conform to the protocols or ontology."""
 
 
@@ -85,55 +85,55 @@ class Facts(BaseModel):
     by_protocol: dict[str, dict[str, list[Fact]]] = {}
 
     @classmethod
-    def of(cls, given: Mapping[str, Any]) -> Facts:
-        """Validate and construct ``Facts`` from *given* in deployment-file mapping format."""
-        return cls.model_validate({"by_protocol": given})
+    def from_mapping(cls, mapping: Mapping[str, Any]) -> Facts:
+        """Validate and construct ``Facts`` from *mapping* in deployment-file mapping format."""
+        return cls.model_validate({"by_protocol": mapping})
 
-    def of_message(self, protocol: str, message: str) -> list[Fact]:
+    def for_message(self, protocol: str, message: str) -> list[Fact]:
         """Return the declared facts for *message* in *protocol*, or an empty list."""
         return self.by_protocol.get(protocol, {}).get(message, [])
 
-    def check(self, protocols: Iterable[Protocol], ontology: Ontology) -> None:
+    def validate(self, protocols: Iterable[Protocol], ontology: Ontology) -> None:
         """Validate all fact declarations against *protocols* and *ontology*.
 
         Raises:
-            BadFacts: If any referenced protocol, message, bound parameter, entity
+            InvalidFactsError: If any referenced protocol, message, bound parameter, entity
                 type, property, or relationship is missing or invalid (including
                 assigning the identity property inside ``set``).
         """
         known = {protocol.name: protocol for protocol in protocols}
         for name, by_message in self.by_protocol.items():
             if name not in known:
-                raise BadFacts(f"there is no protocol '{name}': the protocols are {', '.join(known) or 'none'}")
+                raise InvalidFactsError(f"there is no protocol '{name}': the protocols are {', '.join(known) or 'none'}")
             messages = {message.name: message for message in known[name].messages}
             for message, facts in by_message.items():
                 if message not in messages:
-                    raise BadFacts(f"'{message}' is no message of protocol '{name}'")
+                    raise InvalidFactsError(f"'{message}' is no message of protocol '{name}'")
                 bound = {parameter.name for parameter in messages[message].parameters if parameter.adornment is not Adornment.NIL}
-                where = f"{name}.{message}"
+                location = f"{name}.{message}"
                 for fact in facts:
-                    self._check(fact, where, bound, ontology)
+                    self._validate_fact(fact, location, bound, ontology)
 
-    def _check(self, fact: Fact, where: str, bound: set[str], ontology: Ontology) -> None:
+    def _validate_fact(self, fact: Fact, location: str, bound: set[str], ontology: Ontology) -> None:
         def parameter(named: str) -> None:
             if named not in bound:
-                raise BadFacts(f"{where} has no value for '{named}': a fact is made from a parameter that the message binds, and it binds {', '.join(sorted(bound))}")
+                raise InvalidFactsError(f"{location} has no value for '{named}': a fact is made from a parameter that the message binds, and it binds {', '.join(sorted(bound))}")
 
         def entity_type(label: str) -> Any:
             found = next((one for one in ontology.entity_types if one.label == label), None)
             if found is None:
-                raise BadFacts(f"{where}: the ontology has no entity type '{label}'")
+                raise InvalidFactsError(f"{location}: the ontology has no entity type '{label}'")
             return found
 
         if isinstance(fact, EntityFact):
-            described = entity_type(fact.entity)
+            schema = entity_type(fact.entity)
             parameter(fact.id)
             for name, named in fact.set.items():
                 parameter(named)
-                if described.named(name) is None:
-                    raise BadFacts(f"{where}: '{name}' is not a property of '{fact.entity}'")
-                if name == described.identity.name:
-                    raise BadFacts(f"{where}: '{name}' is the identity of '{fact.entity}', which 'id' gives")
+                if schema.get_property(name) is None:
+                    raise InvalidFactsError(f"{location}: '{name}' is not a property of '{fact.entity}'")
+                if name == schema.identity.name:
+                    raise InvalidFactsError(f"{location}: '{name}' is the identity of '{fact.entity}', which 'id' gives")
             return
         (source, source_id), (target, target_id) = fact.ends()
         for label in (source, target):
@@ -141,12 +141,12 @@ class Facts(BaseModel):
         for named in (source_id, target_id):
             parameter(named)
         if not ontology.joins(source, fact.link, target):
-            raise BadFacts(f"{where}: no relationship '{fact.link}' joins a {source} to a {target}")
+            raise InvalidFactsError(f"{location}: no relationship '{fact.link}' joins a {source} to a {target}")
 
     def changes(self, protocol: str, message: str, values: Mapping[str, Any], ontology: Ontology) -> list[Change]:
         """Build knowledge base ``Change`` operations for *message* of *protocol* using parameter *values*."""
         made: list[Change] = []
-        for fact in self.of_message(protocol, message):
+        for fact in self.for_message(protocol, message):
             if isinstance(fact, EntityFact):
                 identity = ontology.entity_type(fact.entity).identity.name
                 properties = {identity: values[fact.id], **{name: values[named] for name, named in fact.set.items()}}

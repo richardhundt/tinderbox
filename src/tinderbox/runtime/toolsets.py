@@ -33,7 +33,7 @@ class Toolsets:
         Validates every role before mutating state.
 
         Raises:
-            UnknownRole: If any role in `roles` is unknown to the runtime (no
+            UnknownRoleError: If any role in `roles` is unknown to the runtime (no
                 role receives `toolset`).
         """
         names = list(dict.fromkeys(roles))
@@ -51,7 +51,7 @@ class Toolsets:
         """Return the toolsets currently offered to `role`, in offer order.
 
         Raises:
-            UnknownRole: If `role` is unknown to the runtime.
+            UnknownRoleError: If `role` is unknown to the runtime.
         """
         self.runtime.role(role)
         return list(self._offered.get(role, []))

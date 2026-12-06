@@ -21,8 +21,8 @@ from tinderbox.actors import TurnContext
 from firebox import BadEntry, Entry, Kernel, load, NotActive, NotProvided, patched, plugins
 from tinderbox.knowledge import Ontology
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import Runtime, Toolsets, UnknownRole
-from tinderbox.service import KnowledgeService, RoleGone
+from tinderbox.runtime import Runtime, Toolsets
+from tinderbox.service import KnowledgeService, RoleRemovedError
 from tinderbox.tools import KnowledgeTools
 
 ROOT = Path(__file__).resolve().parents[2]

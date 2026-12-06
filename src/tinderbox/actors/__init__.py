@@ -14,12 +14,12 @@ Human-driven roles (HTML forms)::
 LLM-backed roles (Pydantic AI agent harness)::
 
     support = AgentActor(protocol, model, tools=[...], prompts=Prompts(...))
-    await support(turn)                               # returns a Transaction or raises NoMessage
+    await support(turn)                               # returns a Transaction or raises NoMessageError
 
 Decision-model-backed roles (discrete choice only)::
 
     triage = DecisionActor(protocol, model, "triage", ontology={...}, threshold=0.6)
-    await triage(turn)                                # returns a Transaction or raises Undecided
+    await triage(turn)                                # returns a Transaction or raises UndecidedError
 
 ``TRANSIENT`` and ``PERMANENT`` classify model-actor exception types for
 dispatcher retry policies.
@@ -35,17 +35,18 @@ from tinderbox.actors.agent import AgentActor, ClosedToolset
 from tinderbox.actors.decision import DecisionActor
 from tinderbox.actors.form import form, transaction
 from tinderbox.actors.observing import REFUSED, AgUi, Observe
-from tinderbox.actors.model import PERMANENT, TRANSIENT, ModelActor, NoMessage, Offer, Supply, TurnContext, Undecided, Unsure
+from tinderbox.actors.model import PERMANENT, TRANSIENT, LowConfidenceError, ModelActor, NoMessageError, Offer, Supply, TurnContext, UndecidedError
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, checked, kind, nullable, template_of
+from tinderbox.actors.turns import Turn, describe_schema, is_nullable, template_of, validate_turn
 
 __all__ = [
     "AgUi",
     "AgentActor",
     "ClosedToolset",
     "DecisionActor",
+    "LowConfidenceError",
     "ModelActor",
-    "NoMessage",
+    "NoMessageError",
     "Observe",
     "Offer",
     "PERMANENT",
@@ -55,12 +56,11 @@ __all__ = [
     "TRANSIENT",
     "Turn",
     "TurnContext",
-    "Undecided",
-    "Unsure",
-    "checked",
+    "UndecidedError",
+    "describe_schema",
     "form",
-    "kind",
-    "nullable",
+    "is_nullable",
     "template_of",
     "transaction",
+    "validate_turn",
 ]

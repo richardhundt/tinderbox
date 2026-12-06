@@ -6,7 +6,7 @@ each exception class to an HTTP status code with a uniform JSON payload::
 
     {"error": "<ExceptionClassName>", "why": "<message>"}
 
-``DoesNotFit`` responses also include a ``"misfits"`` field listing validation
+``OntologyMigrationError`` responses also include a ``"misfits"`` field listing validation
 failures.
 """
 
@@ -14,32 +14,31 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from flint.model.models import RuleBroken
 
-from tinderbox.gate import UnknownRole
-from tinderbox.identity import NameTaken, NotSignedIn, RoleNeeded, UnknownPrincipal
-from tinderbox.knowledge import DoesNotFit, NotFound, QueryParseError, QueryValidationError
-from tinderbox.runtime import UnknownConsumer
-from tinderbox.runtime import UnknownRole as NoSuchRole
+from tinderbox.gate import UnknownRoleError as GateRoleError
+from tinderbox.identity import AuthenticationError, PrincipalExistsError, RoleRequiredError, UnknownPrincipalError
+from tinderbox.knowledge import NotFoundError, OntologyMigrationError, QueryParseError, QueryValidationError
+from tinderbox.runtime import UnknownConsumerError, UnknownRoleError
 
 
-class NotThere(LookupError):
+class ResourceNotFoundError(LookupError):
     """Raised when a requested resource (such as a turn, record, or parked turn)
     does not exist, typically after a service lookup returns ``None``."""
 
 STATUS: list[tuple[type[Exception], int]] = [
-    (NotSignedIn, 401),  # no good key, no good token
-    (PermissionError, 403),  # the scopes do not allow it; the principal may not act in the role; the role is gone, or is no role of a protocol here
-    (NotFound, 404),
-    (NotThere, 404),
-    (NoSuchRole, 404),  # an operator named a role that the runtime does not have
-    (UnknownConsumer, 404),  # an operator named a consumer that is not attached
-    (UnknownRole, 404),
-    (UnknownPrincipal, 404),
-    (NameTaken, 409),
-    (RoleNeeded, 400),
+    (AuthenticationError, 401),  # Invalid credentials or bearer token
+    (PermissionError, 403),  # Missing scope, unbound role, removed role, or unknown protocol role
+    (NotFoundError, 404),
+    (ResourceNotFoundError, 404),
+    (UnknownRoleError, 404),  # Role not registered in the runtime
+    (UnknownConsumerError, 404),  # Consumer not attached to the runtime
+    (GateRoleError, 404),
+    (UnknownPrincipalError, 404),
+    (PrincipalExistsError, 409),
+    (RoleRequiredError, 400),
     (QueryParseError, 400),
     (QueryValidationError, 400),
-    (RuleBroken, 422),  # a protocol document that the loader refuses
-    (ValueError, 422),  # what was sent does not fit: the ontology, the form of a scope, a name
+    (RuleBroken, 422),  # Protocol document rejected by the loader
+    (ValueError, 422),  # Invalid payload, ontology mismatch, malformed scope, or invalid name
 ]
 """Mapping of exception classes to HTTP status codes.
 
@@ -49,10 +48,10 @@ in its method resolution order takes precedence.
 
 
 def body(error: Exception) -> dict[str, object]:
-    said: dict[str, object] = {"error": type(error).__name__, "why": str(error)}
-    if isinstance(error, DoesNotFit):
-        said["misfits"] = error.misfits
-    return said
+    payload: dict[str, object] = {"error": type(error).__name__, "why": str(error)}
+    if isinstance(error, OntologyMigrationError):
+        payload["misfits"] = error.misfits
+    return payload
 
 
 def install(app: FastAPI) -> None:

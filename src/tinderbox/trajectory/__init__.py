@@ -12,7 +12,7 @@ Core concepts:
       enactment entry keys.
     - **Run** (`Run`): one dispatch attempt of a turn; retrying a failed turn
       creates a subsequent run.
-    - **Event** (`Kept`): a JSON-serialized AG-UI event. The store synthesizes
+    - **Event** (`StoredEvent`): a JSON-serialized AG-UI event. The store synthesizes
       run-lifecycle events (`RUN_STARTED`, `RUN_FINISHED`, `RUN_ERROR`) and
       persists all other events verbatim.
 
@@ -25,7 +25,7 @@ AG-UI event models. `Trajectories` is the storage port and `SqliteTrajectories`
 is its SQLite implementation. See `docs/trajectory.md` for storage rules.
 """
 
-from tinderbox.trajectory.port import CUT, Kept, Run, Trajectories, TurnName
-from tinderbox.trajectory.sqlite import NotTrajectories, SqliteTrajectories
+from tinderbox.trajectory.port import CUT, Run, StoredEvent, Trajectories, TurnName
+from tinderbox.trajectory.sqlite import InvalidTrajectoryStoreError, SqliteTrajectories
 
-__all__ = ["CUT", "Kept", "NotTrajectories", "Run", "SqliteTrajectories", "Trajectories", "TurnName"]
+__all__ = ["CUT", "InvalidTrajectoryStoreError", "Run", "SqliteTrajectories", "StoredEvent", "Trajectories", "TurnName"]

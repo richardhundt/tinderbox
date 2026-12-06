@@ -36,7 +36,7 @@ from pydantic_ai.models.decision import (
 from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.providers.system_one import SystemOneProvider
 
-from tinderbox.actors import PERMANENT, TRANSIENT, DecisionActor, Prompts, Undecided, Unsure
+from tinderbox.actors import PERMANENT, TRANSIENT, DecisionActor, LowConfidenceError, Prompts, UndecidedError
 from tinderbox.host import Dispatcher, Host, RetryPolicy
 from tinderbox.log import SqliteLog
 
@@ -195,16 +195,16 @@ async def test_dec_4_only_what_the_model_answered_for_the_message_that_it_picked
 async def test_dec_5_a_pick_with_less_than_the_probability_that_is_asked_for_is_unsure(triage: Protocol) -> None:
     turn = triage_turn(triage)
     # The message.
-    with pytest.raises(Unsure) as raised:
+    with pytest.raises(LowConfidenceError) as raised:
         await DecisionActor(triage, Scripted({**ROUTE, "message": ("Route", 0.55)}), "triage", threshold=0.6)(turn)
     assert raised.value.question == "message" and raised.value.probabilities == pytest.approx({"Route": 0.55, "Close": 0.45})
     assert str(raised.value) == "'triage' is undecided: its answer to 'message' has the probability 0.55, and 0.60 is asked for"
     # A value.
-    with pytest.raises(Unsure) as raised:
+    with pytest.raises(LowConfidenceError) as raised:
         await DecisionActor(triage, Scripted({**ROUTE, "Route.queue": ("billing", 0.4)}), "triage", threshold=0.6)(turn)
     assert raised.value.question == "Route.queue"
     # Yes or no: the probability of the answer that is taken, whichever it is.
-    with pytest.raises(Unsure) as raised:
+    with pytest.raises(LowConfidenceError) as raised:
         await DecisionActor(triage, Scripted({**ROUTE, "Route.urgent": 0.45}), "triage", threshold=0.6)(turn)
     assert raised.value.question == "Route.urgent" and raised.value.probabilities == pytest.approx({"true": 0.45, "false": 0.55})
     assert (await DecisionActor(triage, Scripted({**ROUTE, "Route.urgent": 0.3}), "triage", threshold=0.6)(turn))["out"]["urgent"] is False
@@ -280,9 +280,9 @@ async def test_dec_8_a_deployment_changes_the_state_and_the_questions_and_edits_
 
 async def test_dec_9_an_answer_that_does_not_fit_and_a_choice_that_the_engine_does_not_accept_are_undecided(triage: Protocol) -> None:
     turn = triage_turn(triage)
-    with pytest.raises(Undecided, match="the answer to 'Route.queue' does not fit its question"):
+    with pytest.raises(UndecidedError, match="the answer to 'Route.queue' does not fit its question"):
         await DecisionActor(triage, Scripted({**ROUTE, "Route.queue": "sales"}), "triage")(turn)
-    with pytest.raises(Undecided, match="the answer to 'message' does not fit its question"):
+    with pytest.raises(UndecidedError, match="the answer to 'message' does not fit its question"):
         await DecisionActor(triage, Scripted({**ROUTE, "message": "Escalate"}), "triage")(turn)
     # An answer of another kind than its question.
 
@@ -290,14 +290,14 @@ async def test_dec_9_an_answer_that_does_not_fit_and_a_choice_that_the_engine_do
         async def decide(self, request: DecisionRequest, model_settings: DecisionModelSettings) -> DecisionResponse:
             return DecisionResponse(answers={name: NoulAnswer(noul=0.9) for name in request.questions}, model_name="scripted")
 
-    with pytest.raises(Undecided, match="the answer to 'message' does not fit its question"):
+    with pytest.raises(UndecidedError, match="the answer to 'message' does not fit its question"):
         await DecisionActor(triage, YesToAll(), "triage")(turn)
     # A turn whose record is not the one that its templates are of: the engine refuses what the model chose.
     blank = Engine(triage).initial_record({})
-    with pytest.raises(Undecided, match="'triage' is undecided: the engine does not accept what it chose: ") as raised:
+    with pytest.raises(UndecidedError, match="'triage' is undecided: the engine does not accept what it chose: ") as raised:
         other: Any = {**turn, "record": blank}
         await DecisionActor(triage, Scripted(ROUTE), "triage")(other)
-    assert not isinstance(raised.value, Unsure)
+    assert not isinstance(raised.value, LowConfidenceError)
     with pytest.raises(ValueError, match="a turn: "):
         nobody: Any = {**turn, "role": "nobody"}
         await DecisionActor(triage, Scripted(), "triage")(nobody)
@@ -408,7 +408,7 @@ async def test_dec_11_the_tickets_are_sorted_by_the_dispatcher_and_an_unsure_tur
         first, second = [asked async for asked in run]
     assert first["submitted"] is not None and first["submitted"]["outcome"].get("out") == {"reason": "spam", "tone": "calm"}
     # A decision model gives the same answer for the same state: an unsure turn is permanent, and a person is told.
-    assert second["failed"] is not None and (second["failed"]["error"], second["failed"]["kind"], second["failed"]["again"]) == ("Unsure", "permanent", None)
+    assert second["failed"] is not None and (second["failed"]["error"], second["failed"]["kind"], second["failed"]["retry_after"]) == ("LowConfidenceError", "permanent", None)
     assert [(one["keys"], one["reason"], one["attempts"]) for one in told] == [({"ticket": "T-2"}, "permanent", 1)]
     assert "its answer to 'message' has the probability 0.52, and 0.60 is asked for" in told[0]["why"]
     # The first ticket is done; the second waits, parked, in the log.

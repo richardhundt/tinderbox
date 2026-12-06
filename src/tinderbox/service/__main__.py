@@ -41,14 +41,14 @@ def _read(file: Path) -> Any:
     return json.loads(file.read_text(encoding="utf-8"))
 
 
-def done[T](directory: Path, action: Callable[[Administration], Awaitable[T]]) -> T:
+def _run_with_service[T](directory: Path, action: Callable[[Administration], Awaitable[T]]) -> T:
     """Open the deployment in `directory`, await `action` via `administration`, and close it."""
     with KnowledgeService.open(directory) as service:
-        return asyncio.run(_awaited(action(service.administration)))
+        return asyncio.run(_resolve(action(service.administration)))
 
 
-async def _awaited[T](given: Awaitable[T]) -> T:
-    return await given
+async def _resolve[T](result: Awaitable[T]) -> T:
+    return await result
 
 
 @app.command()
@@ -67,44 +67,44 @@ def show_ontology(directory: Directory) -> None:
 @app.command()
 def replace(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the new ontology, as JSON.")]) -> None:
     """Replace the ontology from a JSON file if existing data conforms to it."""
-    done(directory, lambda admin: admin.replace_ontology(Ontology.model_validate(_read(file))))
+    _run_with_service(directory, lambda admin: admin.replace_ontology(Ontology.model_validate(_read(file))))
 
 
 @app.command()
 def load(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the protocol's document.")]) -> None:
     """Load a protocol document so its roles can hold grants."""
-    print(done(directory, lambda admin: admin.load(_read(file))))
+    print(_run_with_service(directory, lambda admin: admin.load(_read(file))))
 
 
 @app.command()
 def forget(directory: Directory, protocol: Annotated[str, typer.Argument(help="The name of the protocol.")]) -> None:
     """Unregister all roles of a protocol."""
-    done(directory, lambda admin: admin.forget(protocol))
+    _run_with_service(directory, lambda admin: admin.forget(protocol))
 
 
 @app.command()
 def roles(directory: Directory) -> None:
     """List all loaded protocol roles."""
-    for role in done(directory, lambda admin: admin.roles()):
+    for role in _run_with_service(directory, lambda admin: admin.roles()):
         print(role)
 
 
 @app.command()
 def grant(directory: Directory, role: Role, scope: Scope) -> None:
     """Grant a noun:verb scope to a role."""
-    done(directory, lambda admin: admin.grant(role, scope))
+    _run_with_service(directory, lambda admin: admin.grant(role, scope))
 
 
 @app.command()
 def revoke(directory: Directory, role: Role, scope: Scope) -> None:
     """Revoke a scope from a role."""
-    done(directory, lambda admin: admin.revoke(role, scope))
+    _run_with_service(directory, lambda admin: admin.revoke(role, scope))
 
 
 @app.command()
 def grants(directory: Directory) -> None:
     """List all role grants."""
-    for role, scopes in done(directory, lambda admin: admin.grants()).items():
+    for role, scopes in _run_with_service(directory, lambda admin: admin.grants()).items():
         for scope in scopes:
             print(f"{role} {scope}")
 
@@ -112,44 +112,44 @@ def grants(directory: Directory) -> None:
 @app.command()
 def stale(directory: Directory) -> None:
     """List grants no longer backed by loaded protocols or the ontology."""
-    for role, scope in done(directory, lambda admin: admin.stale()):
+    for role, scope in _run_with_service(directory, lambda admin: admin.stale()):
         print(f"{role} {scope}")
 
 
 @app.command()
 def add(directory: Directory, name: Name) -> None:
     """Add a principal and print its key (shown once)."""
-    print(done(directory, lambda admin: admin.add(name)))
+    print(_run_with_service(directory, lambda admin: admin.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
     """Rotate a principal's key and print the new key (shown once)."""
-    print(done(directory, lambda admin: admin.rekey(name)))
+    print(_run_with_service(directory, lambda admin: admin.rekey(name)))
 
 
 @app.command()
 def remove(directory: Directory, name: Name) -> None:
     """Remove a principal and its role bindings."""
-    done(directory, lambda admin: admin.remove(name))
+    _run_with_service(directory, lambda admin: admin.remove(name))
 
 
 @app.command()
 def bind(directory: Directory, name: Name, role: Role) -> None:
     """Bind a principal to a role."""
-    done(directory, lambda admin: admin.bind(name, role))
+    _run_with_service(directory, lambda admin: admin.bind(name, role))
 
 
 @app.command()
 def unbind(directory: Directory, name: Name, role: Role) -> None:
     """Unbind a role from a principal."""
-    done(directory, lambda admin: admin.unbind(name, role))
+    _run_with_service(directory, lambda admin: admin.unbind(name, role))
 
 
 @app.command()
 def principals(directory: Directory) -> None:
     """List all principals and their bound roles."""
-    for one in done(directory, lambda admin: admin.principals()):
+    for one in _run_with_service(directory, lambda admin: admin.principals()):
         print(" ".join([one.name, *one.roles]))
 
 

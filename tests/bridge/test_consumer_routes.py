@@ -16,7 +16,7 @@ from flint.engine import Engine
 from test_bridge_plugin import shop
 
 from tinderbox.bridge import Bridge
-from tinderbox.gate import Gate, UnknownNoun
+from tinderbox.gate import Gate, UnknownNounError
 from firebox import Entry, Kernel, plugins
 from tinderbox.log import Log
 from tinderbox.rest import RestApp
@@ -86,12 +86,12 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
                 ("POST", "/consumers/returns-to-shop/rewind", {"offset": 0}, "runtime.consumers:write"),
             ):
                 refused = await client.request(method, path, headers=alice, json=sent)
-                assert refused.status_code == 403 and refused.json()["error"] == "Refused" and refused.json()["why"].endswith(f"it takes {takes}"), (method, path)
+                assert refused.status_code == 403 and refused.json()["error"] == "PermissionDeniedError" and refused.json()["why"].endswith(f"it takes {takes}"), (method, path)
                 assert (await client.request(method, path, json=sent)).status_code == 401, (method, path)
             # The gate of the knowledge server is the one that is asked, and it is told of the runtime's nouns: a
             # grant on a noun that the runtime has not is refused, over HTTP too.
             assert kernel.get(Gate) is service.gate and service.gate.owned["runtime"] == {"log", "parked", "consumers"}
-            with pytest.raises(UnknownNoun, match="'runtime.parkd' of 'runtime.parkd:read' is not a noun of 'runtime': it has consumers, log, parked"):
+            with pytest.raises(UnknownNounError, match="'runtime.parkd' of 'runtime.parkd:read' is not a noun of 'runtime': it has consumers, log, parked"):
                 await service.administration.grant("operator", "runtime.parkd:read")
 
             # Two returns run to their end: the bridge has come to the end of the log, and nothing is set aside.
@@ -107,7 +107,7 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
             [shown] = await consumers()
             aside = [one["offset"] for one in shown["set_aside"]]
             assert shown["offset"] == shown["end"] == log.end() and len(aside) > 0 and all(end <= offset < log.end() for offset in aside)
-            assert all(one["error"] == "Refused" and "Return:write" in one["why"] for one in shown["set_aside"])
+            assert all(one["error"] == "PermissionDeniedError" and "Return:write" in one["why"] for one in shown["set_aside"])
             # A retry while the scope is still gone applies nothing, and says what stays.
             again = await client.post("/consumers/returns-to-shop/retry", headers=olga)
             assert again.status_code == 200 and again.json()["applied"] == [] and [one["offset"] for one in again.json()["set_aside"]] == aside
@@ -136,7 +136,7 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
             # A name that no consumer has: 404, in the runtime's words.
             for path, sent in (("/consumers/bridge/retry", None), ("/consumers/bridge/rewind", {"offset": 0})):
                 missing = await client.post(path, headers=olga, json=sent)
-                assert missing.status_code == 404 and missing.json() == {"error": "UnknownConsumer", "why": "there is no consumer 'bridge': the consumers are returns-to-shop"}
+                assert missing.status_code == 404 and missing.json() == {"error": "UnknownConsumerError", "why": "there is no consumer 'bridge': the consumers are returns-to-shop"}
 
             # What a role holds is asked at each request.  With the scope to write taken, the operator still sees and no longer rewinds.
             await service.administration.revoke("operator", "runtime.consumers:write")
@@ -148,7 +148,7 @@ async def test_consumer_4_over_http_an_operator_sees_the_bridge_and_has_it_retry
             routes = {"/consumers": "get", "/consumers/{name}/retry": "post", "/consumers/{name}/rewind": "post"}
             for path, method in routes.items():
                 assert spec["paths"][path][method]["security"] == [{"OAuth2PasswordBearer": []}] and spec["paths"][path][method]["tags"] == ["consumers"], path
-            for name in ("ConsumerAnswer", "SetAsideAnswer", "RetriedAnswer", "Rewind"):
+            for name in ("ConsumerResponse", "SetAsideResponse", "RetryResponse", "Rewind"):
                 assert name in spec["components"]["schemas"], name
             assert "204" in spec["paths"]["/consumers/{name}/rewind"]["post"]["responses"]
     # Unmounted: the bridge is no consumer of the runtime any more.

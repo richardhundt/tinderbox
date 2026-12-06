@@ -67,52 +67,54 @@ class AgUi:
     """Translates Pydantic AI run requests and responses into AG-UI events.
 
     Subclass hooks:
-        Each event category has a dedicated method (``started``, ``finished``,
-        ``asked``, ``answered``, ``text``, ``thought``, ``called``, ``result``,
-        ``refused``, ``identifier``) so subclasses can customize reporting.
+        Each event category has a dedicated method (``step_started``,
+        ``step_finished``, ``request_events``, ``response_events``,
+        ``text_events``, ``reasoning_events``, ``tool_call_events``,
+        ``tool_result_event``, ``rejection_event``, ``identifier``) so
+        subclasses can customize reporting.
     """
 
-    def started(self, step: str, instructions: str = "") -> list[BaseEvent]:
+    def step_started(self, step: str, instructions: str = "") -> list[BaseEvent]:
         """Return step-start and system-instruction events for ``step`` (``"work"`` or ``"decide"``)."""
-        return [StepStartedEvent(step_name=step), *self.text("system", instructions)]
+        return [StepStartedEvent(step_name=step), *self.text_events("system", instructions)]
 
-    def finished(self, step: str) -> list[BaseEvent]:
+    def step_finished(self, step: str) -> list[BaseEvent]:
         """Return the step-finished event for ``step``, regardless of how it terminated."""
         return [StepFinishedEvent(step_name=step)]
 
-    def asked(self, request: ModelRequest) -> list[BaseEvent]:
+    def request_events(self, request: ModelRequest) -> list[BaseEvent]:
         """Translate a ``ModelRequest`` (user prompt, tool returns, and retry feedback) into AG-UI events."""
         events: list[BaseEvent] = []
         for part in request.parts:
             if isinstance(part, UserPromptPart):
-                events += self.text("user", part.content if isinstance(part.content, str) else str(part.content))
+                events += self.text_events("user", part.content if isinstance(part.content, str) else str(part.content))
             elif isinstance(part, ToolReturnPart):
-                events += self.result(part.tool_call_id, part.model_response_str())
+                events += self.tool_result_event(part.tool_call_id, part.model_response_str())
             elif isinstance(part, RetryFeedbackPart):
-                events += self.refused(part.model_response())
+                events += self.rejection_event(part.model_response())
             elif isinstance(part, RetryPromptPart):
-                # What Pydantic AI had before it told the two apart: a retry of no tool call is a refused answer.
-                events += self.refused(part.model_response()) if part.tool_name is None else self.result(part.tool_call_id, part.model_response())
+                # Legacy Pydantic AI retry part: a retry without a tool_name represents a rejected output.
+                events += self.rejection_event(part.model_response()) if part.tool_name is None else self.tool_result_event(part.tool_call_id, part.model_response())
         return events
 
-    def answered(self, response: ModelResponse) -> list[BaseEvent]:
+    def response_events(self, response: ModelResponse) -> list[BaseEvent]:
         """Translate a ``ModelResponse`` (assistant text, reasoning, and tool calls) into AG-UI events."""
         events: list[BaseEvent] = []
         for part in response.parts:
             if isinstance(part, TextPart):
-                events += self.text("assistant", part.content)
+                events += self.text_events("assistant", part.content)
             elif isinstance(part, ThinkingPart):
-                events += self.thought(part.content)
+                events += self.reasoning_events(part.content)
             elif isinstance(part, ToolCallPart):
-                events += self.called(part)
+                events += self.tool_call_events(part)
         return events
 
-    def text(self, role: Literal["system", "user", "assistant"], text: str) -> list[BaseEvent]:
+    def text_events(self, role: Literal["system", "user", "assistant"], text: str) -> list[BaseEvent]:
         """Wrap a complete non-empty message string as start, content, and end AG-UI events."""
         message = self.identifier()
         return [TextMessageStartEvent(message_id=message, role=role), TextMessageContentEvent(message_id=message, delta=text), TextMessageEndEvent(message_id=message)] if text else []
 
-    def thought(self, text: str) -> list[BaseEvent]:
+    def reasoning_events(self, text: str) -> list[BaseEvent]:
         """Wrap a non-empty model reasoning string as AG-UI reasoning lifecycle events."""
         message = self.identifier()
         if not text:
@@ -125,7 +127,7 @@ class AgUi:
             ReasoningEndEvent(message_id=message),
         ]
 
-    def called(self, call: ToolCallPart) -> list[BaseEvent]:
+    def tool_call_events(self, call: ToolCallPart) -> list[BaseEvent]:
         """Translate a ``ToolCallPart`` and its arguments into AG-UI tool-call lifecycle events."""
         arguments = call.args if isinstance(call.args, str) else json.dumps(call.args or {}, ensure_ascii=False)
         return [
@@ -134,11 +136,11 @@ class AgUi:
             ToolCallEndEvent(tool_call_id=call.tool_call_id),
         ]
 
-    def result(self, call: str, content: str) -> list[BaseEvent]:
+    def tool_result_event(self, call: str, content: str) -> list[BaseEvent]:
         """Return a ``ToolCallResultEvent`` for a tool return value or failure message."""
         return [ToolCallResultEvent(message_id=self.identifier(), tool_call_id=call, content=content, role="tool")]
 
-    def refused(self, why: str) -> list[BaseEvent]:
+    def rejection_event(self, why: str) -> list[BaseEvent]:
         """Return a ``REFUSED`` custom event carrying the rejection feedback sent to the model."""
         return [CustomEvent(name=REFUSED, value={"why": why})]
 

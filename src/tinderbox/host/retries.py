@@ -32,7 +32,7 @@ class RetryPolicy:
             invocation (must be >= 1).
         delay: Base backoff delay in seconds before the second attempt (>= 0).
         factor: Multiplier applied to the backoff after each subsequent failure (>= 1).
-        longest: Upper bound on retry backoff in seconds (>= ``delay``).
+        max_delay: Upper bound on retry backoff in seconds (>= ``delay``).
     """
 
     transient: tuple[type[Exception], ...] = ()
@@ -40,13 +40,13 @@ class RetryPolicy:
     attempts: int = 5
     delay: float = 1.0
     factor: float = 2.0
-    longest: float = 60.0
+    max_delay: float = 60.0
 
     def __post_init__(self) -> None:
         if self.attempts < 1:
             raise ValueError("a retry policy: an actor is asked once or more")
-        if self.delay < 0 or self.factor < 1 or self.longest < self.delay:
-            raise ValueError("a retry policy: the delay is 0 or more, the factor 1 or more, and the longest wait no shorter than the delay")
+        if self.delay < 0 or self.factor < 1 or self.max_delay < self.delay:
+            raise ValueError("a retry policy: the delay is 0 or more, the factor 1 or more, and max_delay no shorter than the delay")
 
     @property
     def failures(self) -> tuple[type[Exception], ...]:
@@ -63,4 +63,4 @@ class RetryPolicy:
 
     def wait(self, attempt: int) -> float:
         """Return backoff seconds before the retry following failed attempt *attempt*."""
-        return min(self.longest, self.delay * self.factor ** (attempt - 1))
+        return min(self.max_delay, self.delay * self.factor ** (attempt - 1))

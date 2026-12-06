@@ -29,6 +29,6 @@ Layer: piece. Imports only the standard library (except the CLI entrypoint
 """
 
 from tinderbox.log.port import Entry, Log, follow
-from tinderbox.log.sqlite import NotALog, SqliteLog
+from tinderbox.log.sqlite import InvalidLogError, SqliteLog
 
-__all__ = ["Entry", "Log", "NotALog", "SqliteLog", "follow"]
+__all__ = ["Entry", "InvalidLogError", "Log", "SqliteLog", "follow"]

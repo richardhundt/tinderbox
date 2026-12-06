@@ -11,7 +11,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
-from tinderbox.log.port import Entry, text_of, whole
+from tinderbox.log.port import Entry, serialize_entry, validate_int
 
 APPLICATION_ID = 0x464C4C47
 """SQLite ``application_id`` identifying a Tinderbox log file (ASCII ``"FLLG"``)."""
@@ -35,7 +35,7 @@ _DURABLE = "PRAGMA synchronous = FULL"
 """SQLite pragma applied to every connection so commits fsync before returning."""
 
 
-class NotALog(Exception):
+class InvalidLogError(Exception):
     """Raised when a file is not a Tinderbox log or has an unsupported format version."""
 
 
@@ -65,17 +65,17 @@ class SqliteLog:
         Raises:
             FileExistsError: If a file already exists at *path*.
         """
-        where = Path(path)
-        with open(where, "x"):
+        file_path = Path(path)
+        with open(file_path, "x"):
             pass
-        connection = cls._connect(where)
+        connection = cls._connect(file_path)
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute(_DURABLE)
         connection.execute("BEGIN")
         for statement in _SCHEMA:
             connection.execute(statement)
         connection.execute("COMMIT")
-        return cls(connection, where, poll)
+        return cls(connection, file_path, poll)
 
     @classmethod
     def open(cls, path: str | os.PathLike[str], *, poll: float = 0.05) -> Self:
@@ -87,33 +87,33 @@ class SqliteLog:
 
         Raises:
             FileNotFoundError: If no file exists at *path*.
-            NotALog: If the file is not a valid Tinderbox log of format ``FORM``.
+            InvalidLogError: If the file is not a valid Tinderbox log of format ``FORM``.
         """
-        where = Path(path)
-        if not where.is_file():
-            raise FileNotFoundError(f"no log at {where}")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"no log at {file_path}")
+        connection = cls._connect(file_path)
         try:
             connection.execute(_DURABLE)
             (application,) = connection.execute("PRAGMA application_id").fetchone()
             (form,) = connection.execute("PRAGMA user_version").fetchone()
         except sqlite3.DatabaseError as error:
             connection.close()
-            raise NotALog(f"{where} is not a log: {error}") from error
+            raise InvalidLogError(f"{file_path} is not a log: {error}") from error
         if application != APPLICATION_ID or form != FORM:
             connection.close()
-            raise NotALog(f"{where} is not a log of form {FORM}")
-        return cls(connection, where, poll)
+            raise InvalidLogError(f"{file_path} is not a log of form {FORM}")
+        return cls(connection, file_path, poll)
 
     @staticmethod
-    def _connect(where: Path) -> sqlite3.Connection:
-        """Open an autocommit SQLite connection to *where* without reading it yet.
+    def _connect(path: Path) -> sqlite3.Connection:
+        """Open an autocommit SQLite connection to *path* without reading it yet.
 
         Uses ``isolation_level=None`` so statements run outside implicit
         transactions unless this class opens one explicitly.
         """
         return sqlite3.connect(
-            f"{where.resolve().as_uri()}?mode=rw",
+            f"{path.resolve().as_uri()}?mode=rw",
             uri=True,
             timeout=30.0,
             isolation_level=None,
@@ -121,7 +121,7 @@ class SqliteLog:
         )
 
     def append(self, value: Any) -> int:
-        text = text_of(value)
+        text = serialize_entry(value)
         with self._changed:
             connection = self._connection
             connection.execute("BEGIN IMMEDIATE")
@@ -137,8 +137,8 @@ class SqliteLog:
         return offset
 
     def read(self, start: int, limit: int) -> list[Entry]:
-        whole("start", start, 0)
-        whole("limit", limit, 1)
+        validate_int("start", start, 0)
+        validate_int("limit", limit, 1)
         with self._changed:
             rows = self._connection.execute(
                 "SELECT offset, value FROM entry WHERE offset >= ? ORDER BY offset LIMIT ?", (start, limit)
@@ -156,7 +156,7 @@ class SqliteLog:
         Appends on this instance wake waiting threads immediately; appends from
         other processes are detected on the next poll (spaced by ``poll`` seconds).
         """
-        whole("offset", offset, 0)
+        validate_int("offset", offset, 0)
         deadline = time.monotonic() + timeout
         with self._changed:
             while True:

@@ -177,7 +177,7 @@ def parse_in_list(raw: str) -> list[str]:
         while i < len(inner) and inner[i] == " ":
             i += 1
         if i < len(inner) and inner[i] == '"':
-            # A value in quotes is taken as it is written: it may hold a comma.
+            # Quoted values are parsed verbatim and may contain commas.
             value, i = parse_quoted(inner, i)
             while i < len(inner) and inner[i] == " ":
                 i += 1
@@ -209,7 +209,7 @@ def _split_top_level(s: str) -> list[str]:
     while i < len(s):
         ch = s[i]
         if ch == '"':
-            # A comma and a parenthesis in a quoted value divide nothing.
+            # Ignore commas and parentheses inside quoted values.
             _, i = parse_quoted(s, i)
             continue
         if ch == "(":
@@ -274,7 +274,7 @@ def parse_logical_group(
             rest = part[dot1 + 1:]
             neg, op, val = parse_filter_value(rest)
             if val.startswith('"'):
-                # In a group a comma divides the conditions, so a value with one is in quotes.
+                # Commas separate conditions inside groups, so values containing commas must be quoted.
                 written = val
                 val, end = parse_quoted(written)
                 if end != len(written):

@@ -22,10 +22,10 @@ from typing import Annotated
 import typer
 
 from tinderbox.log.port import Entry, follow as following
-from tinderbox.log.sqlite import NotALog, SqliteLog
+from tinderbox.log.sqlite import InvalidLogError, SqliteLog
 
 PROGRAM = "python -m tinderbox.log"
-ERRORS = (FileExistsError, FileNotFoundError, NotALog, ValueError)
+ERRORS = (FileExistsError, FileNotFoundError, InvalidLogError, ValueError)
 """Exception types reported as a single-line message on stderr with exit code 1."""
 
 app = typer.Typer(help="A durable list of JSON values.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
@@ -39,7 +39,7 @@ def _print(entries: Iterable[Entry]) -> None:
         print(json.dumps(entry.as_json(), ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
-def _to_the_end(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry]:
+def _iter_entries(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry]:
     """Yield up to *limit* entries starting at *start*, or all existing entries if *limit* is ``None``."""
     left = log.end() - start if limit is None else limit
     while left > 0:
@@ -82,7 +82,7 @@ def end(path: Where) -> None:
 def read(path: Where, start: From = 0, limit: Annotated[int | None, typer.Option(help="At most this many; every entry when left out.")] = None) -> None:
     """Print entries starting from an offset."""
     with SqliteLog.open(path) as log:
-        _print(_to_the_end(log, start, limit))
+        _print(_iter_entries(log, start, limit))
 
 
 @app.command()

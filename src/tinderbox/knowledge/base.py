@@ -21,24 +21,24 @@ from typing import Any, Protocol, Self
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import Change, Delete, Entity, Found, Join, Link, Merge, NotFound, Part, Patch, Put, Ref
-from tinderbox.knowledge.ontology import Ontology, Unfit
+from tinderbox.knowledge.model import Change, Delete, Entity, Join, Link, Merge, NotFoundError, Part, Patch, Put, Ref, SearchHit
+from tinderbox.knowledge.ontology import Ontology, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery
-from tinderbox.knowledge.selection import compiled
+from tinderbox.knowledge.selection import compile_query
 from tinderbox.knowledge.store import AddLink, DropEntity, DropLink, SetEntity, Store, Write
 
 CANDIDATES = 1000
 """Maximum number of candidate property texts examined during a trigram search."""
 
 MISFITS = 20
-"""Maximum number of violations included in a ``DoesNotFit`` error message."""
+"""Maximum number of violations included in an ``OntologyMigrationError`` error message."""
 
 
-class NoOntology(Exception):
+class NoOntologyError(Exception):
     """Raised when opening a store that does not yet contain a persisted ontology."""
 
 
-class DoesNotFit(Unfit):
+class OntologyMigrationError(SchemaViolationError):
     """Raised when existing entities or links violate a replacement ontology.
 
     Attributes:
@@ -65,11 +65,11 @@ class Knowledge(Protocol):
 
     async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]: ...
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]: ...
+    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]: ...
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]: ...
 
-    async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]: ...
+    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]: ...
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None: ...
 
@@ -119,11 +119,11 @@ class KnowledgeBase:
             store: Persistence backend containing an initialized ontology.
 
         Raises:
-            NoOntology: If *store* has no ontology yet (use ``create`` to initialize one).
+            NoOntologyError: If *store* has no ontology yet (use ``create`` to initialize one).
         """
         document = store.ontology()
         if document is None:
-            raise NoOntology("the store has no ontology: KnowledgeBase.create(store, ontology) gives it one")
+            raise NoOntologyError("the store has no ontology: KnowledgeBase.create(store, ontology) gives it one")
         self.ontology = Ontology.model_validate(document)
         self.store = store
 
@@ -147,7 +147,7 @@ class KnowledgeBase:
         ontology and rewritten entities atomically.
 
         Raises:
-            DoesNotFit: If any existing entity or link violates *ontology*;
+            OntologyMigrationError: If any existing entity or link violates *ontology*;
                 nothing is modified.
         """
         await asyncio.to_thread(lambda: self.store.set_ontology(ontology.model_dump(mode="json"), self.refit(ontology)))
@@ -163,7 +163,7 @@ class KnowledgeBase:
             ``Write`` operations to rewrite affected entities.
 
         Raises:
-            DoesNotFit: If any entity or link does not conform to *ontology*.
+            OntologyMigrationError: If any entity or link does not conform to *ontology*.
         """
         same = {one.label for one in ontology.entity_types if one in self.ontology.entity_types} if ontology.enumerations == self.ontology.enumerations else set()
         writes: list[Write] = []
@@ -174,8 +174,8 @@ class KnowledgeBase:
             try:
                 write = self._set(ontology, ref.type, self.store.entity(ref) or {})
                 if write.ref != ref:
-                    raise Unfit(f"its identity would be '{write.ref.id}'")
-            except Unfit as error:
+                    raise SchemaViolationError(f"its identity would be '{write.ref.id}'")
+            except SchemaViolationError as error:
                 misfits.append(f"{ref.type} '{ref.id}': {error}")
             else:
                 writes.append(write)
@@ -183,7 +183,7 @@ class KnowledgeBase:
             if not ontology.joins(link.source.type, link.type, link.target.type):
                 misfits.append(f"no relationship '{link.type}' joins a {link.source.type} to a {link.target.type}, and {link.source.id} is joined to {link.target.id}")
         if len(misfits) > 0:
-            raise DoesNotFit(misfits)
+            raise OntologyMigrationError(misfits)
         return writes
 
     # -- reads -------------------------------------------------------------------------
@@ -192,13 +192,13 @@ class KnowledgeBase:
         """Return the entity identified by *type* and *id*.
 
         Raises:
-            Unfit: If *type* is not defined in the ontology.
-            NotFound: If no matching entity exists.
+            SchemaViolationError: If *type* is not defined in the ontology.
+            NotFoundError: If no matching entity exists.
         """
         self.ontology.entity_type(type)
         properties = await asyncio.to_thread(self.store.entity, Ref(type=type, id=id))
         if properties is None:
-            raise NotFound(f"there is no {type} '{id}'")
+            raise NotFoundError(f"there is no {type} '{id}'")
         return Entity(type=type, id=id, properties=properties)
 
     async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
@@ -206,7 +206,7 @@ class KnowledgeBase:
 
         If *query* is ``None``, returns the first 50 entities ordered by id.
         """
-        selection = compiled(self.ontology, type, query if query is not None else ParsedQuery())
+        selection = compile_query(self.ontology, type, query if query is not None else ParsedQuery())
         rows = await asyncio.to_thread(self.store.entities, selection)
         chosen = selection.select
         return [
@@ -214,7 +214,7 @@ class KnowledgeBase:
             for ref, properties in rows
         ]
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
+    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]:
         """Search text properties by trigram overlap and return matches ranked best-first.
 
         Matching is case-insensitive with diacritics stripped. A score of ``1.0``
@@ -224,10 +224,10 @@ class KnowledgeBase:
             text: Search string (must fold to at least three characters).
             type: Optional entity type label to restrict results.
             limit: Maximum number of matches to return.
-            least: Minimum trigram overlap fraction required to include a match.
+            min_score: Minimum trigram overlap fraction required to include a match.
 
         Raises:
-            Unfit: If *type* is given and not in the ontology.
+            SchemaViolationError: If *type* is given and not in the ontology.
             ValueError: If *text* folds to fewer than three characters.
         """
         if type is not None:
@@ -239,10 +239,10 @@ class KnowledgeBase:
         best: dict[Ref, float] = {}
         for candidate in candidates:
             score = self.score(wanted, candidate.text)
-            if score >= least and score > best.get(candidate.ref, 0.0):
+            if score >= min_score and score > best.get(candidate.ref, 0.0):
                 best[candidate.ref] = score
         ranked = sorted(best.items(), key=lambda found: (-found[1], found[0].type, found[0].id))[:limit]
-        return [Found(entity=await self.get(ref.type, ref.id), score=score) for ref, score in ranked]
+        return [SearchHit(entity=await self.get(ref.type, ref.id), score=score) for ref, score in ranked]
 
     def fold(self, text: str) -> str:
         """Normalize *text* for both search indexing and querying."""
@@ -257,12 +257,12 @@ class KnowledgeBase:
         """Return all links matching the provided *source*, *type*, and *target* filters."""
         return await asyncio.to_thread(self.store.links, source, type, target)
 
-    async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
-        """Return entities one *type* link away from *of*.
+    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
+        """Return entities one *type* link away from *entity*.
 
         Returns outgoing targets by default, or incoming sources if *incoming* is ``True``.
         """
-        found = await (self.links(target=of, type=type) if incoming else self.links(source=of, type=type))
+        found = await (self.links(target=entity, type=type) if incoming else self.links(source=entity, type=type))
         refs = [link.source if incoming else link.target for link in found]
         return [await self.get(ref.type, ref.id) for ref in refs]
 
@@ -280,8 +280,8 @@ class KnowledgeBase:
                 transaction (for example, to record a sync consumer's read offset).
 
         Raises:
-            Unfit: If any change violates the ontology.
-            NotFound: If any change references a non-existent entity.
+            SchemaViolationError: If any change violates the ontology.
+            NotFoundError: If any change references a non-existent entity.
         """
         await asyncio.to_thread(lambda: self.store.apply(self.writes(changes), mark))
 
@@ -296,8 +296,8 @@ class KnowledgeBase:
         state produced by earlier changes in the batch.
 
         Raises:
-            Unfit: If any change violates the ontology.
-            NotFound: If any change targets a non-existent entity.
+            SchemaViolationError: If any change violates the ontology.
+            NotFoundError: If any change targets a non-existent entity.
         """
         after: dict[Ref, dict[str, JsonValue] | None] = {}
 
@@ -313,35 +313,35 @@ class KnowledgeBase:
                 if isinstance(change, Patch):
                     held = now(Ref(type=change.type, id=change.id))
                     if held is None:
-                        raise NotFound(f"there is no {change.type} '{change.id}'")
+                        raise NotFoundError(f"there is no {change.type} '{change.id}'")
                     properties = {name: value for name, value in {**held, **change.properties}.items() if value is not None}
                 elif isinstance(change, Merge):
-                    # What the entity has, when it is there, with what the change sets; the identity names which one.
+                    # Merge incoming properties onto the existing entity (if any), looked up by identity.
                     identity = self.ontology.entity_type(change.type).identity.name
                     if identity not in properties:
-                        raise Unfit(f"a merge of a {change.type} names its '{identity}'")
+                        raise SchemaViolationError(f"a merge of a {change.type} names its '{identity}'")
                     held = now(Ref(type=change.type, id=str(properties[identity])))
                     properties = {name: value for name, value in {**(held or {}), **change.properties}.items() if value is not None}
                 write = self._set(self.ontology, change.type, properties)
                 if isinstance(change, Patch) and write.ref.id != change.id:
-                    raise Unfit(f"the identity of {change.type} '{change.id}' does not change")
+                    raise SchemaViolationError(f"the identity of {change.type} '{change.id}' does not change")
                 after[write.ref] = {name: cell.value for name, cell in write.cells.items()}
                 writes.append(write)
             elif isinstance(change, Delete):
                 ref = Ref(type=change.type, id=change.id)
                 self.ontology.entity_type(change.type)
                 if now(ref) is None:
-                    raise NotFound(f"there is no {change.type} '{change.id}'")
+                    raise NotFoundError(f"there is no {change.type} '{change.id}'")
                 after[ref] = None
                 writes.append(DropEntity(ref))
             else:
                 link = Link(source=change.source, type=change.type, target=change.target)
                 if not self.ontology.joins(link.source.type, link.type, link.target.type):
-                    raise Unfit(f"no relationship '{link.type}' joins a {link.source.type} to a {link.target.type}")
+                    raise SchemaViolationError(f"no relationship '{link.type}' joins a {link.source.type} to a {link.target.type}")
                 if isinstance(change, Join):
                     for end in (link.source, link.target):
                         if now(end) is None:
-                            raise NotFound(f"there is no {end.type} '{end.id}'")
+                            raise NotFoundError(f"there is no {end.type} '{end.id}'")
                 writes.append(AddLink(link) if isinstance(change, Join) else DropLink(link))
         return writes
 
@@ -350,15 +350,15 @@ class KnowledgeBase:
         entity_type = ontology.entity_type(type)
         cells, texts = {}, {}
         for name, value in properties.items():
-            described = entity_type.named(name)
-            if described is None:
-                raise Unfit(f"'{name}' is not a property of '{type}'")
-            cells[name] = ontology.cell(type, described, value)
-            if described.type == "string":
+            prop = entity_type.get_property(name)
+            if prop is None:
+                raise SchemaViolationError(f"'{name}' is not a property of '{type}'")
+            cells[name] = ontology.cell(type, prop, value)
+            if prop.type == "string":
                 texts[name] = self.fold(str(value))
         missing = [one.name for one in entity_type.properties if (one.required or one.identity) and one.name not in cells]
         if len(missing) > 0:
-            raise Unfit(f"a {type} has {', '.join(repr(name) for name in missing)}")
+            raise SchemaViolationError(f"a {type} has {', '.join(repr(name) for name in missing)}")
         return SetEntity(Ref(type=type, id=str(cells[entity_type.identity.name].value)), cells, texts)
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:

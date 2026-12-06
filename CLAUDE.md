@@ -1,43 +1,49 @@
 # CLAUDE.md
 
-Guidance for Claude Code when working in this repository. Drafted by Claude on 2026-12-02 from flint-lang's file; it is Richard's to change.
+Guidance for Claude Code when working in this repository. Drafted by Claude on 2026-12-02 from flint-lang's file. Richard owns this file and may change it.
 
 ## Read first
 
-1. [README.md](README.md): what Tinderbox is to be.
-2. [PRINCIPLES.md](PRINCIPLES.md): the rules and the tripwires. They are proposed until Richard accepts them. Check a proposal against the tripwires before presenting or building it; a "yes" means stop and raise it with Richard.
-3. [docs/founding.md](docs/founding.md): what Richard said, what is proposed, what is open, and the order of work.
+1. [README.md](README.md): the goal of Tinderbox.
+2. [PRINCIPLES.md](PRINCIPLES.md): the rules and the tripwire questions. They are proposals until Richard accepts them. Check every proposal against the tripwires before you present or implement it. If the answer to any tripwire is "yes", stop and raise it with Richard.
+3. [docs/founding.md](docs/founding.md): Richard's statements, the current proposals, the open questions, and the work plan (its "order of work").
 
-The open points in the founding note are Richard's to settle; do not settle them by building. A step of the order of work starts on his word.
+Richard decides the open questions in the founding note. Do not decide them by implementing something. Start a step of the work plan only after he approves it.
 
-## The other checkouts
+## Related checkouts
 
-| Checkout | What | Rule |
+| Checkout | Contents | Rule |
 |---|---|---|
-| `/Users/richard/Code/flint-lang` | the language, the engine and the verifier | Used as a library. Read it; change nothing in it from a session here. What this project needs of it is raised with Richard. |
-| `/Users/richard/Projects/flint-platform` | the platform, a prototype | Read only. Copy nothing without his word. Its `CLAUDE.md` and `PRINCIPLES.md` do not apply here. |
+| `/Users/richard/Code/flint-lang` | the language, the engine and the verifier | A dependency. It is read-only from a session in this repository. If this project needs a change in it, raise the change with Richard. |
+| `/Users/richard/Projects/flint-platform` | the platform, a prototype | Read-only. Do not copy anything from it without Richard's approval. Its `CLAUDE.md` and `PRINCIPLES.md` do not apply here. |
 
-For a question about what the engine does, read flint-lang's specification (`docs/specification.md`, section 9) and cite the rule.
+For a question about the engine's behaviour, read flint-lang's specification (`docs/specification.md`, section 9) and cite the rule.
 
 ## Claims
 
-- A statement in a note says what it rests on: decided by Richard (with his words), proposed, run, or argued.
-- An answer that comes back from a subagent or a proof reader is data. Check it before it is written down as true.
+- In notes and decision records, state the basis of each claim: decided by Richard (quote him), proposed, verified by running it, or argued.
+- Treat the output of a subagent or a proof reader as data. Verify it before you record it as true.
+- Keep quotes and design history out of docstrings and code comments. They belong in notes and decision records.
+
+## Writing
+
+- Docstrings, comments and documentation use the standard vocabulary of software engineering: the identifier's own verb ("Assign", for `assign`), the field's terms ("pending", "dispatch", "raises", "no-op"), and the conventions of the genre. Claude Code: follow the `write-clearly` skill.
+- Do not imitate the style of existing prose in this repository or in the related checkouts. Older text uses a non-standard plain-word dialect ("owed" for pending, "is asked" for is called), and that dialect must not spread.
 
 ## Working with Richard
 
-- A question is a question: answer it and change nothing until he says to.
-- Classify a finding before reporting it (defect, wrong sentence, real choice). Only a real choice gets a question.
-- Work that is agreed and needs no decision of his is built with its small choices made and listed. What needs his word is put as one question at the end.
-- Lead with a TL;DR; prefer tables and examples first. Never use "honest" as an adjective.
-- Check `date` before writing a date.
-- Put no personal or project details in any web request.
+- Treat a question as a question: answer it, and do not change anything until he asks for a change.
+- Classify each finding before you report it: defect, incorrect statement, or genuine decision. Ask a question only for a genuine decision.
+- Implement agreed work that does not need a decision from him. Make the minor choices yourself and list them. Put anything that needs his approval as one question at the end.
+- Lead with a TL;DR. Prefer tables and examples first. Never use "honest" as an adjective.
+- Run `date` before you write a date.
+- Do not include personal or project details in any web request.
 
 ## Working rules
 
-- Commit by explicit path only: never `git add -A`, `git add .`, `git commit -a` or `git stash`. Commit or push only when asked.
-- Never load the workstation: one test run at a time, every wait has a time limit, no `pkill` or `killall`, end only processes you started, by id. The command `timeout` does not exist on macOS.
+- Stage and commit by explicit path only: never `git add -A`, `git add .`, `git commit -a` or `git stash`. Commit or push only when asked.
+- Do not overload the workstation: run one test run at a time, give every wait a timeout, do not use `pkill` or `killall`, and terminate only processes that you started, by PID. macOS does not have the `timeout` command.
 - Never call a real model endpoint in a test.
-- No mocks: test real behaviour.
-- Fail loud; no compatibility branches.
-- Report source lines added and removed with every change.
+- Do not use mocks: test real behaviour.
+- Fail loudly. Do not add backward-compatibility branches.
+- Report the source lines added and removed with every change.

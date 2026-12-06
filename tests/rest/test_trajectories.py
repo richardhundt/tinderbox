@@ -18,7 +18,7 @@ import pytest
 from test_events import Headers, Stream, free_port
 from test_turns import R1, desk, keys  # noqa: F401  (``keys`` is a fixture)
 
-from tinderbox.gate import Gate, UnknownNoun
+from tinderbox.gate import Gate, UnknownNounError
 from firebox import Entry, Kernel, Unmet, plugins
 from tinderbox.rest import RestApp, TrajectoryRoutes, WebServer
 from tinderbox.runtime import Recorder
@@ -99,7 +99,7 @@ async def test_traj_12_the_runs_of_one_turn_for_who_holds_the_scope(tmp_path: Pa
 
         # It takes the scope: support's own token is refused, in the gate's words, and no token is 401.
         refused = await client.get("/trajectories", headers=headers["alice"], params=asked)
-        assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller read trajectory.events: it takes trajectory.events:read"}
+        assert refused.status_code == 403 and refused.json() == {"error": "PermissionDeniedError", "why": "no scope lets a caller read trajectory.events: it takes trajectory.events:read"}
         assert (await client.get("/trajectories", params=asked)).status_code == 401
         # A role that the runtime does not have is 404; keys that are no JSON object, and a turn that is half named, are 422.
         assert (await client.get("/trajectories", headers=olga, params={"role": "Refund/nobody", "keys": KEYS})).status_code == 404
@@ -109,7 +109,7 @@ async def test_traj_12_the_runs_of_one_turn_for_who_holds_the_scope(tmp_path: Pa
         # The plugin told the gate of its noun: a grant on another noun of that owner is refused while the deployment runs.
         gate = kernel.get(RestApp).gate
         assert gate.owned["trajectory"] == {"events"}
-        with pytest.raises(UnknownNoun, match="is not a noun of 'trajectory': it has events"):
+        with pytest.raises(UnknownNounError, match="is not a noun of 'trajectory': it has events"):
             await gate.grant("operator", "trajectory.runs:read")
         # The API says what the routes are.
         paths = kernel.get(RestApp).build().openapi()["paths"]

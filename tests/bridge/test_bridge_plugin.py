@@ -12,12 +12,12 @@ import pytest
 from flint.engine import Engine
 from bridge_data import DESK, DOCUMENT, FACTS, SHOP, until
 
-from tinderbox.bridge import BadFacts, Bridge, GatedBridge
+from tinderbox.bridge import Bridge, GatedBridge, InvalidFactsError
 from firebox import BadEntry, Entry, Kernel, NotActive, NotProvided, plugins, Unmet
 from tinderbox.knowledge import Ontology
 from tinderbox.log import Log
 from tinderbox.runtime import Runtime
-from tinderbox.service import KnowledgeService, Refused
+from tinderbox.service import KnowledgeService, PermissionDeniedError
 
 SCOPES = ("Return:write", "Order:read", "knowledge.marks:read", "knowledge.marks:write")
 """What the facts of the returns desk take: to write a return, to read the
@@ -74,7 +74,7 @@ async def test_bridge_9_a_deployment_writes_the_facts_of_its_messages_through_th
         await until(lambda: len(DESK.whole(protocol, log)) == 3 and all(engine.done(record) for record in DESK.whole(protocol, log).values()))
         await until(lambda: bridge.offset == log.end())
         aside = (await bridge.position()).set_aside
-        assert len(aside) > 0 and all(one.error == "Refused" and "Return:write" in one.why for one in aside)
+        assert len(aside) > 0 and all(one.error == "PermissionDeniedError" and "Return:write" in one.why for one in aside)
         # Granted again, and tried again: the facts are there.
         await service.administration.grant("bridge", "Return:write")
         assert await bridge.retry() == [one.offset for one in aside]
@@ -135,7 +135,7 @@ async def test_bridge_10_a_role_that_may_not_write_its_facts_and_facts_that_do_n
     async with Kernel(plugins(real), root=tmp_path / "named") as kernel:
         bridge = kernel.get(Bridge)
         assert type(bridge) is GatedBridge and (bridge.role, bridge.name, bridge.idle) == ("writer", "returns", 0.5)
-        assert bridge.facts.of_message("Refund", "Approve")[0].model_dump()["set"] == {"decision": "decision", "label": "label"}
+        assert bridge.facts.for_message("Refund", "Approve")[0].model_dump()["set"] == {"decision": "decision", "label": "label"}
     with pytest.raises(NotActive):
         await Kernel(plugins([Entry(id="bridge", name="bridge", config={"facts": FACTS}) if entry.id == "bridge" else entry for entry in desk()]), root=tmp_path / "named").start(strict=True)
 

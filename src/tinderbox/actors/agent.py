@@ -45,10 +45,10 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.actors.model import ModelActor, NoMessage, TurnContext
+from tinderbox.actors.model import ModelActor, NoMessageError, TurnContext
 from tinderbox.actors.observing import AgUi, Observe, as_json
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, checked, template_of
+from tinderbox.actors.turns import Turn, template_of, validate_turn
 
 
 @dataclass
@@ -101,8 +101,9 @@ class AgentActor(ModelActor):
 
     Subclass hooks:
         Override individual steps via ``context`` (inherited from ``ModelActor``),
-        ``work``, ``decide``, ``output``, ``accept``, or ``ran`` (runs a single
-        Pydantic AI agent and forwards its events to ``observe``).
+        ``work``, ``decide``, ``build_output_spec``, ``validate_decision``, or
+        ``run_step`` (runs a single Pydantic AI agent and forwards its events to
+        ``observe``).
     """
 
     def __init__(
@@ -134,7 +135,7 @@ class AgentActor(ModelActor):
         self.capabilities = list(capabilities)
         self._own: list[AbstractToolset[TurnContext]] = [FunctionToolset(list(tools))] if len(tools) > 0 else []
         self._toolsets = toolsets
-        # The agent has no toolset of its own: each run is given the toolsets of its turn.
+        # Toolsets are supplied per run rather than bound to the shared worker agent.
         self.worker: Agent[TurnContext, str] = Agent(
             model,
             output_type=str,
@@ -143,7 +144,7 @@ class AgentActor(ModelActor):
             model_settings=settings,
         )
 
-    def offered(self) -> list[AbstractToolset[TurnContext]]:
+    def resolve_toolsets(self) -> list[AbstractToolset[TurnContext]]:
         """Return the toolsets currently available to this actor.
 
         Combines the actor's own ``tools`` with ``toolsets``. If ``toolsets``
@@ -156,34 +157,34 @@ class AgentActor(ModelActor):
     @property
     def has_tools(self) -> bool:
         """Whether the actor currently has any tools available."""
-        return len(self.offered()) > 0
+        return len(self.resolve_toolsets()) > 0
 
     def context(self, turn: Turn) -> TurnContext:
         """Build the ``TurnContext`` for ``turn`` with the currently offered toolsets."""
-        offered = self.offered()
-        return replace(super().context(turn), tools=len(offered) > 0, toolsets=tuple(offered))
+        toolsets = self.resolve_toolsets()
+        return replace(super().context(turn), tools=len(toolsets) > 0, toolsets=tuple(toolsets))
 
     async def __call__(self, turn: Turn) -> Transaction:
         """Execute ``turn`` and return the accepted ``Transaction``.
 
         Raises:
-            NoMessage: If the model fails to produce an accepted message or
+            NoMessageError: If the model fails to produce an accepted message or
                 triggers ``UnexpectedModelBehavior``.
             UsageLimitExceeded: If the work stage hits a usage limit before
                 producing any model response.
         """
-        context = self.context(checked(self.protocol, turn))
+        context = self.context(validate_turn(self.protocol, turn))
         try:
             return await self.decide(context, await self.work(context))
         except UnexpectedModelBehavior as error:
-            raise NoMessage(turn["role"], str(error)) from error
+            raise NoMessageError(turn["role"], str(error)) from error
 
     def _instructions(self, ctx: RunContext[TurnContext]) -> str:
         return self.prompts.instructions(ctx.deps)
 
-    # -- a run, with what it did told ----------------------------------------------------
+    # -- agent execution and event observation -----------------------------------------
 
-    async def ran(self, agent: Agent[TurnContext, Any], context: TurnContext, step: str, prompt: str, **given: Any) -> AgentRunResult[Any]:
+    async def run_step(self, agent: Agent[TurnContext, Any], context: TurnContext, step: str, prompt: str, **given: Any) -> AgentRunResult[Any]:
         """Execute one Pydantic AI agent run for ``step`` and emit observer events.
 
         Iterates over the run node by node (without streaming) using
@@ -196,21 +197,21 @@ class AgentActor(ModelActor):
         Raises:
             UnexpectedModelBehavior: If the run finishes without a result.
         """
-        await self.told(context, self.events.started(step, self.prompts.instructions(context)))
+        await self.notify_observer(context, self.events.step_started(step, self.prompts.instructions(context)))
         try:
             async with agent.iter(prompt, deps=context, capabilities=self.capabilities or None, **given) as run:
                 async for node in run:
                     if Agent.is_model_request_node(node):
-                        await self.told(context, self.events.asked(node.request))
+                        await self.notify_observer(context, self.events.request_events(node.request))
                     elif Agent.is_call_tools_node(node):
-                        await self.told(context, self.events.answered(node.model_response))
+                        await self.notify_observer(context, self.events.response_events(node.model_response))
             if run.result is None:
                 raise UnexpectedModelBehavior("the run ended with no result")
             return run.result
         finally:
-            await self.told(context, self.events.finished(step))
+            await self.notify_observer(context, self.events.step_finished(step))
 
-    async def told(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
+    async def notify_observer(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
         """Forward ``events`` to ``observe`` in order, awaiting async callbacks."""
         if self.observe is not None:
             for event in events:
@@ -218,13 +219,13 @@ class AgentActor(ModelActor):
                 if inspect.isawaitable(given):
                     await given
 
-    # -- work --------------------------------------------------------------------------
+    # -- work stage --------------------------------------------------------------------
 
     async def work(self, context: TurnContext) -> list[ModelMessage]:
-        """Run the work stage and return the resulting settled message history.
+        """Run the work stage and return the resulting trimmed message history.
 
         Returns an empty list immediately if ``limits.request_limit == 0``.
-        If ``UsageLimitExceeded`` occurs after at least one settled
+        If ``UsageLimitExceeded`` occurs after at least one complete
         ``ModelResponse``, returns the history gathered so far; otherwise
         re-raises the exception.
         """
@@ -232,7 +233,7 @@ class AgentActor(ModelActor):
             return []
         with capture_run_messages() as messages:
             try:
-                await self.ran(
+                await self.run_step(
                     self.worker,
                     context,
                     "work",
@@ -241,14 +242,14 @@ class AgentActor(ModelActor):
                     toolsets=list(context.toolsets) or None,
                 )
             except UsageLimitExceeded:
-                # The model decides on what it has.  When it has read and said nothing, there is
-                # nothing to decide on: the turn failed, and another ask can go well.
-                if not any(isinstance(message, ModelResponse) for message in self.settled(messages)):
+                # Decide using whatever history was gathered; if the limit tripped before any
+                # model response, re-raise so the dispatcher treats the turn as failed.
+                if not any(isinstance(message, ModelResponse) for message in self.trim_incomplete_messages(messages)):
                     raise
-        return self.settled(messages)
+        return self.trim_incomplete_messages(messages)
 
     @staticmethod
-    def settled(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    def trim_incomplete_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
         """Trim trailing incomplete messages from ``messages``.
 
         Drops any trailing ``ModelResponse`` containing unanswered tool calls
@@ -265,31 +266,31 @@ class AgentActor(ModelActor):
                 break
         return kept
 
-    # -- decide ------------------------------------------------------------------------
+    # -- decision stage ----------------------------------------------------------------
 
     async def decide(self, context: TurnContext, history: Sequence[ModelMessage]) -> Transaction:
         """Run the constrained decision stage on ``history`` and return the chosen ``Transaction``."""
         prompt = self.prompts.decide(context)
         if len(history) == 0:
             prompt = self.prompts.turn(context) + "\n\n" + prompt
-        result = await self.ran(self.decider(context), context, "decide", prompt, message_history=list(history))
+        result = await self.run_step(self.build_decision_agent(context), context, "decide", prompt, message_history=list(history))
         return result.output
 
-    def decider(self, context: TurnContext) -> Agent[TurnContext, Transaction]:
+    def build_decision_agent(self, context: TurnContext) -> Agent[TurnContext, Transaction]:
         """Construct a per-turn decision agent whose output schema matches ``context``."""
         agent: Agent[TurnContext, Any] = Agent(
             self.model,
-            output_type=self.output(context),
+            output_type=self.build_output_spec(context),
             deps_type=TurnContext,
             instructions=self._instructions,
             toolsets=[ClosedToolset(CombinedToolset(list(context.toolsets)), self.prompts)] if context.tools else None,
             retries=self.attempts - 1,
             model_settings=ModelSettings(**{**(self.settings or {}), "tool_choice": "none"}),
         )
-        agent.output_validator(self.accept)
+        agent.output_validator(self.validate_decision)
         return agent
 
-    def output(self, context: TurnContext) -> NativeOutput[Any]:
+    def build_output_spec(self, context: TurnContext) -> NativeOutput[Any]:
         """Build a ``NativeOutput`` union over the flint-lang transaction schemas for this turn."""
         kinds = [
             StructuredDict(self.schemas.transaction([template])["anyOf"][0], name=offer.label)
@@ -297,11 +298,11 @@ class AgentActor(ModelActor):
         ]
         return NativeOutput(kinds, name="message")
 
-    def accept(self, ctx: RunContext[TurnContext], given: dict[str, Any]) -> Transaction:
-        """Validate ``given`` against the turn's templates and the engine.
+    def validate_decision(self, ctx: RunContext[TurnContext], payload: dict[str, Any]) -> Transaction:
+        """Validate ``payload`` against the turn's templates and the engine.
 
         Returns:
-            ``given`` cast as a ``Transaction`` if it matches an available
+            ``payload`` cast as a ``Transaction`` if it matches an available
             message template for this turn and is accepted by ``self.engine``.
 
         Raises:
@@ -310,16 +311,16 @@ class AgentActor(ModelActor):
         """
         context = ctx.deps
         turn = context.turn
-        if set(given) != {"protocol", "message", "keys", "out"}:
+        if set(payload) != {"protocol", "message", "keys", "out"}:
             raise ModelRetry(self.prompts.refused(context, 'it is not an object with exactly "protocol", "message", "keys" and "out"'))
-        if given["protocol"] != self.protocol.content_hash or template_of(turn, given["message"], given["keys"]) is None:
-            said = f"no message that you can send now is {_text(given['message'])} with the keys {_text(given['keys'])}"
+        if payload["protocol"] != self.protocol.content_hash or template_of(turn, payload["message"], payload["keys"]) is None:
+            said = f"no message that you can send now is {_format_content(payload['message'])} with the keys {_format_content(payload['keys'])}"
             raise ModelRetry(self.prompts.refused(context, said))
-        outcome = self.engine.decide(turn["record"], given)
+        outcome = self.engine.decide(turn["record"], payload)
         if outcome["outcome"] != "accepted":
-            raise ModelRetry(self.prompts.refused(context, "the engine does not accept it: " + _text(outcome)))
-        return given  # type: ignore[return-value]  # the engine accepted it as a transaction
+            raise ModelRetry(self.prompts.refused(context, "the engine does not accept it: " + _format_content(outcome)))
+        return payload  # type: ignore[return-value]  # Validated as a Transaction by the engine.
 
 
-def _text(value: Any) -> str:
+def _format_content(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)

@@ -7,8 +7,8 @@ inputs to this service and serialize its responses.
     with KnowledgeService.open("deployment") as service:
         token = await service.token("desk-agent", key, "Refund/support")
         claims = await service.claims(token.text)
-        seen = await service.seen(claims.role)          # role-scoped Knowledge view
-        await seen.find("Order")
+        view = await service.for_role(claims.role)      # role-scoped Knowledge view
+        await view.find("Order")
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownRole
+from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownRoleError
 from tinderbox.identity import Claims, Identity, SqlitePrincipalStore, Token, Tokens
 from tinderbox.knowledge import Knowledge, KnowledgeBase, Ontology, SqliteStore
 from tinderbox.service.admin import OWNED, Administration, GatedAdministration, nouns
@@ -33,7 +33,7 @@ SECRET = "token.secret"
 the token-signing secret."""
 
 
-class RoleGone(PermissionError):
+class RoleRemovedError(PermissionError):
     """Raised when a token's role no longer exists because its protocol was forgotten."""
 
 
@@ -45,7 +45,7 @@ class KnowledgeService:
     file per store.
 
     `administration` exposes unauthenticated operator operations. Authenticated
-    callers obtain role-scoped views via `seen` and `administer`, evaluated
+    callers obtain role-scoped views via `for_role` and `administer`, evaluated
     against the gate's current grants at call time.
 
     Args:
@@ -61,12 +61,12 @@ class KnowledgeService:
         self.gate = gate
         self.identity = identity
         self.administration = Administration(knowledge, gate, identity)
-        # What a scope can name follows the ontology, here and at each replace; and the pieces' own nouns are these.
+        # Sync gate nouns with the active ontology and register service-owned nouns.
         gate.nouns = nouns(knowledge.ontology)
         gate.owned.update(OWNED)
         self._closing = closing
 
-    # -- a deployment in a directory ---------------------------------------------------
+    # -- directory-backed deployment -------------------------------------------------
 
     @classmethod
     def create(cls, directory: str | Path, ontology: Ontology) -> Self:
@@ -89,7 +89,7 @@ class KnowledgeService:
             file.write(Tokens.new_secret())
         knowledge, grants, principals = SqliteStore.create(where / KNOWLEDGE), SqliteGrantStore.create(where / GRANTS), SqlitePrincipalStore.create(where / PRINCIPALS)
         KnowledgeBase.create(knowledge, ontology)
-        return cls._over(where, knowledge, grants, principals)
+        return cls._assemble(where, knowledge, grants, principals)
 
     @classmethod
     def open(cls, directory: str | Path) -> Self:
@@ -101,15 +101,15 @@ class KnowledgeService:
         where = Path(directory)
         if not (where / SECRET).is_file():
             raise FileNotFoundError(f"{where} is no deployment: it has no {SECRET}")
-        return cls._over(where, SqliteStore.open(where / KNOWLEDGE), SqliteGrantStore.open(where / GRANTS), SqlitePrincipalStore.open(where / PRINCIPALS))
+        return cls._assemble(where, SqliteStore.open(where / KNOWLEDGE), SqliteGrantStore.open(where / GRANTS), SqlitePrincipalStore.open(where / PRINCIPALS))
 
     @classmethod
-    def _over(cls, where: Path, knowledge: SqliteStore, grants: SqliteGrantStore, principals: SqlitePrincipalStore) -> Self:
+    def _assemble(cls, directory: Path, knowledge: SqliteStore, grants: SqliteGrantStore, principals: SqlitePrincipalStore) -> Self:
         def closing() -> None:
             for store in (knowledge, grants, principals):
                 store.close()
 
-        tokens = Tokens((where / SECRET).read_text().strip())
+        tokens = Tokens((directory / SECRET).read_text().strip())
         return cls(KnowledgeBase(knowledge), Gate(grants, nouns=()), Identity(principals, tokens), closing=closing)
 
     def close(self) -> None:
@@ -123,7 +123,7 @@ class KnowledgeService:
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         self.close()
 
-    # -- who is asking -----------------------------------------------------------------
+    # -- authentication --------------------------------------------------------------
 
     async def token(self, name: str, key: str, role: str | None = None) -> Token:
         """Authenticate `name` with `key` and issue a `Token` for `role`."""
@@ -133,20 +133,20 @@ class KnowledgeService:
         """Validate `token` and return its `Claims`."""
         return await self.identity.claims(token)
 
-    # -- what a role may do ------------------------------------------------------------
+    # -- authorization ---------------------------------------------------------------
 
     async def scopes(self, role: str) -> Scopes:
         """Return the current `Scopes` granted to `role`.
 
         Raises:
-            RoleGone: If `role` is no longer registered in the gate.
+            RoleRemovedError: If `role` is no longer registered in the gate.
         """
         try:
             return await self.gate.scopes(role)
-        except UnknownRole as error:
-            raise RoleGone(f"'{role}' is no role any more") from error
+        except UnknownRoleError as error:
+            raise RoleRemovedError(f"'{role}' is no role any more") from error
 
-    async def seen(self, role: str) -> Knowledge:
+    async def for_role(self, role: str) -> Knowledge:
         """Return a `GatedKnowledge` view scoped to `role`'s current grants."""
         return GatedKnowledge(self.knowledge, await self.scopes(role))
 

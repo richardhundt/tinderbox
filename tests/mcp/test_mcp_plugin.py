@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from firebox import BadEntry, Kernel, NotActive, plugins
 from tinderbox.actors import AgentActor
-from tinderbox.runtime import Toolsets, UnknownRole
+from tinderbox.runtime import Toolsets, UnknownRoleError
 
 
 def kernel_of(tmp_path: Path, **mcp: Any) -> Kernel:
@@ -112,9 +112,9 @@ async def test_mcp_5_an_entry_names_one_server_and_roles_that_the_runtime_has(tm
     with pytest.raises(BadEntry, match="the command of an mcp entry is empty"):
         plugins(deployment(tmp_path, roles=["Refund/support"], command=[]))
     # A role that the runtime does not have fails the plugin, and a strict start starts nothing.
-    with pytest.raises(NotActive, match="'notes' failed: UnknownRole") as raised:
+    with pytest.raises(NotActive, match="'notes' failed: UnknownRoleError") as raised:
         await kernel_of(tmp_path, roles=["Refund/nobody"], module="notes_server").start(strict=True)
-    assert isinstance(raised.value.__cause__, UnknownRole)
+    assert isinstance(raised.value.__cause__, UnknownRoleError)
     # So does a server that cannot be started.
     with pytest.raises(NotActive, match="'notes' failed"):
         await kernel_of(tmp_path, roles=["Refund/support"], module="no_such_server", timeout=5).start(strict=True)

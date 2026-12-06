@@ -10,14 +10,14 @@ from typing import Any
 
 import pytest
 
-from tinderbox.trajectory import CUT, NotTrajectories, SqliteTrajectories, TurnName
+from tinderbox.trajectory import CUT, InvalidTrajectoryStoreError, SqliteTrajectories, TurnName
 
 SUPPORT = TurnName("sha256:refund", "support", {"returnId": "R-1"})
 OTHER = TurnName("sha256:refund", "support", {"returnId": "R-2"})
 CALL = {"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": "order"}
 TEXT = {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Unworn."}
 SENT = {"cause": 1, "attempt": 1, "offset": 2, "message": "Approve"}
-FAILED = {"cause": 1, "attempt": 1, "error": "ModelTimeoutError", "why": "The request timed out.", "again": 1.0}
+FAILED = {"cause": 1, "attempt": 1, "error": "ModelTimeoutError", "why": "The request timed out.", "retry_after": 1.0}
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_traj_2_what_came_of_the_ask_ends_the_run(store: SqliteTrajectories) -> 
     # An ask that failed: the name of the error is the code, what it said is the message, and the rest goes with it.
     store.add(OTHER, CALL, at=20.0)
     failed = store.finish(OTHER, FAILED, at=21.0)
-    assert failed is not None and failed.event == {"type": "RUN_ERROR", "message": "The request timed out.", "code": "ModelTimeoutError", "metadata": {"cause": 1, "attempt": 1, "again": 1.0}}
+    assert failed is not None and failed.event == {"type": "RUN_ERROR", "message": "The request timed out.", "code": "ModelTimeoutError", "metadata": {"cause": 1, "attempt": 1, "retry_after": 1.0}}
     assert store.runs(OTHER)[0].outcome == FAILED
     # A turn with no open run has nothing to end, and nothing is kept: a function at a role told of nothing.
     end = store.end()
@@ -138,8 +138,8 @@ def test_traj_6_the_file_is_made_or_opened_and_another_file_is_refused(tmp_path:
         SqliteTrajectories.open(tmp_path / "none.sqlite")
     other = tmp_path / "other.sqlite"
     sqlite3.connect(other).execute("CREATE TABLE t (a)").connection.close()
-    with pytest.raises(NotTrajectories, match="is not trajectories of form 1"):
+    with pytest.raises(InvalidTrajectoryStoreError, match="is not trajectories of form 1"):
         SqliteTrajectories.open(other)
     (tmp_path / "text.sqlite").write_text("not a database at all, only some text that is long enough to be read as a header")
-    with pytest.raises(NotTrajectories):
+    with pytest.raises(InvalidTrajectoryStoreError):
         SqliteTrajectories.open(tmp_path / "text.sqlite")

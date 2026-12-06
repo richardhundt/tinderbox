@@ -67,7 +67,7 @@ def test_each_refusal_is_one_line_and_a_status_of_1(tmp_path: Path) -> None:
 
     (tmp_path / "notes.txt").write_text("not a log")
     other = run("end", str(tmp_path / "notes.txt"))
-    assert other.returncode == 1 and other.stderr.startswith("NotALog")
+    assert other.returncode == 1 and other.stderr.startswith("InvalidLogError")
 
     before = run("read", path, "--from", "-1")
     assert before.returncode == 1 and "a whole number of 0 or more" in before.stderr

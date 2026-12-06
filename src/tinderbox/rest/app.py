@@ -58,7 +58,7 @@ def create_app(make: Callable[[], KnowledgeService], *, routers: Sequence[APIRou
             app.state.services = {KnowledgeService: service}
             yield
 
-    return _assembled(FastAPI(title=KNOWLEDGE_TITLE, summary=KNOWLEDGE_SUMMARY, lifespan=lifespan), (*KNOWLEDGE_ROUTERS, *routers))
+    return _attach_routers(FastAPI(title=KNOWLEDGE_TITLE, summary=KNOWLEDGE_SUMMARY, lifespan=lifespan), (*KNOWLEDGE_ROUTERS, *routers))
 
 
 def app_over(
@@ -93,14 +93,14 @@ def app_over(
     Returns:
         A configured ``FastAPI`` application.
     """
-    app = _assembled(FastAPI(title=title, summary=summary, lifespan=lifespan, middleware=list(middleware)), routers)
+    app = _attach_routers(FastAPI(title=title, summary=summary, lifespan=lifespan, middleware=list(middleware)), routers)
     app.state.identity = identity
     app.state.gate = gate
     app.state.services = dict(services)
     return app
 
 
-def _assembled(app: FastAPI, routers: Sequence[APIRouter]) -> FastAPI:
+def _attach_routers(app: FastAPI, routers: Sequence[APIRouter]) -> FastAPI:
     errors.install(app)
     for router in (auth.router, *routers):
         app.include_router(router)

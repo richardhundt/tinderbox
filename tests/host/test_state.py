@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from state_rules import P, StateRules, mark, row
 
-from tinderbox.host import MemoryState, NotAState, Row, SqliteState, StateStore
+from tinderbox.host import InvalidStateFileError, MemoryState, Row, SqliteState, StateStore
 
 
 class TestMemoryState(StateRules):
@@ -76,11 +76,11 @@ class TestSqliteState(StateRules):
         with pytest.raises(FileNotFoundError):
             SqliteState.open(tmp_path / "nowhere.state")
         (tmp_path / "notes.txt").write_text("not a database, and longer than the header of one" * 10)
-        with pytest.raises(NotAState, match="is not a database"):
+        with pytest.raises(InvalidStateFileError, match="is not a database"):
             SqliteState.open(tmp_path / "notes.txt")
         # A database that is not a state: here, one with no mark of a state on it.
         sqlite3.connect(tmp_path / "other.sqlite").execute("CREATE TABLE t (x)").connection.close()
-        with pytest.raises(NotAState, match="is not the state of a host"):
+        with pytest.raises(InvalidStateFileError, match="is not the state of a host"):
             SqliteState.open(tmp_path / "other.sqlite")
         with SqliteState.open(path) as state:
             assert state.get(P, "a", b"one") == row("a", "one")

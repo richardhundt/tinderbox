@@ -36,15 +36,15 @@ from flint.engine.types import Record
 from flint.model.protocol import Protocol
 
 from tinderbox.gate import READ, WRITE, Scopes
-from tinderbox.host import Parked, Submitted, Turn
+from tinderbox.host import Parked, SubmitResult, Turn
 from tinderbox.log import Entry
-from tinderbox.runtime.consuming import Consuming, Retried, set_aside
+from tinderbox.runtime.consuming import ConsumerStatus, RetryResult, format_set_aside
 
 if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
 
 
-class MayNotAct(PermissionError):
+class UnauthorizedRoleError(PermissionError):
     """Raised when a role does not belong to any protocol in this runtime and cannot act."""
 
 
@@ -71,7 +71,7 @@ class ParkedTurn(TypedDict):
     attempts: int
 
 
-class Acting:
+class RoleClient:
     """Facade exposing runtime operations scoped to a single protocol role."""
 
     def __init__(self, runtime: Runtime, name: str, protocol: Protocol, role: str) -> None:
@@ -108,7 +108,7 @@ class Acting:
         held = {**record["seed"], **record["entry"]}
         return {key: held[key] for key in sorted(self.protocol.entry_keys()) if key in held}
 
-    def submit(self, transaction: object, *, by: str, seed: Mapping[str, Any] | None = None) -> Submitted:
+    def submit(self, transaction: object, *, by: str, seed: Mapping[str, Any] | None = None) -> SubmitResult:
         """Submit a filled transaction template as this role and return the engine's decision.
 
         If accepted, the appended log entry records `{"by": by}` in its envelope.
@@ -120,25 +120,25 @@ class Acting:
             raise ValueError(f"a message of '{self.name}' is of protocol '{self.protocol.name}': its 'protocol' is {self.protocol.content_hash}")
         return self.runtime.host.submit(self.role, transaction, seed=seed, envelope={"by": by})
 
-    def shows(self, kept: Entry) -> bool:
-        """Return whether this role may see log entry `kept`.
+    def can_see(self, entry: Entry) -> bool:
+        """Return whether this role may see log entry `entry`.
 
         Admits entries for messages sent or received by this role in its
         protocol. Excludes other roles and parked-turn entries (which carry no
         message).
         """
-        value = kept.value
+        value = entry.value
         if not isinstance(value, Mapping) or value.get("role") != self.role:
             return False
         message = value.get("message")
         return isinstance(message, Mapping) and message.get("protocol") == self.protocol.content_hash
 
 
-class Operating:
+class OperatorClient:
     """Scope-checked operator facade over a `Runtime`.
 
-    Every operational method raises the gate's `Refused` unless `scopes` grants
-    permission. `Operating` captures the `scopes` passed at construction; create
+    Every operational method raises the gate's `PermissionDeniedError` unless `scopes` grants
+    permission. `OperatorClient` captures the `scopes` passed at construction; create
     a fresh instance per request so revoked grants take effect immediately.
     """
 
@@ -146,8 +146,8 @@ class Operating:
         self.runtime = runtime
         self.scopes = scopes
 
-    def shows(self, kept: Entry) -> bool:
-        """Return whether the operator may see log entry `kept`.
+    def can_see(self, entry: Entry) -> bool:
+        """Return whether the operator may see log entry `entry`.
 
         Grants visibility to all entries if `runtime.log:read` is held, and to
         no entries otherwise.
@@ -159,10 +159,10 @@ class Operating:
 
         Requires `runtime.parked:read`.
         """
-        self.scopes.need(READ, PARKED)
-        return [self.shown(parked) for parked in self.runtime.parked()]
+        self.scopes.require(READ, PARKED)
+        return [self.format_parked(parked) for parked in self.runtime.parked()]
 
-    def shown(self, parked: Parked) -> ParkedTurn:
+    def format_parked(self, parked: Parked) -> ParkedTurn:
         """Convert a host `Parked` record to an operator `ParkedTurn` with its protocol-qualified role."""
         return {
             "role": self.runtime.name(parked["protocol"], parked["role"]),
@@ -184,40 +184,40 @@ class Operating:
             `True` if a matching parked turn was released, `False` otherwise.
 
         Raises:
-            UnknownRole: If `role` is not registered on the runtime.
+            UnknownRoleError: If `role` is not registered on the runtime.
         """
-        self.scopes.need(WRITE, PARKED)
+        self.scopes.require(WRITE, PARKED)
         return self.runtime.release(role, keys)
 
-    async def consumers(self) -> list[Consuming]:
+    async def consumers(self) -> list[ConsumerStatus]:
         """Return all attached consumers in attachment order with their progress and set-aside entries.
 
         Each entry reports the consumer's next offset, the current log end, and
         any entries the consumer failed to apply. Requires
         `runtime.consumers:read`.
         """
-        self.scopes.need(READ, CONSUMERS)
-        places = [(name, await consumer.position()) for name, consumer in self.runtime.consumers().items()]
-        # The end is read last, so that no consumer is shown beyond it.
+        self.scopes.require(READ, CONSUMERS)
+        positions = [(name, await consumer.position()) for name, consumer in self.runtime.consumers().items()]
+        # Read log end last so no consumer offset is ever reported ahead of it.
         end = self.runtime.log.end()
-        return [{"name": name, "offset": place.offset, "end": end, "set_aside": set_aside(place)} for name, place in places]
+        return [{"name": name, "offset": position.offset, "end": end, "set_aside": format_set_aside(position)} for name, position in positions]
 
-    async def retry(self, name: str) -> Retried:
+    async def retry(self, name: str) -> RetryResult:
         """Retry all set-aside entries for consumer `name`.
 
         Requires `runtime.consumers:write`.
 
         Returns:
-            A `Retried` dict with newly applied offsets and any entries still
+            A `RetryResult` dict with newly applied offsets and any entries still
             set aside.
 
         Raises:
-            UnknownConsumer: If no consumer named `name` is attached.
+            UnknownConsumerError: If no consumer named `name` is attached.
         """
-        self.scopes.need(WRITE, CONSUMERS)
+        self.scopes.require(WRITE, CONSUMERS)
         consumer = self.runtime.consumer(name)
         applied = await consumer.retry()
-        return {"applied": applied, "set_aside": set_aside(await consumer.position())}
+        return {"applied": applied, "set_aside": format_set_aside(await consumer.position())}
 
     async def rewind(self, name: str, offset: int = 0) -> None:
         """Rewind consumer `name` to replay the log starting from `offset`.
@@ -227,8 +227,8 @@ class Operating:
         `runtime.consumers:write`.
 
         Raises:
-            UnknownConsumer: If no consumer named `name` is attached.
+            UnknownConsumerError: If no consumer named `name` is attached.
             ValueError: If `offset` is out of range for the log (raised by the consumer).
         """
-        self.scopes.need(WRITE, CONSUMERS)
+        self.scopes.require(WRITE, CONSUMERS)
         await self.runtime.consumer(name).rewind(offset)

@@ -50,7 +50,7 @@ class TurnName:
 
 
 @dataclass(frozen=True)
-class Kept:
+class StoredEvent:
     """A single persisted trajectory event.
 
     Attributes:
@@ -80,7 +80,7 @@ class Run:
         began: Run start timestamp in epoch seconds.
         ended: Run end timestamp in epoch seconds, or `None` if still open.
         outcome: Dispatch outcome payload, or `None` if still open.
-        events: Ordered list of persisted `Kept` events for this run.
+        events: Ordered list of persisted `StoredEvent` entries for this run.
     """
 
     run: int
@@ -88,7 +88,7 @@ class Run:
     began: float
     ended: float | None
     outcome: dict[str, Any] | None
-    events: list[Kept]
+    events: list[StoredEvent]
 
 
 class Trajectories(Protocol):
@@ -98,11 +98,11 @@ class Trajectories(Protocol):
     pruned and the store can be deleted while the deployment is stopped.
     """
 
-    def add(self, turn: TurnName, event: Mapping[str, Any], *, at: float | None = None) -> Kept:
+    def add(self, turn: TurnName, event: Mapping[str, Any], *, at: float | None = None) -> StoredEvent:
         """Append `event` to the open run of `turn`, opening one with `RUN_STARTED` first if absent."""
         ...
 
-    def finish(self, turn: TurnName, outcome: Mapping[str, Any], *, at: float | None = None) -> Kept | None:
+    def finish(self, turn: TurnName, outcome: Mapping[str, Any], *, at: float | None = None) -> StoredEvent | None:
         """Close the open run of `turn` with `outcome`.
 
         Appends `RUN_ERROR` if `outcome` contains an `error` key, or
@@ -119,7 +119,7 @@ class Trajectories(Protocol):
         """Return all runs of `turn` in order, each with its events."""
         ...
 
-    def read(self, start: int, limit: int, turn: TurnName | None = None) -> list[Kept]:
+    def read(self, start: int, limit: int, turn: TurnName | None = None) -> list[StoredEvent]:
         """Return up to `limit` events in order from sequence number `start` onward.
 
         If `turn` is given, returns only events belonging to `turn`.

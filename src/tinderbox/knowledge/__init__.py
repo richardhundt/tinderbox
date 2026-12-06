@@ -26,17 +26,17 @@ Architecture:
 See ``docs/knowledge.md`` for rules, design decisions, and limits.
 """
 
-from tinderbox.knowledge.base import DoesNotFit, Knowledge, KnowledgeBase, NoOntology, fold, trigrams
-from tinderbox.knowledge.model import Change, Delete, Entity, Found, Join, Link, Merge, NotFound, Part, Patch, Put, Ref
-from tinderbox.knowledge.ontology import Cell, EntityType, EnumValue, Ontology, Property, Relationship, Unfit
+from tinderbox.knowledge.base import Knowledge, KnowledgeBase, NoOntologyError, OntologyMigrationError, fold, trigrams
+from tinderbox.knowledge.model import Change, Delete, Entity, Join, Link, Merge, NotFoundError, Part, Patch, Put, Ref, SearchHit
+from tinderbox.knowledge.ontology import Cell, EntityType, EnumValue, Ontology, Property, Relationship, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery, QueryParseError, QueryValidationError, parse_query_params
-from tinderbox.knowledge.selection import Condition, Group, Order, Selection, compiled
-from tinderbox.knowledge.sqlite import NotAStore, SqliteStore
+from tinderbox.knowledge.selection import Condition, Group, Order, Selection, compile_query
+from tinderbox.knowledge.sqlite import InvalidStoreError, SqliteStore
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write
 
 __all__ = [
-    "AddLink", "Candidate", "Cell", "Change", "Condition", "Delete", "DoesNotFit", "DropEntity", "DropLink", "Entity", "EntityType", "EnumValue", "Found",
-    "Group", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntology", "NotAStore", "NotFound", "Ontology", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
-    "QueryParseError", "QueryValidationError", "Ref", "Relationship", "Selection", "SetEntity", "SqliteStore", "Store", "Unfit", "Write",
-    "compiled", "fold", "parse_query_params", "trigrams",
+    "AddLink", "Candidate", "Cell", "Change", "Condition", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EnumValue",
+    "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
+    "QueryParseError", "QueryValidationError", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "Write",
+    "compile_query", "fold", "parse_query_params", "trigrams",
 ]

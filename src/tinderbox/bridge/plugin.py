@@ -16,7 +16,7 @@ Example plugin configuration::
 Requires ``Log``, ``Runtime`` (for protocol definitions), and ``KnowledgeService``.
 Attaches the bridge to the runtime as a log consumer under the plugin entry's id
 so operators can inspect its position and trigger retry or rewind
-(``Operating.consumers``, ``GET /consumers``).
+(``OperatorClient.consumers``, ``GET /consumers``).
 
 Writes go through the knowledge service gate under the configured role. The
 operator must grant that role the scopes required by its facts along with
@@ -54,8 +54,8 @@ class GatedBridge(Bridge):
         self.service = service
         self.role = role
 
-    async def seen(self) -> Knowledge:
-        return await self.service.seen(self.role)
+    async def get_knowledge(self) -> Knowledge:
+        return await self.service.for_role(self.role)
 
     async def check(self) -> None:
         """Validate facts against protocols/ontology and verify all required role scopes.
@@ -64,22 +64,22 @@ class GatedBridge(Bridge):
         every mutated entity type, and read access on link target types.
 
         Raises:
-            BadFacts: If the facts do not match the protocols or ontology.
-            Refused: If the role lacks any required scope.
+            InvalidFactsError: If the facts do not match the protocols or ontology.
+            PermissionDeniedError: If the role lacks any required scope.
         """
         await super().check()
         view = GatedKnowledge(self.service.knowledge, await self.service.scopes(self.role))
-        view.need(READ, MARKS)
-        view.need(WRITE, MARKS)
+        view.require(READ, MARKS)
+        view.require(WRITE, MARKS)
         for by_message in self.facts.by_protocol.values():
             for facts in by_message.values():
                 for fact in facts:
                     if isinstance(fact, EntityFact):
-                        view.need(WRITE, fact.entity)
+                        view.require(WRITE, fact.entity)
                     else:
                         (source, _), (target, _) = fact.ends()
-                        view.need(WRITE, source)
-                        view.need(READ, target)
+                        view.require(WRITE, source)
+                        view.require(READ, target)
 
 
 class BridgeConfig(PluginConfig):
@@ -112,10 +112,10 @@ class BridgePlugin(Plugin[BridgeConfig]):
         bridge = self.bridge(ctx.get(Log), ctx.get(KnowledgeService), list(runtime.protocols.values()))
         await bridge.check()
         ctx.provide(Bridge, bridge)
-        # An operator of the runtime sees how far the bridge has come, by the id of this entry.
+        # Register as a runtime log consumer under this plugin entry's ID for operator visibility.
         await ctx.enter(runtime.attach(ctx.id, bridge))
         ctx.spawn(bridge.run, stop=bridge.stop)
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
         """Construct the ``Bridge`` instance for this deployment."""
-        return GatedBridge(log, service, self.config.role, protocols, Facts.of(self.config.facts), name=self.config.mark)
+        return GatedBridge(log, service, self.config.role, protocols, Facts.from_mapping(self.config.facts), name=self.config.mark)

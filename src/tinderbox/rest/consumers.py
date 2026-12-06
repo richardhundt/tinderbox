@@ -9,12 +9,12 @@ directly to each consumer.
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from tinderbox.rest.deps import AsOperator
+from tinderbox.rest.deps import OperatorDep
 
 router = APIRouter(tags=["consumers"])
 
 
-class SetAsideAnswer(BaseModel):
+class SetAsideResponse(BaseModel):
     """A log entry that a consumer failed to apply and set aside."""
 
     offset: int
@@ -25,7 +25,7 @@ class SetAsideAnswer(BaseModel):
     """Exception message."""
 
 
-class ConsumerAnswer(BaseModel):
+class ConsumerResponse(BaseModel):
     """Status and progress snapshot for a runtime log consumer."""
 
     name: str
@@ -33,16 +33,16 @@ class ConsumerAnswer(BaseModel):
     """Offset of the next log entry the consumer will process."""
     end: int
     """Current end offset of the log; the consumer is caught up if ``offset == end``."""
-    set_aside: list[SetAsideAnswer]
+    set_aside: list[SetAsideResponse]
     """Entries prior to ``offset`` that were skipped due to errors."""
 
 
-class RetriedAnswer(BaseModel):
+class RetryResponse(BaseModel):
     """Outcome of retrying a consumer's set-aside entries."""
 
     applied: list[int]
     """Offsets of entries successfully applied during the retry."""
-    set_aside: list[SetAsideAnswer]
+    set_aside: list[SetAsideResponse]
     """Entries that remain set aside, with the error raised by this retry."""
 
 
@@ -54,22 +54,22 @@ class Rewind(BaseModel):
 
 
 @router.get("/consumers")
-async def consumers(operator: AsOperator) -> list[ConsumerAnswer]:
+async def consumers(operator: OperatorDep) -> list[ConsumerResponse]:
     """List all runtime log consumers and their current progress.
     Requires `runtime.consumers:read`."""
-    return [ConsumerAnswer.model_validate(one) for one in await operator.consumers()]
+    return [ConsumerResponse.model_validate(one) for one in await operator.consumers()]
 
 
 @router.post("/consumers/{name}/retry")
-async def retry(name: str, operator: AsOperator) -> RetriedAnswer:
+async def retry(name: str, operator: OperatorDep) -> RetryResponse:
     """Immediately retry all entries set aside by a consumer.
     Requires `runtime.consumers:write`."""
-    return RetriedAnswer.model_validate(await operator.retry(name))
+    return RetryResponse.model_validate(await operator.retry(name))
 
 
 @router.post("/consumers/{name}/rewind", status_code=204)
-async def rewind(name: str, given: Rewind, operator: AsOperator) -> None:
+async def rewind(name: str, body: Rewind, operator: OperatorDep) -> None:
     """Rewind a consumer so it replays log entries starting from the given
     offset. Does not roll back side effects previously produced by the
     consumer. Requires `runtime.consumers:write`."""
-    await operator.rewind(name, given.offset)
+    await operator.rewind(name, body.offset)

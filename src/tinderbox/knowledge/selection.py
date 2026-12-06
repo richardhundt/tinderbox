@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from tinderbox.knowledge.ontology import Column, EntityType, Ontology, Property, Unfit
+from tinderbox.knowledge.ontology import Column, EntityType, Ontology, Property, SchemaViolationError
 from tinderbox.knowledge.query import (
     Filter,
     LogicalGroup,
@@ -84,7 +84,7 @@ class Selection:
     """Property names to include in results, or ``None`` for all properties."""
 
 
-def compiled(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
+def compile_query(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
     """Compile *parsed* into a ``Selection`` for entities of *type* under *ontology*.
 
     Raises:
@@ -93,7 +93,7 @@ def compiled(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
     """
     try:
         entity_type = ontology.entity_type(type)
-    except Unfit as error:
+    except SchemaViolationError as error:
         raise QueryValidationError(str(error)) from error
     check_page(parsed)
     if parsed.is_aggregate:
@@ -106,62 +106,62 @@ def compiled(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
         select = None if any(term.field == "*" for term in parsed.select) else select
     order = []
     for term in parsed.order or []:
-        described = _property(entity_type, term.field)
-        order.append(Order(described.name, _column(ontology, entity_type, described), term.direction == "desc", term.nulls))
+        prop = _property(entity_type, term.field)
+        order.append(Order(prop.name, _column(ontology, entity_type, prop), term.direction == "desc", term.nulls))
     where = [_node(ontology, entity_type, node) for node in parsed.filters]
     return Selection(type=type, where=where, order=order, limit=parsed.limit, offset=parsed.offset, select=select)
 
 
 def _property(entity_type: EntityType, name: str) -> Property:
-    described = entity_type.named(name)
-    if described is None:
+    prop = entity_type.get_property(name)
+    if prop is None:
         raise QueryValidationError(f"'{name}' is not a property of '{entity_type.label}'")
-    return described
+    return prop
 
 
-def _column(ontology: Ontology, entity_type: EntityType, described: Property) -> Column:
-    column = ontology.column(described)
+def _column(ontology: Ontology, entity_type: EntityType, prop: Property) -> Column:
+    column = ontology.column(prop)
     if column is None:
-        raise QueryValidationError(f"'{entity_type.label}.{described.name}' is a {described.type}, which is not compared")
+        raise QueryValidationError(f"'{entity_type.label}.{prop.name}' is a {prop.type}, which is not compared")
     return column
 
 
 def _node(ontology: Ontology, entity_type: EntityType, node: Filter | LogicalGroup) -> Condition | Group:
     if isinstance(node, LogicalGroup):
         return Group(node.conjunction, node.negated, [_node(ontology, entity_type, child) for child in node.children])
-    described = _property(entity_type, node.field)
-    where = f"'{entity_type.label}.{described.name}'"
+    prop = _property(entity_type, node.field)
+    where = f"'{entity_type.label}.{prop.name}'"
     if node.op is Operator.fts:
         raise QueryValidationError("a search of text is asked of the search, not of a property")
     if node.op is Operator.is_:
         said = parse_is_value(node.value)
         if said == "null":
-            return Condition(described.name, ontology.column(described) or "text", "null", None, node.negated)
-        if described.type != "boolean":
-            raise QueryValidationError(f"{where} is a {described.type}: 'is.{said}' is asked of a Boolean")
-        return Condition(described.name, "number", "=", 1.0 if said == "true" else 0.0, node.negated)
-    column = _column(ontology, entity_type, described)
+            return Condition(prop.name, ontology.column(prop) or "text", "null", None, node.negated)
+        if prop.type != "boolean":
+            raise QueryValidationError(f"{where} is a {prop.type}: 'is.{said}' is asked of a Boolean")
+        return Condition(prop.name, "number", "=", 1.0 if said == "true" else 0.0, node.negated)
+    column = _column(ontology, entity_type, prop)
     if node.op in (Operator.like, Operator.ilike):
         if column != "text":
-            raise QueryValidationError(f"{where} is a {described.type}: a pattern is asked of text")
-        return Condition(described.name, column, _COMPARE[node.op], node.value, node.negated)
+            raise QueryValidationError(f"{where} is a {prop.type}: a pattern is asked of text")
+        return Condition(prop.name, column, _COMPARE[node.op], node.value, node.negated)
     raws = parse_in_list(node.value) if node.op is Operator.in_ else [node.value]
-    values = [_value(ontology, entity_type, described, raw) for raw in raws]
+    values = [_value(ontology, entity_type, prop, raw) for raw in raws]
     value = values if node.op is Operator.in_ else values[0]
-    return Condition(described.name, column, _COMPARE[node.op], value, node.negated)  # type: ignore[arg-type]  # the values are all of one column
+    return Condition(prop.name, column, _COMPARE[node.op], value, node.negated)  # type: ignore[arg-type]  # all values share the same column type
 
 
-def _value(ontology: Ontology, entity_type: EntityType, described: Property, raw: str) -> str | float:
-    """Parse *raw* query text into the typed store comparison value for *described*."""
+def _value(ontology: Ontology, entity_type: EntityType, prop: Property, raw: str) -> str | float:
+    """Parse *raw* query text into the typed store comparison value for *prop*."""
     given: object = raw
     try:
-        if described.type == "integer":
+        if prop.type == "integer":
             given = int(raw)
-        elif described.type == "float":
+        elif prop.type == "float":
             given = float(raw)
-        elif described.type == "boolean":
+        elif prop.type == "boolean":
             given = {"true": True, "false": False}[raw]
-        cell = ontology.cell(entity_type.label, described, given)
-    except (Unfit, ValueError, KeyError) as error:
-        raise QueryValidationError(f"'{entity_type.label}.{described.name}' is a {described.type}, and {raw!r} is not") from error
+        cell = ontology.cell(entity_type.label, prop, given)
+    except (SchemaViolationError, ValueError, KeyError) as error:
+        raise QueryValidationError(f"'{entity_type.label}.{prop.name}' is a {prop.type}, and {raw!r} is not") from error
     return cell.number if cell.number is not None else str(cell.text)

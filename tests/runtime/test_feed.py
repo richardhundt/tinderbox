@@ -20,7 +20,7 @@ from test_runtime import running
 from tinderbox.host import RetryPolicy
 from tinderbox.log import Entry, SqliteLog
 from tinderbox.gate import Scopes
-from tinderbox.runtime import Acting, Feed, MayNotAct, Operating, Runtime
+from tinderbox.runtime import Feed, OperatorClient, RoleClient, Runtime, UnauthorizedRoleError
 
 
 @asynccontextmanager
@@ -163,16 +163,16 @@ async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its
     runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=1))
     every = Scopes(["runtime.log:read"])
     # With the scope to read the log a role watches every entry, whether or not it is a role of a protocol.
-    assert isinstance(runtime.watching("operator", every), Operating) and isinstance(runtime.watching("Refund/finance", every), Operating)
+    assert isinstance(runtime.watching("operator", every), OperatorClient) and isinstance(runtime.watching("Refund/finance", every), OperatorClient)
     # Without it a role of a protocol watches as that role.  No other scope is that one: none on an entity type or
     # with a `*` for the noun, none on another noun of the runtime, and to write the log is not to read it.
     other = Scopes(["*:read", "*:*", "Order:read", "runtime.parked:read", "runtime.consumers:read", "runtime.log:write"])
     for held in (Scopes(), other):
         support = runtime.watching("Refund/support", held)
-        assert isinstance(support, Acting) and support.name == "Refund/support"
+        assert isinstance(support, RoleClient) and support.name == "Refund/support"
         # What is neither watches nothing.
         for name in ("support", "Order/buyer", "admin", "operator", ""):
-            with pytest.raises(MayNotAct):
+            with pytest.raises(UnauthorizedRoleError):
                 runtime.watching(name, held)
 
     # One return runs to its end.  Then two more begin, and the carrier's endpoint is down: its turn is parked.
@@ -193,30 +193,30 @@ async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its
 
     # An operator sees each entry, the parked turn among them.
     operator = runtime.watching("operator", every)
-    assert all(operator.shows(one) for one in kept)
+    assert all(operator.can_see(one) for one in kept)
     # Whoever operates without the scope to read the log is shown no entry.
-    assert not any(runtime.operating(other).shows(one) for one in kept)
+    assert not any(runtime.operating(other).can_see(one) for one in kept)
     # A role sees the entries of the messages that it sent or received, and no other: nothing of another role, no parked turn.
     for name in ("support", "customer", "carrier", "payments", "finance"):
         role = runtime.acting(f"Refund/{name}")
-        seen = [one for one in kept if role.shows(one)]
+        seen = [one for one in kept if role.can_see(one)]
         assert all(one.value["form"] == "host.entry/1" and one.value["role"] == name for one in seen)
         # Finance takes no part in a return that is not escalated; each of the others sees something.
         assert (len(seen) > 0) == (name != "finance")
         assert [one.offset for one in seen] == [one.offset for one in kept if one.value.get("role") == name and one.value["form"] == "host.entry/1"]
     # Each entry of a message is seen by exactly one role: its sender, or its receiver.
     roles = [runtime.acting(f"Refund/{name}") for name in ("support", "customer", "carrier", "payments", "finance")]
-    assert all(sum(role.shows(one) for role in roles) == (0 if one.offset in turns else 1) for one in kept)
+    assert all(sum(role.can_see(one) for role in roles) == (0 if one.offset in turns else 1) for one in kept)
     # What is no entry of a host is seen by no role.
-    assert not support.shows(Entry(0, "a line of text")) and not support.shows(Entry(0, {"form": "host.entry/1", "role": "support"}))
-    assert not support.shows(Entry(0, {"form": "host.entry/1", "role": "support", "message": {"protocol": "sha256:another"}}))
+    assert not support.can_see(Entry(0, "a line of text")) and not support.can_see(Entry(0, {"form": "host.entry/1", "role": "support"}))
+    assert not support.can_see(Entry(0, {"form": "host.entry/1", "role": "support", "message": {"protocol": "sha256:another"}}))
 
     # The feed gives a reader what its role is shown, and passes over the rest.
     feed = Feed(runtime, idle=QUICK)
     async with fed(feed):
-        everything, desk = Reader(feed, 0, operator.shows), Reader(feed, 0, support.shows)
+        everything, desk = Reader(feed, 0, operator.can_see), Reader(feed, 0, support.can_see)
         await everything.has([one.offset for one in kept])
-        await desk.has([one.offset for one in kept if support.shows(one)])
+        await desk.has([one.offset for one in kept if support.can_see(one)])
         assert 0 < len(desk.offsets) < len(everything.offsets)
 
 

@@ -33,7 +33,7 @@ class KnowledgeToolsConfig(PluginConfig):
     """Default maximum number of entities returned when the model omits a limit."""
 
 
-class KnowledgeToolsFor(Plugin[KnowledgeToolsConfig]):
+class KnowledgeToolsPlugin(Plugin[KnowledgeToolsConfig]):
     """Firebox plugin that offers ``KnowledgeTools`` to configured roles.
 
     Subclass hooks:

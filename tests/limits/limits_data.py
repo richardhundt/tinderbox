@@ -1,4 +1,4 @@
-"""What the tests of the plugin ``ask-limits`` share: the returns desk, a
+"""What the tests of the plugin ``concurrency-limits`` share: the returns desk, a
 runtime with a short ``idle``, and a support that works until a test lets
 it go, which a deployment of a test names as ``limits_data:Name``."""
 

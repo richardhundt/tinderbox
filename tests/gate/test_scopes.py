@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tinderbox.gate import OWN, NotAScope, Refused, Scope, Scopes
+from tinderbox.gate import OWN, InvalidScopeError, PermissionDeniedError, Scope, Scopes
 
 
 def test_scope_1_a_scope_is_a_noun_and_a_verb() -> None:
@@ -18,9 +18,9 @@ def test_scope_1_a_scope_is_a_noun_and_a_verb() -> None:
         (" Order:read", "is not the noun"),
         ("Order:", "'' is not a verb"),
     ):
-        with pytest.raises(NotAScope, match=said):
+        with pytest.raises(InvalidScopeError, match=said):
             Scope.parse(text)
-    with pytest.raises(NotAScope):
+    with pytest.raises(InvalidScopeError):
         Scopes(["Order:read", "Customer"])
 
 
@@ -55,12 +55,12 @@ def test_scope_4_a_noun_with_a_dot_is_somebodys_own_and_only_a_scope_that_names_
     assert not held.allows("read", "runtime.consumers") and not held.allows("read", "parked") and not held.allows("read", "Order")
     assert Scope.parse("runtime.parked:read") == Scope("runtime.parked", "read") and str(Scope("runtime.parked", "read")) == "runtime.parked:read"
     # What is needed and is not held is refused, in one form of words for whoever asks.
-    held.need("read", "runtime.parked")
-    with pytest.raises(Refused, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write") as refused:
-        held.need("write", "runtime.parked")
-    assert (refused.value.verb, refused.value.noun) == ("write", "runtime.parked") and issubclass(Refused, PermissionError)
-    with pytest.raises(Refused, match="it takes Customer:read"):
-        Scopes(["Order:read"]).need("read", "Customer")
+    held.require("read", "runtime.parked")
+    with pytest.raises(PermissionDeniedError, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write") as refused:
+        held.require("write", "runtime.parked")
+    assert (refused.value.verb, refused.value.noun) == ("write", "runtime.parked") and issubclass(PermissionDeniedError, PermissionError)
+    with pytest.raises(PermissionDeniedError, match="it takes Customer:read"):
+        Scopes(["Order:read"]).require("read", "Customer")
 
 
 def test_scopes_are_a_set() -> None:

@@ -39,14 +39,14 @@ Role = Annotated[str, typer.Argument(help="The role: one of a protocol by the na
 AScope = Annotated[str, typer.Argument(help="The scope, noun:verb: runtime.parked:read.")]
 
 
-def done[T](directory: Path, action: Callable[[Gate], Awaitable[T]]) -> T:
+def _run_with_gate[T](directory: Path, action: Callable[[Gate], Awaitable[T]]) -> T:
     """Open the gate in `directory`, await `action` against it, and close it."""
     with Gate.open(directory) as gate:
-        return asyncio.run(_awaited(action(gate)))
+        return asyncio.run(_resolve(action(gate)))
 
 
-async def _awaited[T](given: Awaitable[T]) -> T:
-    return await given
+async def _resolve[T](result: Awaitable[T]) -> T:
+    return await result
 
 
 @app.command()
@@ -59,26 +59,26 @@ def create(directory: Directory) -> None:
 def load(directory: Directory, document: Annotated[Path, typer.Argument(help="The protocol document.")]) -> None:
     """Register a protocol's roles so they can hold grants."""
     protocol = flint.document.load(json.loads(document.read_text(encoding="utf-8")))
-    done(directory, lambda gate: gate.load(protocol))
+    _run_with_gate(directory, lambda gate: gate.load(protocol))
     print(protocol.name)
 
 
 @app.command()
 def grant(directory: Directory, role: Role, scope: AScope) -> None:
     """Grant a scope to a role."""
-    done(directory, lambda gate: gate.grant(role, scope))
+    _run_with_gate(directory, lambda gate: gate.grant(role, scope))
 
 
 @app.command()
 def revoke(directory: Directory, role: Role, scope: AScope) -> None:
     """Revoke a scope from a role."""
-    done(directory, lambda gate: gate.revoke(role, scope))
+    _run_with_gate(directory, lambda gate: gate.revoke(role, scope))
 
 
 @app.command()
 def grants(directory: Directory) -> None:
     """List all roles with grants and their scopes."""
-    for role, scopes in done(directory, lambda gate: gate.grants()).items():
+    for role, scopes in _run_with_gate(directory, lambda gate: gate.grants()).items():
         print(" ".join([role, *(str(scope) for scope in scopes)]))
 
 

@@ -28,7 +28,7 @@ def test_rest_1_the_ontology_and_one_entity(client: TestClient) -> None:
     got = client.get("/entities/Order/O-1")
     assert got.status_code == 200 and got.json() == {"type": "Order", "id": "O-1", "properties": ORDERS[0]}
     missing = client.get("/entities/Order/O-9")
-    assert missing.status_code == 404 and missing.json() == {"error": "NotFound", "why": "there is no Order 'O-9'"}
+    assert missing.status_code == 404 and missing.json() == {"error": "NotFoundError", "why": "there is no Order 'O-9'"}
 
 
 def test_rest_2_a_list_is_asked_for_in_postgrests_syntax(client: TestClient) -> None:
@@ -62,7 +62,7 @@ def test_rest_4_a_write_that_does_not_fit_the_ontology_is_422_with_what_is_wrong
         ({"order_id": "O-7", "price": "1.00"}, "the 'order_id' of the body is not the 'O-6' of the path"),
     ):
         refused = client.put("/entities/Order/O-6", json=body)
-        assert refused.status_code == 422 and refused.json()["error"] == "Unfit" and said in refused.json()["why"]
+        assert refused.status_code == 422 and refused.json()["error"] == "SchemaViolationError" and said in refused.json()["why"]
     assert client.get("/entities/Order/O-6").status_code == 404
     assert client.put("/entities/Shop/S-1", json={}).status_code == 422
 
@@ -110,7 +110,7 @@ def test_rest_8_each_request_is_answered_through_the_scopes_of_its_role_as_they_
     assert [one["entity"]["type"] for one in client.get("/search?q=muller", headers=desk).json()] == ["Customer", "Customer"]
     # What the role may not do is 403, with the scope that it takes.
     refused = client.put("/entities/Order/O-9", json={"price": "1.00"}, headers=desk)
-    assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller write Order: it takes Order:write"}
+    assert refused.status_code == 403 and refused.json() == {"error": "PermissionDeniedError", "why": "no scope lets a caller write Order: it takes Order:write"}
     assert client.post("/batch", json=[{"op": "delete", "type": "Order", "id": "O-1"}], headers=desk).status_code == 403
     assert client.get("/grants", headers=desk).json()["why"] == "no scope lets a caller read gate.grants: it takes gate.grants:read"
     assert client.post("/principals", json={"name": "x"}, headers=desk).status_code == 403
@@ -121,7 +121,7 @@ def test_rest_8_each_request_is_answered_through_the_scopes_of_its_role_as_they_
     # The protocol is forgotten: the token is good, and its role is none.
     assert client.delete("/protocols/Refund", headers=owner).status_code == 204
     gone = client.get("/entities/Customer/C-1", headers=desk)
-    assert gone.status_code == 403 and gone.json()["error"] == "RoleGone"
+    assert gone.status_code == 403 and gone.json()["error"] == "RoleRemovedError"
 
 
 def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_the_token(app: TestClient, owner_key: str, directory: Path) -> None:
@@ -137,7 +137,7 @@ def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_
     # A wrong key and a name that there is not: 401 in the same words, with the header that OAuth2 asks for.
     for name, wrong in (("owner", "not the key"), ("nobody", owner_key)):
         refused = app.post("/token", data={"username": name, "password": wrong})
-        assert refused.status_code == 401 and refused.json() == {"error": "BadCredentials", "why": "the name or the key is wrong"}
+        assert refused.status_code == 401 and refused.json() == {"error": "InvalidCredentialsError", "why": "the name or the key is wrong"}
         assert refused.headers["www-authenticate"] == "Bearer"
     # No token, and what is no token: 401 before any route.
     for headers in ({}, {"Authorization": "Bearer not-a-token"}, {"Authorization": "Basic b3duZXI6eA=="}):
@@ -146,11 +146,11 @@ def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_
     # The role is the form's scope: one of several is named, and one that the principal may not act in is 403.
     assert app.put("/principals/owner/roles", json={"role": "auditor"}, headers=header).status_code == 204
     several = app.post("/token", data={"username": "owner", "password": owner_key})
-    assert several.status_code == 400 and several.json() == {"error": "RoleNeeded", "why": "'owner' may act as auditor, owner: say which"}
+    assert several.status_code == 400 and several.json() == {"error": "RoleRequiredError", "why": "'owner' may act as auditor, owner: say which"}
     assert app.post("/token", data={"username": "owner", "password": owner_key, "scope": "auditor"}).json()["role"] == "auditor"
     assert app.post("/token", data={"username": "owner", "password": owner_key, "scope": "auditor owner"}).status_code == 400
     unbound = app.post("/token", data={"username": "owner", "password": owner_key, "scope": "Refund/support"})
-    assert unbound.status_code == 403 and unbound.json()["error"] == "NotBound"
+    assert unbound.status_code == 403 and unbound.json()["error"] == "RoleNotBoundError"
     assert app.post("/token", data={"username": "owner"}).status_code == 422
     # The token is signed with the secret of the directory: another app over the same directory reads it.
     with TestClient(create_app(lambda: KnowledgeService.open(directory))) as other:
@@ -168,9 +168,9 @@ def test_rest_10_the_administration_over_http(client: TestClient, document: Any)
     assert client.put("/grants", json={"role": "Refund/support", "scope": "Order:read"}).status_code == 204
     assert client.get("/grants").json()["Refund/support"] == ["Order:read"]
     for given, status, error in (
-        ({"role": "Refund/clerk", "scope": "Order:read"}, 404, "UnknownRole"),
-        ({"role": "Refund/support", "scope": "Ordr:read"}, 422, "UnknownNoun"),
-        ({"role": "Refund/support", "scope": "Order"}, 422, "NotAScope"),
+        ({"role": "Refund/clerk", "scope": "Order:read"}, 404, "UnknownRoleError"),
+        ({"role": "Refund/support", "scope": "Ordr:read"}, 422, "UnknownNounError"),
+        ({"role": "Refund/support", "scope": "Order"}, 422, "InvalidScopeError"),
         ({"role": " ", "scope": "Order:read"}, 422, "ValueError"),
     ):
         answer = client.put("/grants", json=given)
@@ -182,7 +182,7 @@ def test_rest_10_the_administration_over_http(client: TestClient, document: Any)
     assert client.post("/principals", json={"name": "person", "key": "correct horse battery staple"}).json()["key"] == "correct horse battery staple"
     assert client.put("/principals/desk-agent/roles", json={"role": "Refund/support"}).status_code == 204
     assert client.put("/principals/desk-agent/roles", json={"role": "Refund/clerk"}).status_code == 404
-    assert client.put("/principals/nobody/roles", json={"role": "Refund/support"}).json()["error"] == "UnknownPrincipal"
+    assert client.put("/principals/nobody/roles", json={"role": "Refund/support"}).json()["error"] == "UnknownPrincipalError"
     listed = client.get("/principals").json()
     assert listed == [{"name": "desk-agent", "roles": ["Refund/support"]}, {"name": "owner", "roles": ["owner"]}, {"name": "person", "roles": []}]
     # Another key ends the tokens of the old one.
@@ -199,7 +199,7 @@ def test_rest_10_the_administration_over_http(client: TestClient, document: Any)
     narrower = copy.deepcopy(SHOP)
     narrower["entity_types"][1]["properties"] = [one for one in narrower["entity_types"][1]["properties"] if one["name"] != "note"]
     unfit = client.put("/ontology", json=narrower)
-    assert unfit.status_code == 422 and unfit.json()["error"] == "DoesNotFit" and unfit.json()["misfits"][0] == "Order 'O-1': 'note' is not a property of 'Order'"
+    assert unfit.status_code == 422 and unfit.json()["error"] == "OntologyMigrationError" and unfit.json()["misfits"][0] == "Order 'O-1': 'note' is not a property of 'Order'"
     wider = copy.deepcopy(SHOP)
     wider["entity_types"].append({"label": "Ticket", "properties": [{"name": "ticket_id", "identity": True}]})
     assert client.put("/ontology", json=wider).status_code == 204
@@ -219,7 +219,7 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     assert open_routes == ["POST /token"]
     assert len(spec["paths"]) == 18 and spec["info"]["title"] == "Tinderbox knowledge server"
     # Each body and answer is a model with a name.
-    for name in ("Entity", "Link", "Found", "Ontology", "Put", "Patch", "Grant", "Keyed", "TokenAnswer", "Me", "PrincipalAnswer"):
+    for name in ("Entity", "Link", "SearchHit", "Ontology", "Put", "Patch", "Grant", "CreatedPrincipalResponse", "TokenResponse", "Me", "PrincipalResponse"):
         assert name in spec["components"]["schemas"], name
     assert spec["paths"]["/entities/{type}/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Entity"}
     assert "Requires `gate.grants:write`" in spec["paths"]["/grants"]["put"]["description"]
@@ -259,10 +259,10 @@ def test_rest_13_the_id_of_one_entity_is_the_rest_of_the_path(client: TestClient
         assert client.delete(path).status_code == 204
         # Gone, in the words of the surface: the route was found, the entity was not.
         missing = client.get(path)
-        assert missing.status_code == 404 and missing.json() == {"error": "NotFound", "why": f"there is no Order '{id}'"}
+        assert missing.status_code == 404 and missing.json() == {"error": "NotFoundError", "why": f"there is no Order '{id}'"}
     # The body still cannot name another entity than the path.
     refused = client.put("/entities/Order/a%2Fb", json={"order_id": "a/c", "price": "1.00"})
     assert refused.status_code == 422 and "the 'order_id' of the body is not the 'a/b' of the path" in refused.json()["why"]
     # The list is the path with nothing after the type; a slash at its end is the empty id.
     assert ids(client.get("/entities/Order")) == ["O-1", "O-2", "O-3", "O-4"]
-    assert client.get("/entities/Order/").json() == {"error": "NotFound", "why": "there is no Order ''"}
+    assert client.get("/entities/Order/").json() == {"error": "NotFoundError", "why": "there is no Order ''"}

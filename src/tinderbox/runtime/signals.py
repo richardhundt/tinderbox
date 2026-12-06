@@ -1,11 +1,11 @@
 """Runtime event types emitted on `firebox.Events`.
 
-    events.on(TurnParked, tell)            # notified when a turn is parked
-    events.on(AgentEvent, recorder.heard)  # notified of each agent activity event
-    events.on(AskEnded, recorder.ended)    # notified of each dispatch outcome
-    events.on(Asking, around)              # waterfall around each actor dispatch
-    events.on(ModelRequesting, around)     # waterfall around each agent LLM request
-    events.on(ToolCalling, around)         # waterfall around each agent tool execution
+    events.on(TurnParked, tell)                             # notified when a turn is parked
+    events.on(AgentEvent, recorder.on_agent_event)          # notified of each agent activity event
+    events.on(DispatchFinished, recorder.on_dispatch_finished)  # notified of each dispatch outcome
+    events.on(Dispatching, around)                          # waterfall around each actor dispatch
+    events.on(ModelRequesting, around)                      # waterfall around each agent LLM request
+    events.on(ToolCalling, around)                          # waterfall around each agent tool execution
 
 The first three are `Told` notifications: the runtime expects no return value
 from their listeners. The last three are `Around` waterfalls wrapping an actor
@@ -14,8 +14,8 @@ built-in waterfall listeners; any listener that skips `next` or alters the
 return value changes protocol behavior and is responsible for that change
 (`PRINCIPLES.md`, 13).
 
-`FiresEvents` is the Pydantic AI capability passed by the `agent` plugin to emit
-`ModelRequesting` and `ToolCalling` from inside Pydantic AI.
+`RuntimeEventsCapability` is the Pydantic AI capability passed by the `agent`
+plugin to emit `ModelRequesting` and `ToolCalling` from inside Pydantic AI.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 
 from tinderbox.actors import TurnContext
-from tinderbox.host import Asked, Parked, Turn
+from tinderbox.host import DispatchResult, Parked, Turn
 from firebox import Around, Events, Told
 
 
@@ -60,18 +60,18 @@ class AgentEvent(Told):
 
 
 @dataclass(frozen=True)
-class AskEnded(Told):
-    """Notification carrying the `Asked` outcome of any actor dispatch (agent or otherwise).
+class DispatchFinished(Told):
+    """Notification carrying the `DispatchResult` outcome of any actor dispatch (agent or otherwise).
 
     Dispatched via `parallel`; listener exceptions are logged to the application
     logger.
     """
 
-    asked: Asked
+    result: DispatchResult
 
 
 @dataclass(frozen=True)
-class Asking(Around[Any]):
+class Dispatching(Around[Any]):
     """Waterfall fired around an actor dispatch for protocol-qualified `role` and `turn`.
 
     Calling `next` invokes the actor and returns a transaction or `None`.
@@ -111,7 +111,7 @@ class ToolCalling(Around[Any]):
 
 
 @dataclass
-class FiresEvents(AbstractCapability[TurnContext]):
+class RuntimeEventsCapability(AbstractCapability[TurnContext]):
     """Pydantic AI capability emitting `ModelRequesting` and `ToolCalling` waterfalls on `events`.
 
     Acts as a no-op pass-through when no listeners are registered.

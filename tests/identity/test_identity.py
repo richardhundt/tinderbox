@@ -11,19 +11,19 @@ import pytest
 from pwdlib import PasswordHash
 
 from tinderbox.identity import (
-    BadCredentials,
-    BadToken,
+    AuthenticationError,
     Claims,
     Identity,
-    NameTaken,
-    NotBound,
-    NotSignedIn,
+    InvalidCredentialsError,
+    InvalidTokenError,
     Principal,
-    RoleNeeded,
+    PrincipalExistsError,
+    RoleNotBoundError,
+    RoleRequiredError,
     SqlitePrincipalStore,
     Token,
     Tokens,
-    UnknownPrincipal,
+    UnknownPrincipalError,
 )
 
 
@@ -66,7 +66,7 @@ async def test_id_1_a_principal_has_a_key_that_comes_back_once_and_is_kept_as_it
     # What is kept is an Argon2 hash that the key answers to, and the key is not in the file.
     assert kept is not None and kept.startswith("$argon2id$") and PasswordHash.recommended().verify(key, kept)
     assert not held(tmp_path / "principals.sqlite", key)
-    with pytest.raises(NameTaken, match="there is a principal 'desk-agent' already"):
+    with pytest.raises(PrincipalExistsError, match="there is a principal 'desk-agent' already"):
         await identity.add("desk-agent")
     for name in ("", " x"):
         with pytest.raises(ValueError, match="is not the name of a principal"):
@@ -88,25 +88,25 @@ async def test_id_2_a_token_is_for_a_name_its_key_and_a_role_that_it_may_act_in(
     assert token.text not in repr(token) and "expires" in repr(token)
     # A wrong key and a name that there is not are refused in the same words.
     for name, wrong in (("desk-agent", "not the key"), ("nobody", key), ("desk-agent", "")):
-        with pytest.raises(BadCredentials, match="^the name or the key is wrong$") as refused:
+        with pytest.raises(InvalidCredentialsError, match="^the name or the key is wrong$") as refused:
             await identity.token(name, wrong, "Refund/support")
-        assert isinstance(refused.value, NotSignedIn)
-    with pytest.raises(NotBound, match="'desk-agent' may not act as 'Refund/customer'") as unbound:
+        assert isinstance(refused.value, AuthenticationError)
+    with pytest.raises(RoleNotBoundError, match="'desk-agent' may not act as 'Refund/customer'") as unbound:
         await identity.token("desk-agent", key, "Refund/customer")
     assert isinstance(unbound.value, PermissionError)
     # A role is not tried before the key: a wrong key learns nothing of the roles.
-    with pytest.raises(BadCredentials):
+    with pytest.raises(InvalidCredentialsError):
         await identity.token("desk-agent", "not the key", "Refund/customer")
 
 
 async def test_id_3_with_no_role_named_the_token_is_for_the_one_role(identity: Identity) -> None:
     key = await identity.add("desk-agent")
-    with pytest.raises(NotBound, match="'desk-agent' may not act in any role"):
+    with pytest.raises(RoleNotBoundError, match="'desk-agent' may not act in any role"):
         await identity.token("desk-agent", key)
     await identity.bind("desk-agent", "Refund/support")
     assert (await identity.claims((await identity.token("desk-agent", key)).text)).role == "Refund/support"
     await identity.bind("desk-agent", "Order/seller")
-    with pytest.raises(RoleNeeded, match="'desk-agent' may act as Order/seller, Refund/support: say which"):
+    with pytest.raises(RoleRequiredError, match="'desk-agent' may act as Order/seller, Refund/support: say which"):
         await identity.token("desk-agent", key)
     assert (await identity.claims((await identity.token("desk-agent", key, "Order/seller")).text)).role == "Order/seller"
 
@@ -125,9 +125,9 @@ async def test_id_4_a_token_is_a_jwt_signed_with_the_secret_and_another_is_no_to
     short = jwt.encode({"sub": "desk-agent"}, "x" * 32, algorithm="HS256")
     changed = token.text[:-3] + ("AAA" if not token.text.endswith("AAA") else "BBB")
     for text in (forged, unsigned, short, changed, "not a token", ""):
-        with pytest.raises(BadToken, match="^this is no token, or it has ended$") as refused:
+        with pytest.raises(InvalidTokenError, match="^this is no token, or it has ended$") as refused:
             await identity.claims(text)
-        assert isinstance(refused.value, NotSignedIn)
+        assert isinstance(refused.value, AuthenticationError)
     # Another identity with the same secret reads it: nothing but the secret and the store is needed.
     again = Identity(store, identity.tokens, clock=clock)
     assert (await again.claims(token.text)).principal == "desk-agent"
@@ -138,7 +138,7 @@ async def test_id_4_a_token_is_a_jwt_signed_with_the_secret_and_another_is_no_to
     assert (await mine.claims(jwt.encode(whole, secret, algorithm="HS256"))).role == "Refund/support"
     for missing in ("sub", "role", "key", "exp"):
         part = {name: value for name, value in whole.items() if name != missing}
-        with pytest.raises(BadToken):
+        with pytest.raises(InvalidTokenError):
             await mine.claims(jwt.encode(part, secret, algorithm="HS256"))
     with pytest.raises(ValueError, match="32 characters or more"):
         Tokens("short")
@@ -152,7 +152,7 @@ async def test_id_5_a_token_ends_at_its_time_and_when_its_principal_changes(iden
     async def ended(token: Token) -> bool:
         try:
             await identity.claims(token.text)
-        except BadToken:
+        except InvalidTokenError:
             return True
         return False
 
@@ -169,7 +169,7 @@ async def test_id_5_a_token_ends_at_its_time_and_when_its_principal_changes(iden
     # Another key: each token of the old one ends, and the old key is no key.
     new = await identity.rekey("desk-agent")
     assert await ended(seller) and new != key
-    with pytest.raises(BadCredentials):
+    with pytest.raises(InvalidCredentialsError):
         await identity.token("desk-agent", key, "Order/seller")
     fresh = await identity.token("desk-agent", new, "Order/seller")
     assert not await ended(fresh)
@@ -191,7 +191,7 @@ async def test_id_6_principals_and_their_roles(identity: Identity) -> None:
     await identity.unbind("desk-agent", "Refund/support")
     assert (await identity.principal("desk-agent")).roles == ()
     for asked in (identity.principal("nobody"), identity.bind("nobody", "x"), identity.unbind("nobody", "x"), identity.rekey("nobody"), identity.remove("nobody")):
-        with pytest.raises(UnknownPrincipal, match="there is no principal 'nobody'"):
+        with pytest.raises(UnknownPrincipalError, match="there is no principal 'nobody'"):
             await asked
     await identity.remove("loader")
     assert [one.name for one in await identity.principals()] == ["desk-agent"]
@@ -208,5 +208,5 @@ async def test_id_7_the_lifetime_and_the_hasher_are_the_deployments(store: Sqlit
     token = await identity.token("desk-agent", key)
     assert token.expires == clock.now + 60
     clock.now += 60
-    with pytest.raises(BadToken):
+    with pytest.raises(InvalidTokenError):
         await identity.claims(token.text)

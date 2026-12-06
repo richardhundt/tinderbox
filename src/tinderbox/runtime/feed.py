@@ -3,7 +3,7 @@
     feed = Feed(runtime)
     task = asyncio.create_task(feed.run())  # single task awaits log growth for all readers
     start = feed.start("latest")            # or "earliest", or a specific offset
-    async for kept in feed.follow(start, runtime.watching(role, scopes).shows):
+    async for entry in feed.follow(start, runtime.watching(role, scopes).can_see):
         ...                                 # each visible entry, once, in order
 
 Readers supply their starting offset and track their own cursor; neither the
@@ -42,7 +42,7 @@ EARLIEST = "earliest"
 LATEST = "latest"
 
 
-def everything(kept: Entry) -> bool:
+def allow_all(entry: Entry) -> bool:
     """Default visibility predicate for `Feed.follow` that admits every entry."""
     return True
 
@@ -61,71 +61,71 @@ class Feed:
         self.idle = idle
         self.batch = batch
         self._stopped = False
-        # Set, and replaced by a new one, each time the log has grown and when the feed is stopped.
+        # Signaled and replaced whenever the log grows or the feed stops.
         self._pulse = asyncio.Event()
 
-    # -- where a reader starts ---------------------------------------------------------
+    # -- cursor resolution -------------------------------------------------------------
 
-    def start(self, given: str | int) -> int:
-        """Resolve `given` to a starting log offset.
+    def start(self, cursor: str | int) -> int:
+        """Resolve `cursor` to a starting log offset.
 
         Accepts an integer offset, a decimal digit string, `"earliest"` (0), or
         `"latest"` (the current log end, reading only future appends).
 
         Raises:
-            ValueError: If `given` is invalid or outside `[0, log.end()]`.
+            ValueError: If `cursor` is invalid or outside `[0, log.end()]`.
         """
-        if given == EARLIEST:
+        if cursor == EARLIEST:
             return 0
         end = self.log.end()
-        if given == LATEST:
+        if cursor == LATEST:
             return end
-        if isinstance(given, str) and given.isascii() and given.isdigit():
-            given = int(given)
-        if isinstance(given, bool) or not isinstance(given, int):
-            raise ValueError(f"a reader starts at an offset, at '{EARLIEST}' or at '{LATEST}', not at {given!r}")
-        if given < 0 or given > end:
-            raise ValueError(f"the log has no offset {given}")
-        return given
+        if isinstance(cursor, str) and cursor.isascii() and cursor.isdigit():
+            cursor = int(cursor)
+        if isinstance(cursor, bool) or not isinstance(cursor, int):
+            raise ValueError(f"a reader starts at an offset, at '{EARLIEST}' or at '{LATEST}', not at {cursor!r}")
+        if cursor < 0 or cursor > end:
+            raise ValueError(f"the log has no offset {cursor}")
+        return cursor
 
-    def after(self, last: str) -> int:
-        """Resolve the resumption offset after `last`, a reader's last received offset as a string.
+    def after(self, last_offset: str) -> int:
+        """Resolve the resumption offset after `last_offset`, a reader's last received offset as a string.
 
         Raises:
-            ValueError: If `last` is not a valid offset present in this log
+            ValueError: If `last_offset` is not a valid offset present in this log
                 (for example, when reconnecting against a different log).
         """
-        if not (last.isascii() and last.isdigit()) or int(last) >= self.log.end():
-            raise ValueError(f"the log has no entry at offset {last!r}")
-        return int(last) + 1
+        if not (last_offset.isascii() and last_offset.isdigit()) or int(last_offset) >= self.log.end():
+            raise ValueError(f"the log has no entry at offset {last_offset!r}")
+        return int(last_offset) + 1
 
-    # -- a reader ----------------------------------------------------------------------
+    # -- streaming ---------------------------------------------------------------------
 
-    async def follow(self, start: int, shows: Callable[[Entry], bool] = everything) -> AsyncGenerator[Entry]:
-        """Yield each entry from `start` onward admitted by `shows`, once and in order.
+    async def follow(self, start: int, predicate: Callable[[Entry], bool] = allow_all) -> AsyncGenerator[Entry]:
+        """Yield each entry from `start` onward admitted by `predicate`, once and in order.
 
         Streams existing entries first, then newly appended entries as they
         arrive. Terminates when the feed is stopped.
         """
         offset = start
         while not self._stopped:
-            # The pulse is taken before the read, with nothing awaited between: an entry that
-            # is added after the read sets this pulse, and one that was added before it is read.
+            # Capture the pulse before reading with no await in between so an append
+            # racing with the read either appears in entries or triggers this pulse.
             pulse = self._pulse
             entries = self.log.read(offset, self.batch)
             if len(entries) == 0:
                 await pulse.wait()
                 continue
-            for kept in entries:
+            for entry in entries:
                 if self._stopped:
                     return
-                if shows(kept):
-                    yield kept
+                if predicate(entry):
+                    yield entry
             offset = entries[-1].offset + 1
-            # A reader with much to catch up on lets the others run between two batches.
+            # Yield control between batches so catch-up readers do not starve other tasks.
             await asyncio.sleep(0)
 
-    # -- the one task that waits -------------------------------------------------------
+    # -- tail watcher ------------------------------------------------------------------
 
     async def run(self) -> None:
         """Await log growth until `stop()` is called, waking followers on each append.
@@ -135,11 +135,11 @@ class Feed:
         """
         self._stopped = False
         end = self.log.end()
-        # A reader that began before this task did may wait for an entry that is there by now: it looks again.
+        # Wake followers that started before run() so they re-read any entries already present.
         self.wake()
         try:
             while not self._stopped:
-                # The log's wait blocks, so it has a thread: the one thread of the feed, however many read.
+                # Offload blocking log.wait() to a single shared worker thread for all followers.
                 if await asyncio.to_thread(self.log.wait, end, self.idle):
                     end = self.log.end()
                     self.wake()

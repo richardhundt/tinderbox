@@ -22,7 +22,7 @@ ANY = "*"
 """Wildcard matching all entity-type nouns or both verbs."""
 
 
-class NotAScope(ValueError):
+class InvalidScopeError(ValueError):
     """Raised when a string cannot be parsed as a valid `noun:verb` scope."""
 
 
@@ -32,7 +32,7 @@ OWN = "."
 preventing namespace collisions."""
 
 
-class Refused(PermissionError):
+class PermissionDeniedError(PermissionError):
     """Raised when a `Scopes` set does not permit the requested verb on a noun.
 
     Attributes:
@@ -60,20 +60,20 @@ class Scope:
 
     def __post_init__(self) -> None:
         if self.noun == "" or self.noun != self.noun.strip() or ":" in self.noun:
-            raise NotAScope(f"'{self.noun}' is not the noun of a scope")
+            raise InvalidScopeError(f"'{self.noun}' is not the noun of a scope")
         if self.verb not in (*VERBS, ANY):
-            raise NotAScope(f"'{self.verb}' is not a verb of a scope: {', '.join(VERBS)} or {ANY}")
+            raise InvalidScopeError(f"'{self.verb}' is not a verb of a scope: {', '.join(VERBS)} or {ANY}")
 
     @classmethod
     def parse(cls, text: str) -> Scope:
         """Parse a `noun:verb` string (e.g. `Order:read`) into a `Scope`.
 
         Raises:
-            NotAScope: If `text` is malformed or uses an unsupported verb.
+            InvalidScopeError: If `text` is malformed or uses an unsupported verb.
         """
         noun, colon, verb = text.partition(":")
         if colon == "":
-            raise NotAScope(f"'{text}' is not a scope: a scope is noun:verb")
+            raise InvalidScopeError(f"'{text}' is not a scope: a scope is noun:verb")
         return cls(noun, verb)
 
     def allows(self, verb: str, noun: str) -> bool:
@@ -113,10 +113,10 @@ class Scopes:
             raise ValueError(f"'{verb}' is not a verb: {', '.join(VERBS)}")
         return any(one.allows(verb, noun) for one in self._scopes)
 
-    def need(self, verb: str, noun: str) -> None:
-        """Require `verb` on `noun`, raising `Refused` if not permitted."""
+    def require(self, verb: str, noun: str) -> None:
+        """Require `verb` on `noun`, raising `PermissionDeniedError` if not permitted."""
         if not self.allows(verb, noun):
-            raise Refused(verb, noun)
+            raise PermissionDeniedError(verb, noun)
 
     def __iter__(self) -> Iterator[Scope]:
         return iter(sorted(self._scopes))

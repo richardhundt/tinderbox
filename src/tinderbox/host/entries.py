@@ -29,7 +29,7 @@ RELEASED_MEMBERS = frozenset({"form", "kind", "protocol", "role", "keys"})
 PARKED_MEMBERS = RELEASED_MEMBERS | {"cause", "error", "why", "reason", "attempts"}
 
 
-class Entry(TypedDict):
+class HostEntry(TypedDict):
     """Log entry representing a single sent or received message in a role's record.
 
     Attributes:
@@ -74,7 +74,7 @@ class Parked(TypedDict):
     attempts: int
 
 
-class LogDoesNotFit(Exception):
+class InvalidLogEntryError(Exception):
     """Raised when a log entry cannot be replayed into this host's records.
 
     Occurs if an entry has an invalid schema, references a protocol or role
@@ -82,34 +82,34 @@ class LogDoesNotFit(Exception):
     """
 
 
-def entry(kind: Literal["sent", "received"], role: str, seed: Mapping[str, Any], message: Mapping[str, Any], envelope: Mapping[str, Any]) -> Entry:
-    """Build a message ``Entry`` dict from its components."""
+def make_entry(kind: Literal["sent", "received"], role: str, seed: Mapping[str, Any], message: Mapping[str, Any], envelope: Mapping[str, Any]) -> HostEntry:
+    """Build a message ``HostEntry`` dict from its components."""
     return {"form": FORM, "kind": kind, "role": role, "seed": dict(seed), "message": dict(message), "envelope": dict(envelope)}
 
 
-def checked(value: object, offset: int) -> Entry:
-    """Validate that *value* at *offset* matches the ``Entry`` schema and return it.
+def validate_entry(value: object, offset: int) -> HostEntry:
+    """Validate that *value* at *offset* matches the ``HostEntry`` schema and return it.
 
     The engine validates the message payload separately.
 
     Raises:
-        LogDoesNotFit: If *value* does not match the ``host.entry/1`` schema.
+        InvalidLogEntryError: If *value* does not match the ``host.entry/1`` schema.
     """
     where = f"the entry at offset {offset}"
     if not isinstance(value, Mapping) or set(value) != MEMBERS:
-        raise LogDoesNotFit(f"{where} is not an entry of a host: an object with exactly {sorted(MEMBERS)} is expected")
+        raise InvalidLogEntryError(f"{where} is not an entry of a host: an object with exactly {sorted(MEMBERS)} is expected")
     if value["form"] != FORM:
-        raise LogDoesNotFit(f"{where} has the form {value['form']!r}, not {FORM!r}")
+        raise InvalidLogEntryError(f"{where} has the form {value['form']!r}, not {FORM!r}")
     if value["kind"] not in (SENT, RECEIVED):
-        raise LogDoesNotFit(f"{where} has the kind {value['kind']!r}, not 'sent' or 'received'")
+        raise InvalidLogEntryError(f"{where} has the kind {value['kind']!r}, not 'sent' or 'received'")
     if not isinstance(value["role"], str):
-        raise LogDoesNotFit(f"{where}: its role is not a name")
+        raise InvalidLogEntryError(f"{where}: its role is not a name")
     for member in ("seed", "message", "envelope"):
         if not isinstance(value[member], Mapping):
-            raise LogDoesNotFit(f"{where}: its {member} is not an object")
+            raise InvalidLogEntryError(f"{where}: its {member} is not an object")
     if not isinstance(value["message"].get("protocol"), str) or not isinstance(value["message"].get("message"), str):
-        raise LogDoesNotFit(f"{where}: its message does not name a protocol and a message")
-    return value  # type: ignore[return-value]  # each member was checked
+        raise InvalidLogEntryError(f"{where}: its message does not name a protocol and a message")
+    return value  # type: ignore[return-value]  # All required fields have been validated.
 
 
 def parked_entry(parked: Mapping[str, Any]) -> dict[str, Any]:
@@ -122,21 +122,21 @@ def released_entry(protocol: str, role: str, keys: Mapping[str, Any]) -> dict[st
     return {"form": TURN_FORM, "kind": RELEASED, "protocol": protocol, "role": role, "keys": dict(keys)}
 
 
-def checked_turn(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
+def validate_turn_entry(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
     """Validate that *value* at *offset* matches a parked or released turn entry and return it.
 
     Raises:
-        LogDoesNotFit: If *value* does not match the ``host.turn/1`` schema.
+        InvalidLogEntryError: If *value* does not match the ``host.turn/1`` schema.
     """
     where = f"the entry at offset {offset}"
     kind = value.get("kind")
     if kind not in (PARKED, RELEASED):
-        raise LogDoesNotFit(f"{where} has the kind {kind!r}, not 'parked' or 'released'")
+        raise InvalidLogEntryError(f"{where} has the kind {kind!r}, not 'parked' or 'released'")
     members = PARKED_MEMBERS if kind == PARKED else RELEASED_MEMBERS
     if set(value) != members:
-        raise LogDoesNotFit(f"{where} is not an entry of a {kind} turn: an object with exactly {sorted(members)} is expected")
+        raise InvalidLogEntryError(f"{where} is not an entry of a {kind} turn: an object with exactly {sorted(members)} is expected")
     if not isinstance(value["protocol"], str) or not isinstance(value["role"], str) or not isinstance(value["keys"], Mapping):
-        raise LogDoesNotFit(f"{where}: a turn names a protocol, a role and the keys of an enactment")
+        raise InvalidLogEntryError(f"{where}: a turn names a protocol, a role and the keys of an enactment")
     if kind == PARKED:
         fits = (
             (value["cause"] is None or isinstance(value["cause"], int))
@@ -146,5 +146,5 @@ def checked_turn(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
             and isinstance(value["attempts"], int)
         )
         if not fits:
-            raise LogDoesNotFit(f"{where}: a parked turn has a cause, an error, why, a reason and a count of attempts")
+            raise InvalidLogEntryError(f"{where}: a parked turn has a cause, an error, why, a reason and a count of attempts")
     return value

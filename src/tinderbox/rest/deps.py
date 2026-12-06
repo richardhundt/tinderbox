@@ -6,14 +6,14 @@ browser sessions are enabled—via the session cookie (``browser``).
 
 ``Identity`` authenticates the caller and ``Gate`` resolves the scopes held by
 the caller's role. Each underlying service enforces authorization:
-``KnowledgeService`` backs ``Seen`` and ``Admin``, while ``Runtime`` backs
-``AsRole``, ``AsOperator``, and ``Watcher``. Plugins register their services on
+``KnowledgeService`` backs ``ScopedKnowledge`` and ``Admin``, while ``Runtime`` backs
+``RoleDep``, ``OperatorDep``, and ``Watcher``. Plugins register their services on
 app state; hitting a route whose backing service was not registered raises
-``NotShared`` to signal a deployment misconfiguration.
+``MissingServiceError`` to signal a deployment misconfiguration.
 """
 
-# No ``from __future__ import annotations`` in this package: FastAPI reads
-# the annotations of a route and of a dependency as they are.
+# Avoid ``from __future__ import annotations`` in this package: FastAPI evaluates
+# route and dependency type annotations at runtime.
 
 from collections.abc import Callable
 from typing import Annotated
@@ -26,7 +26,7 @@ from tinderbox.gate import Gate, Scopes
 from tinderbox.identity import Claims, Identity
 from tinderbox.knowledge import Knowledge
 from tinderbox.rest.browser import Sessions
-from tinderbox.runtime import Acting, Feed, Operating, Runtime
+from tinderbox.runtime import Feed, OperatorClient, RoleClient, Runtime
 from tinderbox.service import GatedAdministration, KnowledgeService
 
 class Bearer(OAuth2PasswordBearer):
@@ -38,7 +38,7 @@ class Bearer(OAuth2PasswordBearer):
     """
 
     async def __call__(self, request: HTTPConnection) -> str | None:
-        # A cookie signs a request of HTTP and nothing else that connects.
+        # Session cookies apply only to HTTP requests, not other connection types.
         if isinstance(request, Request) and "Authorization" not in request.headers:
             sessions = request.app.state.services.get(Sessions)
             if sessions is not None:
@@ -52,7 +52,7 @@ bearer = Bearer(tokenUrl="token", scheme_name="OAuth2PasswordBearer", descriptio
 """FastAPI dependency that extracts the bearer token or rejects with HTTP 401."""
 
 
-class NotShared(RuntimeError):
+class MissingServiceError(RuntimeError):
     """Raised when a route requires a service type not registered on the app.
 
     Indicates a misconfigured deployment where routes were mounted without the
@@ -76,23 +76,23 @@ async def claims(token: Annotated[str, Depends(bearer)], identity: Signed) -> Cl
 Caller = Annotated[Claims, Depends(claims)]
 
 
-def the_gate(request: Request) -> Gate:
+def get_gate(request: Request) -> Gate:
     """Return the application's ``Gate`` instance."""
     return request.app.state.gate
 
 
-TheGate = Annotated[Gate, Depends(the_gate)]
+TheGate = Annotated[Gate, Depends(get_gate)]
 
 
-async def held(caller: Caller, gate: TheGate) -> Scopes:
+async def caller_scopes(caller: Caller, gate: TheGate) -> Scopes:
     """Return the scopes currently held by the caller's role.
 
     Returns an empty ``Scopes`` set if the role is unknown to the gate.
     """
-    return await gate.held(caller.role)
+    return await gate.effective_scopes(caller.role)
 
 
-Held = Annotated[Scopes, Depends(held)]
+Held = Annotated[Scopes, Depends(caller_scopes)]
 
 
 def shared[T](kind: type[T]) -> Callable[[Request], T]:
@@ -103,29 +103,29 @@ def shared[T](kind: type[T]) -> Callable[[Request], T]:
 
     Returns:
         A dependency callable returning the service instance, or raising
-        ``NotShared`` if ``kind`` is not registered.
+        ``MissingServiceError`` if ``kind`` is not registered.
     """
 
     def get(request: Request) -> T:
         services = request.app.state.services
         if kind not in services:
-            raise NotShared(f"this app was not given a {kind.__name__}")
+            raise MissingServiceError(f"this app was not given a {kind.__name__}")
         return services[kind]
 
     return get
 
 
-# -- over the knowledge service ----------------------------------------------------
+# -- Knowledge service dependencies -----------------------------------------------
 
 Service = Annotated[KnowledgeService, Depends(shared(KnowledgeService))]
 
 
-async def seen(caller: Caller, service: Service) -> Knowledge:
+async def scoped_knowledge(caller: Caller, service: Service) -> Knowledge:
     """Return a view of the knowledge base scoped to the caller's role."""
-    return await service.seen(caller.role)
+    return await service.for_role(caller.role)
 
 
-Seen = Annotated[Knowledge, Depends(seen)]
+ScopedKnowledge = Annotated[Knowledge, Depends(scoped_knowledge)]
 
 
 async def admin(caller: Caller, service: Service) -> GatedAdministration:
@@ -135,34 +135,34 @@ async def admin(caller: Caller, service: Service) -> GatedAdministration:
 
 Admin = Annotated[GatedAdministration, Depends(admin)]
 
-# -- over the runtime ---------------------------------------------------------------
+# -- Runtime dependencies ---------------------------------------------------------
 
 TheRuntime = Annotated[Runtime, Depends(shared(Runtime))]
 
 
-def acting(caller: Caller, runtime: TheRuntime) -> Acting:
+def role_client(caller: Caller, runtime: TheRuntime) -> RoleClient:
     """Return a runtime handle bound to act as the caller's role."""
     return runtime.acting(caller.role)
 
 
-AsRole = Annotated[Acting, Depends(acting)]
+RoleDep = Annotated[RoleClient, Depends(role_client)]
 
 
-def operating(held: Held, runtime: TheRuntime) -> Operating:
+def operator_client(scopes: Held, runtime: TheRuntime) -> OperatorClient:
     """Return an operator handle for the runtime gated by the caller's scopes."""
-    return runtime.operating(held)
+    return runtime.operating(scopes)
 
 
-AsOperator = Annotated[Operating, Depends(operating)]
+OperatorDep = Annotated[OperatorClient, Depends(operator_client)]
 
-# -- over the feed of the runtime's log ----------------------------------------------
+# -- Runtime log feed dependencies ------------------------------------------------
 
 TheFeed = Annotated[Feed, Depends(shared(Feed))]
 
 
-def watching(caller: Caller, held: Held, feed: TheFeed) -> Operating | Acting:
+def log_watcher(caller: Caller, scopes: Held, feed: TheFeed) -> OperatorClient | RoleClient:
     """Return a log-watching handle for the caller's role and current scopes."""
-    return feed.runtime.watching(caller.role, held)
+    return feed.runtime.watching(caller.role, scopes)
 
 
-Watcher = Annotated[Operating | Acting, Depends(watching)]
+Watcher = Annotated[OperatorClient | RoleClient, Depends(log_watcher)]

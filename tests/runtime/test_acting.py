@@ -14,8 +14,8 @@ from test_runtime import running
 
 from tinderbox.host import RetryPolicy, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.gate import Refused, Scopes
-from tinderbox.runtime import CONSUMERS, LOG, NOUNS, OWNER, PARKED, Acting, MayNotAct, Runtime, UnknownRole
+from tinderbox.gate import PermissionDeniedError, Scopes
+from tinderbox.runtime import CONSUMERS, LOG, NOUNS, OWNER, PARKED, RoleClient, Runtime, UnauthorizedRoleError, UnknownRoleError
 
 R1 = {"returnId": "R-1"}
 
@@ -27,12 +27,12 @@ def named(turn: Turn, message: str) -> Any:
 def test_act_1_a_role_of_a_protocol_acts_and_nothing_else_does(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund])
     support = runtime.acting("Refund/support")
-    assert isinstance(support, Acting) and (support.name, support.role, support.protocol) == ("Refund/support", "support", refund)
+    assert isinstance(support, RoleClient) and (support.name, support.role, support.protocol) == ("Refund/support", "support", refund)
     # A role that is no role of a protocol here: also an operator's, and a role by its bare name.
     for name in ("operator", "support", "Order/buyer", "Refund/nobody", ""):
-        with pytest.raises(MayNotAct, match="is no role of a protocol here"):
+        with pytest.raises(UnauthorizedRoleError, match="is no role of a protocol here"):
             runtime.acting(name)
-    assert issubclass(MayNotAct, PermissionError)
+    assert issubclass(UnauthorizedRoleError, PermissionError)
 
 
 def test_act_2_a_role_sees_its_own_turns_and_records(log: SqliteLog, refund: Protocol) -> None:
@@ -96,12 +96,12 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
     # To see the parked turns takes the scope to read them.  No other does: none on an entity type, none with a `*` for
     # the noun, none on another noun of the runtime, and to write is not to read.
     for held in (Scopes(), Scopes(["Order:read", "*:read", "*:*", "runtime.consumers:read", "runtime.log:read", "runtime.parked:write"])):
-        with pytest.raises(Refused, match="no scope lets a caller read runtime.parked: it takes runtime.parked:read"):
+        with pytest.raises(PermissionDeniedError, match="no scope lets a caller read runtime.parked: it takes runtime.parked:read"):
             runtime.operating(held).parked()
     # To release one takes the scope to write them, and to read them does not give it.
-    with pytest.raises(Refused, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write"):
+    with pytest.raises(PermissionDeniedError, match="no scope lets a caller write runtime.parked: it takes runtime.parked:write"):
         runtime.operating(Scopes(["runtime.parked:read", "*:write"])).release("Refund/support", R1)
-    assert issubclass(Refused, PermissionError)
+    assert issubclass(PermissionDeniedError, PermissionError)
     operator = runtime.operating(Scopes(["runtime.parked:read", "runtime.parked:write"]))
     assert operator.parked() == [] and runtime.operating(Scopes(["runtime.parked:*"])).parked() == [] and operator.scopes == Scopes(["runtime.parked:read", "runtime.parked:write"])
 
@@ -115,7 +115,7 @@ async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_th
             assert sorted(parked[0]) == ["attempts", "cause", "error", "keys", "reason", "role", "why"] and parked[0]["why"] == "the endpoint is down"
             # What is not parked, and a role that the runtime does not have.
             assert operator.release("Refund/support", {"returnId": "R-9"}) is False and operator.release("Refund/carrier", R1) is False
-            with pytest.raises(UnknownRole):
+            with pytest.raises(UnknownRoleError):
                 operator.release("Refund/nobody", R1)
             # Released while the runtime runs, when what was wrong is mended: the turn is asked at once.
             mended = True

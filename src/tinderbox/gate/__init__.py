@@ -23,12 +23,12 @@ Layer boundary: standalone piece. Imports `flint-lang` (for protocol role
 definitions) and no other `tinderbox` piece.
 """
 
-from tinderbox.gate.gate import GRANTS, Gate, UnknownNoun, UnknownRole
-from tinderbox.gate.scopes import ANY, OWN, READ, VERBS, WRITE, NotAScope, Refused, Scope, Scopes
-from tinderbox.gate.sqlite import NotAGrantStore, SqliteGrantStore
+from tinderbox.gate.gate import GRANTS, Gate, UnknownNounError, UnknownRoleError
+from tinderbox.gate.scopes import ANY, OWN, READ, VERBS, WRITE, InvalidScopeError, PermissionDeniedError, Scope, Scopes
+from tinderbox.gate.sqlite import InvalidGrantStoreError, SqliteGrantStore
 from tinderbox.gate.store import GrantStore
 
 __all__ = [
-    "ANY", "GRANTS", "Gate", "GrantStore", "NotAGrantStore", "NotAScope", "OWN", "READ", "Refused", "Scope", "Scopes", "SqliteGrantStore", "UnknownNoun",
-    "UnknownRole", "VERBS", "WRITE",
+    "ANY", "GRANTS", "Gate", "GrantStore", "InvalidGrantStoreError", "InvalidScopeError", "OWN", "PermissionDeniedError", "READ", "Scope", "Scopes", "SqliteGrantStore",
+    "UnknownNounError", "UnknownRoleError", "VERBS", "WRITE",
 ]

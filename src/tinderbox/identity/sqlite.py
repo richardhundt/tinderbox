@@ -3,7 +3,7 @@
 Uses two `WITHOUT ROWID` tables: `principals(name, key)` (storing only key
 hashes, never tokens) and `bindings(name, role)`. The file belongs exclusively
 to this store; `create` stamps `PRAGMA application_id` and
-`PRAGMA user_version`, and `open` raises `NotAPrincipalStore` if either does
+`PRAGMA user_version`, and `open` raises `InvalidPrincipalStoreError` if either does
 not match.
 """
 
@@ -27,7 +27,7 @@ _TABLES = (
 )
 
 
-class NotAPrincipalStore(Exception):
+class InvalidPrincipalStoreError(Exception):
     """Raised when a file is not a valid Tinderbox principal store or has an incompatible schema version."""
 
 
@@ -44,10 +44,10 @@ class SqlitePrincipalStore:
 
     @classmethod
     def create(cls, path: str | Path) -> Self:
-        where = Path(path)
-        if where.exists():
-            raise FileExistsError(f"{where} is there already")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if file_path.exists():
+            raise FileExistsError(f"{file_path} is there already")
+        connection = cls._connect(file_path)
         connection.execute("PRAGMA journal_mode = WAL")
         with connection:
             for statement in _TABLES:
@@ -58,25 +58,25 @@ class SqlitePrincipalStore:
 
     @classmethod
     def open(cls, path: str | Path) -> Self:
-        where = Path(path)
-        if not where.is_file():
-            raise FileNotFoundError(f"{where} is not there")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"{file_path} is not there")
+        connection = cls._connect(file_path)
         try:
             (application,) = connection.execute("PRAGMA application_id").fetchone()
             (form,) = connection.execute("PRAGMA user_version").fetchone()
         except sqlite3.DatabaseError as error:
             connection.close()
-            raise NotAPrincipalStore(f"{where} is not a database: {error}") from error
+            raise InvalidPrincipalStoreError(f"{file_path} is not a database: {error}") from error
         if application != APPLICATION_ID or form != FORM:
             connection.close()
-            raise NotAPrincipalStore(f"{where} is not a principal store of form {FORM}")
+            raise InvalidPrincipalStoreError(f"{file_path} is not a principal store of form {FORM}")
         return cls(connection)
 
     @staticmethod
-    def _connect(where: Path) -> sqlite3.Connection:
-        # One connection, for any thread; the lock keeps one call at a time.
-        return sqlite3.connect(where, check_same_thread=False)
+    def _connect(path: Path) -> sqlite3.Connection:
+        # Share one connection across threads, serialized by self._lock.
+        return sqlite3.connect(path, check_same_thread=False)
 
     def close(self) -> None:
         with self._lock:

@@ -28,7 +28,7 @@ from tinderbox.actors import TurnContext
 from tinderbox.host import Actor, StateStore, Turn
 from firebox import Context, Plugin, PluginConfig
 from tinderbox.log import Log
-from tinderbox.runtime import AgentRole, AskEnded, DecisionRole, ProtocolRuntime, Runtime, ToolCalling, Toolsets
+from tinderbox.runtime import AgentRole, DecisionRole, DispatchFinished, ProtocolRuntime, Runtime, ToolCalling, Toolsets
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT = ROOT / "examples" / "returns-desk" / "refund.protocol.json"
@@ -281,7 +281,7 @@ class Hears(Plugin):
     no service is asked for."""
 
     async def mount(self, ctx: Context) -> None:
-        ctx.on(AskEnded, lambda event: HEARD.append(event.asked["role"]))
+        ctx.on(DispatchFinished, lambda event: HEARD.append(event.result["role"]))
 
 
 class OutOfStock(Plugin):

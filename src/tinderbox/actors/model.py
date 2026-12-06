@@ -12,7 +12,7 @@ from flint.model.protocol import Protocol
 from pydantic_ai.exceptions import ModelAPIError, ModelQuotaExceededError, ModelRequestRejectedError, UsageLimitExceeded
 
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, kind
+from tinderbox.actors.turns import Turn, describe_schema
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,7 @@ class TurnContext:
         }
 
 
-class NoMessage(Exception):
+class NoMessageError(Exception):
     """Raised when an LLM fails to produce an accepted message for its role.
 
     Occurs either after exhausting all decision retry attempts or on other
@@ -106,7 +106,7 @@ class NoMessage(Exception):
         super().__init__(f"'{role}' gave no message that it can send: {why}")
 
 
-class Undecided(Exception):
+class UndecidedError(Exception):
     """Raised when a decision model fails to produce an accepted message.
 
     Occurs when an answer does not fit its question or the engine rejects
@@ -121,11 +121,11 @@ class Undecided(Exception):
         super().__init__(f"'{role}' is undecided: {why}")
 
 
-class Unsure(Undecided):
+class LowConfidenceError(UndecidedError):
     """Raised when a decision model's chosen answer falls below ``threshold``.
 
     Attributes:
-        role: Name of the role (inherited from ``Undecided``).
+        role: Name of the role (inherited from ``UndecidedError``).
         question: Name of the question whose confidence was too low.
         probabilities: Probability distribution returned by the model for ``question``.
     """
@@ -136,7 +136,7 @@ class Unsure(Undecided):
         super().__init__(role, f"its answer to '{question}' has the probability {probability:.2f}, and {threshold:.2f} is asked for")
 
 
-TRANSIENT: tuple[type[Exception], ...] = (NoMessage, UsageLimitExceeded, ModelAPIError)
+TRANSIENT: tuple[type[Exception], ...] = (NoMessageError, UsageLimitExceeded, ModelAPIError)
 """Model-actor exceptions where retrying the dispatch may succeed.
 
 Covers an LLM returning no valid message, a usage limit halting the run before
@@ -144,7 +144,7 @@ any output, and transient API errors. The first two are transient because LLM
 outputs are non-deterministic.
 """
 
-PERMANENT: tuple[type[Exception], ...] = (ModelRequestRejectedError, ModelQuotaExceededError, Undecided)
+PERMANENT: tuple[type[Exception], ...] = (ModelRequestRejectedError, ModelQuotaExceededError, UndecidedError)
 """Model-actor exceptions that will not succeed on retry without intervention.
 
 Covers rejected requests (invalid credentials, model name, context length, or
@@ -186,12 +186,12 @@ class ModelActor:
             message = template["message"]
             properties = self.schemas.supply(template)["properties"]
             supplies = [
-                Supply(name, kind(properties[name]), self.instructions.get(f"{message}.{name}", self.instructions.get(name)), properties[name])
+                Supply(name, describe_schema(properties[name]), self.instructions.get(f"{message}.{name}", self.instructions.get(name)), properties[name])
                 for name in template["supply"]
             ]
             offers.append(
                 Offer(
-                    # Two templates of one message, of two rounds, need two names.
+                    # Disambiguate multiple templates sharing the same message name across rounds.
                     label=message if names.count(message) == 1 else f"{message}_{number}",
                     message=message,
                     instruction=self.instructions.get(message),

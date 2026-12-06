@@ -35,23 +35,24 @@ from tinderbox.identity.identity import (
     LIFETIME,
     PRINCIPALS,
     SECRET,
-    BadCredentials,
-    BadToken,
+    AuthenticationError,
     Claims,
     Identity,
-    NameTaken,
-    NotBound,
-    NotSignedIn,
+    InvalidCredentialsError,
+    InvalidTokenError,
     Principal,
-    RoleNeeded,
+    PrincipalExistsError,
+    RoleNotBoundError,
+    RoleRequiredError,
     Token,
     Tokens,
-    UnknownPrincipal,
+    UnknownPrincipalError,
 )
-from tinderbox.identity.sqlite import NotAPrincipalStore, SqlitePrincipalStore
+from tinderbox.identity.sqlite import InvalidPrincipalStoreError, SqlitePrincipalStore
 from tinderbox.identity.store import PrincipalStore
 
 __all__ = [
-    "ALGORITHM", "BadCredentials", "BadToken", "Claims", "Identity", "LIFETIME", "NameTaken", "NotAPrincipalStore", "NotBound", "NotSignedIn",
-    "PRINCIPALS", "Principal", "PrincipalStore", "RoleNeeded", "SECRET", "SqlitePrincipalStore", "Token", "Tokens", "UnknownPrincipal",
+    "ALGORITHM", "AuthenticationError", "Claims", "Identity", "InvalidCredentialsError", "InvalidPrincipalStoreError", "InvalidTokenError", "LIFETIME",
+    "PRINCIPALS", "Principal", "PrincipalExistsError", "PrincipalStore", "RoleNotBoundError", "RoleRequiredError", "SECRET", "SqlitePrincipalStore",
+    "Token", "Tokens", "UnknownPrincipalError",
 ]

@@ -4,19 +4,20 @@
     with recorder.listening(runtime.events):
         await runtime.run()
     recorder.runs("Refund/support", {"returnId": "R-1"})  # runs per dispatch, with events
-    async for kept in recorder.follow(recorder.start("latest")): ...
+    async for stored in recorder.follow(recorder.start("latest")): ...
 
 `Recorder` subscribes to two runtime events (`signals`):
     - `AgentEvent`: carries a single AG-UI event from an agent; the first event
       for a turn opens a new `Run`.
-    - `AskEnded`: closes the open `Run` with the causing log offset, attempt
-      number, and either the sent message offset or failure details—correlating
-      trajectories with the log by shared keys rather than timestamps.
+    - `DispatchFinished`: closes the open `Run` with the causing log offset,
+      attempt number, and either the sent message offset or failure details—
+      correlating trajectories with the log by shared keys rather than
+      timestamps.
 
 Recorded trajectories are telemetry (decision 0002): no component makes
 decisions from them, and storage failures never fail a turn because the runtime
-logs listener errors without propagating them. Runs older than `keep` are
-pruned; if `keep` is `None`, runs are retained indefinitely.
+logs listener errors without propagating them. Runs older than `retention` are
+pruned; if `retention` is `None`, runs are retained indefinitely.
 
 Reading recorded events requires `trajectory.events:read`, because events can
 contain tool outputs fetched under an agent's own scopes.
@@ -31,10 +32,10 @@ from contextlib import contextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from tinderbox.host import Asked
+from tinderbox.host import DispatchResult
 from firebox import Events
-from tinderbox.runtime.signals import AgentEvent, AskEnded
-from tinderbox.trajectory import Kept, Run, Trajectories, TurnName
+from tinderbox.runtime.signals import AgentEvent, DispatchFinished
+from tinderbox.trajectory import Run, StoredEvent, Trajectories, TurnName
 
 if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
@@ -62,17 +63,17 @@ class Recorder:
         store: Backing `Trajectories` store.
         roles: Protocol-qualified role names to record; if `None`, records all
             roles.
-        longest: Maximum characters retained per tool result; if `None`, stores
-            full results. Raises `ValueError` if less than 1.
-        keep: Retention window after a run ends; if `None`, retains runs
+        max_result_chars: Maximum characters retained per tool result; if
+            `None`, stores full results. Raises `ValueError` if less than 1.
+        retention: Retention window after a run ends; if `None`, retains runs
             indefinitely. Raises `ValueError` if non-positive.
         clock: Callable returning current epoch seconds (defaults to `time.time`).
         batch: Maximum events fetched per read batch in `follow()`.
 
     Subclass hooks:
-        - `kept(protocol, role)`: decide whether a role's turns are recorded.
-        - `fitted(event)`: transform or truncate an event before storage.
-        - `outcome(asked)`: build the outcome payload stored on run completion.
+        - `should_record(protocol, role)`: decide whether a role's turns are recorded.
+        - `truncate_event(event)`: transform or truncate an event before storage.
+        - `build_outcome(result)`: build the outcome payload stored on run completion.
     """
 
     def __init__(
@@ -81,86 +82,86 @@ class Recorder:
         store: Trajectories,
         *,
         roles: Collection[str] | None = None,
-        longest: int | None = None,
-        keep: timedelta | None = None,
+        max_result_chars: int | None = None,
+        retention: timedelta | None = None,
         clock: Callable[[], float] = time.time,
         batch: int = BATCH,
     ) -> None:
-        if longest is not None and longest < 1:
+        if max_result_chars is not None and max_result_chars < 1:
             raise ValueError("the most that is kept of a tool's result is 1 character or more")
-        if keep is not None and keep <= timedelta(0):
+        if retention is not None and retention <= timedelta(0):
             raise ValueError("a run is kept for some time, or for ever")
         self.runtime = runtime
         self.store = store
         for name in roles or ():
             runtime.role(name)
         self.roles = None if roles is None else set(roles)
-        self.longest = longest
-        self.keep = keep
+        self.max_result_chars = max_result_chars
+        self.retention = retention
         self.clock = clock
         self.batch = batch
         self._stopped = False
-        # Set, and replaced by a new one, each time something is kept and when the recorder is stopped.
+        # Signaled and replaced whenever an event is stored or the recorder stops.
         self._pulse = asyncio.Event()
 
-    # -- a listener of the runtime's events ---------------------------------------------
+    # -- event listeners ---------------------------------------------------------------
 
     @contextmanager
     def listening(self, events: Events) -> Iterator[None]:
-        """Subscribe `heard` to `AgentEvent` and `ended` to `AskEnded` on `events` while active."""
-        offs = [events.on(AgentEvent, self.heard), events.on(AskEnded, self.ended)]
+        """Subscribe `on_agent_event` to `AgentEvent` and `on_dispatch_finished` to `DispatchFinished` on `events` while active."""
+        offs = [events.on(AgentEvent, self.on_agent_event), events.on(DispatchFinished, self.on_dispatch_finished)]
         try:
             yield
         finally:
             for off in offs:
                 off()
 
-    def heard(self, did: AgentEvent) -> None:
+    def on_agent_event(self, event: AgentEvent) -> None:
         """Store an `AgentEvent` if its role is recorded, then wake waiting followers."""
-        turn = did.turn
-        if not self.kept(turn["protocol"], turn["role"]):
+        turn = event.turn
+        if not self.should_record(turn["protocol"], turn["role"]):
             return
-        self.store.add(self.runtime.turn_name(turn), self.fitted(did.event), at=self.clock())
+        self.store.add(self.runtime.turn_name(turn), self.truncate_event(event.event), at=self.clock())
         self.wake()
 
-    def ended(self, ended: AskEnded) -> None:
+    def on_dispatch_finished(self, event: DispatchFinished) -> None:
         """Finalize the open run for a completed dispatch, then prune and wake followers.
 
         Non-agent actors (such as plain functions) emit no `AgentEvent` and have
         no open run, so this is a no-op for their dispatches.
         """
-        asked = ended.asked
-        if not self.kept(asked["protocol"], asked["role"]):
+        result = event.result
+        if not self.should_record(result["protocol"], result["role"]):
             return
-        if self.store.finish(TurnName(asked["protocol"], asked["role"], asked["keys"]), self.outcome(asked), at=self.clock()) is not None:
+        if self.store.finish(TurnName(result["protocol"], result["role"], result["keys"]), self.build_outcome(result), at=self.clock()) is not None:
             self.prune()
             self.wake()
 
-    def kept(self, protocol: str, role: str) -> bool:
+    def should_record(self, protocol: str, role: str) -> bool:
         """Return whether turns for `(protocol, role)` (by protocol hash) are recorded."""
         return self.roles is None or self.runtime.name(protocol, role) in self.roles
 
-    def fitted(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Return a copy of `event` prepared for storage, truncating `TOOL_CALL_RESULT` content to `longest` characters.
+    def truncate_event(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Return a copy of `event` prepared for storage, truncating `TOOL_CALL_RESULT` content to `max_result_chars` characters.
 
         Truncated content includes a suffix stating how many characters were omitted.
         """
         content = event.get("content")
-        if self.longest is None or event.get("type") != RESULT or not isinstance(content, str) or len(content) <= self.longest:
+        if self.max_result_chars is None or event.get("type") != RESULT or not isinstance(content, str) or len(content) <= self.max_result_chars:
             return dict(event)
-        return {**event, "content": f"{content[: self.longest]}… ({len(content) - self.longest} more characters are not kept)"}
+        return {**event, "content": f"{content[: self.max_result_chars]}… ({len(content) - self.max_result_chars} more characters are not kept)"}
 
-    def outcome(self, asked: Asked) -> dict[str, Any]:
-        """Build the run outcome payload from `asked`.
+    def build_outcome(self, result: DispatchResult) -> dict[str, Any]:
+        """Build the run outcome payload from `result`.
 
         Includes the causing entry offset and attempt number, plus either
         failure details, the accepted message offset and name, or engine
         refusal details.
         """
-        outcome: dict[str, Any] = {"cause": asked["cause"], "attempt": asked["attempt"]}
-        failed, submitted = asked["failed"], asked["submitted"]
+        outcome: dict[str, Any] = {"cause": result["cause"], "attempt": result["attempt"]}
+        failed, submitted = result["failed"], result["submitted"]
         if failed is not None:
-            return {**outcome, "error": failed["error"], "why": failed["why"], "again": failed["again"]}
+            return {**outcome, "error": failed["error"], "why": failed["why"], "retry_after": failed["retry_after"]}
         if submitted is not None:
             judged = submitted["outcome"]
             outcome["offset"] = submitted["offset"]
@@ -171,10 +172,10 @@ class Recorder:
         return outcome
 
     def prune(self) -> int:
-        """Prune runs that ended longer ago than `keep` and return the count removed (0 if `keep` is `None`)."""
-        if self.keep is None:
+        """Prune runs that ended longer ago than `retention` and return the count removed (0 if `retention` is `None`)."""
+        if self.retention is None:
             return 0
-        return self.store.prune(self.clock() - self.keep.total_seconds())
+        return self.store.prune(self.clock() - self.retention.total_seconds())
 
     # -- reading -----------------------------------------------------------------------
 
@@ -187,28 +188,28 @@ class Recorder:
         """Return all recorded runs for `role` in enactment `keys`, in order, with their events."""
         return self.store.runs(self.turn(role, keys))
 
-    def start(self, given: str | int) -> int:
-        """Resolve `given` to a starting event sequence number (`place`).
+    def start(self, cursor: str | int) -> int:
+        """Resolve `cursor` to a starting event sequence number (`place`).
 
         Accepts an integer, a decimal digit string, `"earliest"` (0), or
         `"latest"` (current `store.end()`, reading only future events). Values
         before the earliest unpruned event are accepted and skip pruned events.
 
         Raises:
-            ValueError: If `given` is invalid, negative, or past `store.end()`.
+            ValueError: If `cursor` is invalid, negative, or past `store.end()`.
         """
-        if given == EARLIEST:
+        if cursor == EARLIEST:
             return 0
         end = self.store.end()
-        if given == LATEST:
+        if cursor == LATEST:
             return end
-        if isinstance(given, str) and given.isascii() and given.isdigit():
-            given = int(given)
-        if isinstance(given, bool) or not isinstance(given, int):
-            raise ValueError(f"a reader starts at a place, at '{EARLIEST}' or at '{LATEST}', not at {given!r}")
-        if given < 0 or given > end:
-            raise ValueError(f"no event was kept at place {given}")
-        return given
+        if isinstance(cursor, str) and cursor.isascii() and cursor.isdigit():
+            cursor = int(cursor)
+        if isinstance(cursor, bool) or not isinstance(cursor, int):
+            raise ValueError(f"a reader starts at a place, at '{EARLIEST}' or at '{LATEST}', not at {cursor!r}")
+        if cursor < 0 or cursor > end:
+            raise ValueError(f"no event was kept at place {cursor}")
+        return cursor
 
     def after(self, last: str) -> int:
         """Resolve the resumption sequence number after `last` (the last received event's `place` as a string).
@@ -220,7 +221,7 @@ class Recorder:
             raise ValueError(f"no event was kept at place {last!r}")
         return int(last) + 1
 
-    async def follow(self, start: int, turn: TurnName | None = None) -> AsyncGenerator[Kept]:
+    async def follow(self, start: int, turn: TurnName | None = None) -> AsyncGenerator[StoredEvent]:
         """Yield stored events from sequence number `start` onward, once and in order.
 
         Streams existing events first, then live appends until `stop()` is
@@ -228,16 +229,16 @@ class Recorder:
         """
         place = start
         while not self._stopped:
-            # The pulse is taken before the read, with nothing awaited between.
+            # Capture the pulse before reading with no await in between so concurrent writes are not missed.
             pulse = self._pulse
             events = self.store.read(place, self.batch, turn)
             if len(events) == 0:
                 await pulse.wait()
                 continue
-            for kept in events:
+            for stored in events:
                 if self._stopped:
                     return
-                yield kept
+                yield stored
             place = events[-1].place + 1
             await asyncio.sleep(0)
 

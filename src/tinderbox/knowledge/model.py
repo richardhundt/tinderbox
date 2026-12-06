@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
-class NotFound(LookupError):
+class NotFoundError(LookupError):
     """Raised when a referenced entity does not exist."""
 
 
@@ -47,7 +47,7 @@ class Link(BaseModel):
     target: Ref
 
 
-class Found(BaseModel):
+class SearchHit(BaseModel):
     """Trigram search match paired with its relevance score.
 
     Attributes:
@@ -89,7 +89,7 @@ class Merge(BaseModel):
 
     ``properties`` must include the entity's identity property. If the entity
     does not yet exist, all required properties of its type must be supplied or
-    validation raises ``Unfit``.
+    validation raises ``SchemaViolationError``.
     """
 
     model_config = ConfigDict(extra="forbid")

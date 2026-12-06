@@ -23,10 +23,10 @@ from pydantic_ai.usage import UsageLimits
 from runtime_data import DOCUMENT, ROOT, Support, done, sent, until
 
 from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor
-from tinderbox.host import Actor, MemoryState, NotAState, RetryPolicy, SqliteState, StateDoesNotFit, StateStore
+from tinderbox.host import Actor, InvalidStateFileError, MemoryState, RetryPolicy, SqliteState, StateMismatchError, StateStore
 from firebox import BadEntry, Context, Entry, Kernel, NotActive, NotProvided, plugins, resolve, State, Unmet
-from tinderbox.log import Log, NotALog, SqliteLog
-from tinderbox.runtime import AgentConfig, AgentRole, AskEnded, DecisionConfig, DecisionRole, RoleConfig, RoleActor, Runtime, Toolsets, TwoActors, UnknownRole
+from tinderbox.log import InvalidLogError, Log, SqliteLog
+from tinderbox.runtime import AgentConfig, AgentRole, DecisionConfig, DecisionRole, DispatchFinished, DuplicateActorError, RoleActor, RoleConfig, Runtime, Toolsets, UnknownRoleError
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
 
@@ -126,7 +126,7 @@ async def test_role_3_a_actor_plugin_gives_one_role_its_actor_and_what_is_wrong_
     # Two actors for one role: the second plugin's mount is refused, and a strict start unmounts everything again.
     twice = desk(begin(1), Entry(id="support-too", name="function", config={"role": "Refund/support", "function": "runtime_data:support"}))
     kernel = Kernel(plugins(twice), root=tmp_path)
-    with pytest.raises(NotActive, match="TwoActors: 'Refund/support' has an actor already"):
+    with pytest.raises(NotActive, match="DuplicateActorError: 'Refund/support' has an actor already"):
         async with asyncio.timeout(5):
             await kernel.start(strict=True)
     with pytest.raises(NotProvided):
@@ -404,11 +404,11 @@ async def test_role_10_the_runtime_fires_among_the_events_of_the_kernel_and_a_pl
     entries = [Entry(id="hears", name="runtime_data:Hears"), *desk(begin(1))]
     async with Kernel(plugins(entries), root=tmp_path) as kernel:
         runtime, log = kernel.get(Runtime), kernel.get(Log)
-        assert runtime.events is kernel.events and len(kernel.events.listeners(AskEnded)) == 1
+        assert runtime.events is kernel.events and len(kernel.events.listeners(DispatchFinished)) == 1
         await until(lambda: done(runtime.role("Refund/support")[0], log) == ["R-1"])
         assert "support" in runtime_data.HEARD and "carrier" in runtime_data.HEARD
     # Unmounted, the plugin listens no more.
-    assert kernel.events.listeners(AskEnded) == []
+    assert kernel.events.listeners(DispatchFinished) == []
 
 
 async def test_role_11_a_plugin_is_around_a_tool_of_the_agent_of_a_deployment(tmp_path: Path) -> None:
@@ -447,7 +447,7 @@ async def test_role_12_two_groups_each_run_the_desk_on_a_log_of_their_own(tmp_pa
         # Each runtime fires in its own group, and a listener at the top hears both.
         assert acme.get(Runtime).events is acme.events and globex.get(Runtime).events is globex.events
         heard: list[str] = []
-        acme.events.on(AskEnded, lambda ended: heard.append("acme"))
+        acme.events.on(DispatchFinished, lambda ended: heard.append("acme"))
         asks = len(runtime_data.HEARD)
         assert asks > 0
     # Each kept its own files, in its own directory.

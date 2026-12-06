@@ -14,7 +14,7 @@ from flint.engine import Engine
 from flint.engine.errors import InvalidSeed
 from flint.model.protocol import Protocol
 
-from tinderbox.host import FORM, Asked, Dispatcher, Host, LogDoesNotFit, NotAlone
+from tinderbox.host import FORM, ConcurrentWriterError, Dispatcher, DispatchResult, Host, InvalidLogEntryError
 from tinderbox.log import SqliteLog
 
 # Each test runs with its hosts on the rows in memory, and again with them on a state in a SQLite file.
@@ -42,11 +42,11 @@ def records(host: Host, protocol: Protocol) -> dict[str, list[Any]]:
     return {role: host.records(protocol.content_hash, role) for role in ROLES}
 
 
-def asked_by(dispatcher: Dispatcher) -> list[Asked]:
+def asked_by(dispatcher: Dispatcher) -> list[DispatchResult]:
     """What *dispatcher* asks to the end of its log.  The tests of the host
     are not coroutines, so the dispatcher gets a loop here."""
 
-    async def all_of_them() -> list[Asked]:
+    async def all_of_them() -> list[DispatchResult]:
         return [asked async for asked in dispatcher.run()]
 
     return asyncio.run(all_of_them())
@@ -329,12 +329,12 @@ def test_host_12_a_host_stops_when_another_writer_appends_to_its_log(log: Sqlite
     two = Engine.fill(first(host, found, "customer"), desk.request(2))
     assert host.submit("customer", one)["offset"] == 0
     log.append({"written": "by another"})
-    with pytest.raises(NotAlone, match="went to offset 2.*expected offset 1"):
+    with pytest.raises(ConcurrentWriterError, match="went to offset 2.*expected offset 1"):
         host.submit("customer", two)
     # It takes no further call, and the record does not have the message.
-    with pytest.raises(NotAlone):
+    with pytest.raises(ConcurrentWriterError):
         host.submit("customer", two)
-    with pytest.raises(NotAlone):
+    with pytest.raises(ConcurrentWriterError):
         host.receive({"protocol": found, "message": "Approve", "keys": {"returnId": "R-1"}, "in": {}, "out": {}})
     assert len(host.records(found, "customer")) == 1
 
@@ -344,16 +344,16 @@ def test_host_13_a_host_refuses_a_log_that_does_not_fit(tmp_path: Path, refund: 
     with SqliteLog.create(path) as log:
         one_return(log, refund, desk)
         entries = values(log)
-        with pytest.raises(LogDoesNotFit, match="offset 1 is of the role 'support' of protocol 'Refund', which this host does not take"):
+        with pytest.raises(InvalidLogEntryError, match="offset 1 is of the role 'support' of protocol 'Refund', which this host does not take"):
             Host(log, [(refund, "customer")])
-        with pytest.raises(LogDoesNotFit, match="offset 0 is of the protocol sha256:.*which this host was not given"):
+        with pytest.raises(InvalidLogEntryError, match="offset 0 is of the protocol sha256:.*which this host was not given"):
             Host(log, [(order, "buyer")])
 
     def refused(name: str, written: list[Any], match: str) -> None:
         with SqliteLog.create(tmp_path / f"{name}.sqlite") as made:
             for value in written:
                 made.append(value)
-            with pytest.raises(LogDoesNotFit, match=match):
+            with pytest.raises(InvalidLogEntryError, match=match):
                 Host(made, all_roles(refund))
 
     refused("other", [{"written": "by another"}], "offset 0 is not an entry of a host")
@@ -484,7 +484,7 @@ def test_host_18_a_parked_turn_and_its_release_are_entries_and_a_host_that_start
             host.park(with_(keys={"returnId": "R-9"}))
         with pytest.raises(ValueError, match="which this host was not given"):
             host.park(with_(protocol="sha256:0"))
-        with pytest.raises(LogDoesNotFit, match="a parked turn has a cause"):
+        with pytest.raises(InvalidLogEntryError, match="a parked turn has a cause"):
             host.park(with_(reason="tired"))
         assert log.end() == 7
         records_before = records(host, refund)
@@ -514,7 +514,7 @@ def test_host_19_a_host_refuses_an_entry_of_a_turn_that_does_not_fit(tmp_path: P
         with SqliteLog.create(tmp_path / f"{name}.sqlite") as log:
             for value in [*opening, *more]:
                 log.append(value)
-            with pytest.raises(LogDoesNotFit, match=match):
+            with pytest.raises(InvalidLogEntryError, match=match):
                 Host(log, all_roles(refund))
 
     refused("kind", [{**parked, "kind": "resting"}], "has the kind 'resting'")

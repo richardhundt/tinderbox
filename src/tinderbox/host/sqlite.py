@@ -9,7 +9,7 @@ log is fsynced and authoritative, any lost tail writes are replayed on startup,
 and the state can never outrun the durable log.
 
 Files are tagged with ``APPLICATION_ID`` and ``FORM``; ``open()`` raises
-``NotAState`` if a file does not match both.
+``InvalidStateFileError`` if a file does not match both.
 """
 
 from __future__ import annotations
@@ -28,13 +28,13 @@ APPLICATION_ID = 0x544B5354
 """SQLite ``application_id`` identifying a Tinderbox host state file (ASCII ``"TKST"``)."""
 
 FORM = 1
-"""Schema format version stored in SQLite ``user_version``; ``open()`` raises ``NotAState`` on mismatch."""
+"""Schema format version stored in SQLite ``user_version``; ``open()`` raises ``InvalidStateFileError`` on mismatch."""
 
 _TABLES = (
-    # ``began`` keeps the order in which the enactments began here; a row that is written again keeps its own.
+    # ``began`` preserves enactment creation order across row upserts.
     "CREATE TABLE row (began INTEGER PRIMARY KEY AUTOINCREMENT, protocol TEXT NOT NULL, role TEXT NOT NULL, enactment BLOB NOT NULL, "
     "record TEXT NOT NULL, open INTEGER NOT NULL, parked TEXT, parked_at INTEGER, UNIQUE (protocol, role, enactment))",
-    # Only the rows in which a role can send, and only the rows with a parked turn: a host that starts reads no other.
+    # Partial indexes for startup scans: only open rows (enabled roles) and parked rows are queried.
     "CREATE INDEX open_rows ON row (protocol, role, began) WHERE open = 1",
     "CREATE INDEX parked_rows ON row (parked_at) WHERE parked_at IS NOT NULL",
     "CREATE TABLE mark (one INTEGER PRIMARY KEY CHECK (one = 1), offset INTEGER NOT NULL, digest TEXT, roles TEXT NOT NULL, delivered INTEGER NOT NULL)",
@@ -46,7 +46,7 @@ _NOT_SYNCED = "PRAGMA synchronous = NORMAL"
 """Relaxed sync pragma safe because the durable log can replay any lost state writes."""
 
 
-class NotAState(Exception):
+class InvalidStateFileError(Exception):
     """Raised when a file is not a Tinderbox host state database or has an unsupported format version."""
 
 
@@ -64,10 +64,10 @@ class SqliteState:
 
     @classmethod
     def create(cls, path: str | Path) -> Self:
-        where = Path(path)
-        if where.exists():
-            raise FileExistsError(f"{where} is there already")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if file_path.exists():
+            raise FileExistsError(f"{file_path} is there already")
+        connection = cls._connect(file_path)
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute(_NOT_SYNCED)
         with connection:
@@ -75,30 +75,30 @@ class SqliteState:
                 connection.execute(statement)
             connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             connection.execute(f"PRAGMA user_version = {FORM}")
-        return cls(connection, where)
+        return cls(connection, file_path)
 
     @classmethod
     def open(cls, path: str | Path) -> Self:
-        where = Path(path)
-        if not where.is_file():
-            raise FileNotFoundError(f"{where} is not there")
-        connection = cls._connect(where)
+        file_path = Path(path)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"{file_path} is not there")
+        connection = cls._connect(file_path)
         try:
             (application,) = connection.execute("PRAGMA application_id").fetchone()
             (form,) = connection.execute("PRAGMA user_version").fetchone()
             connection.execute(_NOT_SYNCED)
         except sqlite3.DatabaseError as error:
             connection.close()
-            raise NotAState(f"{where} is not a database: {error}") from error
+            raise InvalidStateFileError(f"{file_path} is not a database: {error}") from error
         if application != APPLICATION_ID or form != FORM:
             connection.close()
-            raise NotAState(f"{where} is not the state of a host, of form {FORM}")
-        return cls(connection, where)
+            raise InvalidStateFileError(f"{file_path} is not the state of a host, of form {FORM}")
+        return cls(connection, file_path)
 
     @staticmethod
-    def _connect(where: Path) -> sqlite3.Connection:
-        # One connection, for any thread; the lock keeps one call at a time.
-        return sqlite3.connect(where, check_same_thread=False)
+    def _connect(path: Path) -> sqlite3.Connection:
+        # Shared across threads; access is serialized by ``self._lock``.
+        return sqlite3.connect(path, check_same_thread=False)
 
     def close(self) -> None:
         with self._lock:
@@ -110,7 +110,7 @@ class SqliteState:
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         self.close()
 
-    # -- the port ----------------------------------------------------------------------
+    # -- StateStore implementation -----------------------------------------------------
 
     def mark(self) -> Mark | None:
         with self._lock:
@@ -120,26 +120,26 @@ class SqliteState:
     def get(self, protocol: str, role: str, enactment: bytes) -> Row | None:
         with self._lock:
             found = self._connection.execute(f"SELECT {_COLUMNS} FROM row WHERE protocol = ? AND role = ? AND enactment = ?", (protocol, role, enactment)).fetchone()
-        return None if found is None else self._row(found)
+        return None if found is None else self._deserialize_row(found)
 
     def rows(self, protocol: str, role: str) -> list[Row]:
         with self._lock:
             found = self._connection.execute(f"SELECT {_COLUMNS} FROM row WHERE protocol = ? AND role = ? ORDER BY began", (protocol, role)).fetchall()
-        return [self._row(one) for one in found]
+        return [self._deserialize_row(one) for one in found]
 
     def open_rows(self, protocol: str, role: str) -> list[Row]:
         with self._lock:
             found = self._connection.execute(f"SELECT {_COLUMNS} FROM row WHERE open = 1 AND protocol = ? AND role = ? ORDER BY began", (protocol, role)).fetchall()
-        return [self._row(one) for one in found]
+        return [self._deserialize_row(one) for one in found]
 
     def parked(self) -> list[Row]:
         with self._lock:
             found = self._connection.execute(f"SELECT {_COLUMNS} FROM row WHERE parked_at IS NOT NULL ORDER BY parked_at").fetchall()
-        return [self._row(one) for one in found]
+        return [self._deserialize_row(one) for one in found]
 
     def write(self, rows: Sequence[Row], mark: Mark) -> None:
         values = [
-            (row.protocol, row.role, row.enactment, json.dumps(row.record, ensure_ascii=False, separators=(",", ":")), int(row.open), self._text(row.parked), row.parked_at)
+            (row.protocol, row.role, row.enactment, json.dumps(row.record, ensure_ascii=False, separators=(",", ":")), int(row.open), self._dump_json(row.parked), row.parked_at)
             for row in rows
         ]
         with self._lock, self._connection as connection:
@@ -154,16 +154,16 @@ class SqliteState:
                 (mark.offset, mark.digest, mark.roles, mark.delivered),
             )
 
-    # -- a row as the table has it -----------------------------------------------------
+    # -- Row serialization -------------------------------------------------------------
 
     @staticmethod
-    def _text(value: Any) -> str | None:
+    def _dump_json(value: Any) -> str | None:
         return None if value is None else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
     @staticmethod
-    def _row(found: tuple[Any, ...]) -> Row:
-        protocol, role, enactment, record, is_open, parked, parked_at = found
+    def _deserialize_row(row: tuple[Any, ...]) -> Row:
+        protocol, role, enactment, record, is_open, parked, parked_at = row
         return Row(protocol, role, bytes(enactment), json.loads(record), bool(is_open), None if parked is None else json.loads(parked), parked_at)
 
 
-__all__ = ["APPLICATION_ID", "FORM", "NotAState", "SqliteState"]
+__all__ = ["APPLICATION_ID", "FORM", "InvalidStateFileError", "SqliteState"]

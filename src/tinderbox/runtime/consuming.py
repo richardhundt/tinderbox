@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Protocol, TypedDict
 
 
-class Aside(Protocol):
+class SetAsideEntry(Protocol):
     """A log entry that a consumer failed to apply: offset, exception class name, and error message."""
 
     @property
@@ -34,19 +34,19 @@ class Aside(Protocol):
     def why(self) -> str: ...
 
 
-class Place(Protocol):
+class ConsumerPosition(Protocol):
     """Consumer progress snapshot: next offset to apply and any earlier set-aside entries."""
 
     @property
     def offset(self) -> int: ...
     @property
-    def set_aside(self) -> Sequence[Aside]: ...
+    def set_aside(self) -> Sequence[SetAsideEntry]: ...
 
 
 class Consumer(Protocol):
     """Operator-facing protocol implemented by log consumers."""
 
-    async def position(self) -> Place:
+    async def position(self) -> ConsumerPosition:
         """Return the consumer's persisted progress."""
         ...
 
@@ -63,15 +63,15 @@ class Consumer(Protocol):
         ...
 
 
-class UnknownConsumer(LookupError):
+class UnknownConsumerError(LookupError):
     """Raised when no consumer with the requested name is attached to the runtime."""
 
 
-class TwoConsumers(ValueError):
+class DuplicateConsumerError(ValueError):
     """Raised when attaching a second consumer under a name already in use."""
 
 
-class SetAside(TypedDict):
+class SetAsideRecord(TypedDict):
     """Operator view of a single set-aside log entry."""
 
     offset: int
@@ -79,7 +79,7 @@ class SetAside(TypedDict):
     why: str
 
 
-class Consuming(TypedDict):
+class ConsumerStatus(TypedDict):
     """Operator view of an attached log consumer."""
 
     name: str
@@ -87,18 +87,18 @@ class Consuming(TypedDict):
     """Offset of the next log entry the consumer will apply."""
     end: int
     """Current end offset of the log; the consumer is caught up when `offset == end`."""
-    set_aside: list[SetAside]
+    set_aside: list[SetAsideRecord]
 
 
-class Retried(TypedDict):
+class RetryResult(TypedDict):
     """Result of retrying a consumer's set-aside entries."""
 
     applied: list[int]
     """Offsets of entries that succeeded on retry."""
-    set_aside: list[SetAside]
+    set_aside: list[SetAsideRecord]
     """Entries still set aside, updated with the error details from this retry."""
 
 
-def set_aside(place: Place) -> list[SetAside]:
-    """Convert `place.set_aside` into operator-facing `SetAside` dicts."""
-    return [{"offset": one.offset, "error": one.error, "why": one.why} for one in place.set_aside]
+def format_set_aside(position: ConsumerPosition) -> list[SetAsideRecord]:
+    """Convert `position.set_aside` into operator-facing `SetAsideRecord` dicts."""
+    return [{"offset": one.offset, "error": one.error, "why": one.why} for one in position.set_aside]

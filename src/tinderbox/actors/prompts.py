@@ -94,7 +94,7 @@ class Prompts:
         """Render the retry feedback explaining why the model's candidate decision was rejected."""
         return self.render("refused", context, why=why)
 
-    # -- for a decision model ----------------------------------------------------------
+    # -- decision model prompts --------------------------------------------------------
 
     def state(self, context: TurnContext) -> str:
         """Render the state summary (role, brief, and record) evaluated by a decision model."""

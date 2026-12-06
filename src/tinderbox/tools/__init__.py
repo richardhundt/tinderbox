@@ -23,6 +23,6 @@ See ``docs/tools.md`` for rules, design choices, and limits.
 """
 
 from tinderbox.tools.knowledge import DESCRIPTIONS, KnowledgeTools
-from tinderbox.tools.plugin import KnowledgeToolsConfig, KnowledgeToolsFor
+from tinderbox.tools.plugin import KnowledgeToolsConfig, KnowledgeToolsPlugin
 
-__all__ = ["DESCRIPTIONS", "KnowledgeTools", "KnowledgeToolsConfig", "KnowledgeToolsFor"]
+__all__ = ["DESCRIPTIONS", "KnowledgeTools", "KnowledgeToolsConfig", "KnowledgeToolsPlugin"]

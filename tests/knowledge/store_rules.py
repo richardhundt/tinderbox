@@ -135,7 +135,7 @@ def store_10_a_mark_is_a_document_under_a_name_and_is_kept_with_a_batch_or_not_a
     store = make()
     assert store.mark("host-log") is None
     # A store does not read the document: it gives back what it was given.
-    document = {"offset": 3, "digest": "abc", "set_aside": [{"offset": 1, "error": "Unfit", "why": "Größe"}], "any": [1, None, True]}
+    document = {"offset": 3, "digest": "abc", "set_aside": [{"offset": 1, "error": "SchemaViolationError", "why": "Größe"}], "any": [1, None, True]}
     store.apply([entity("Order", "O-1", price=number(1.0))], ("host-log", document))
     assert store.mark("host-log") == document and store.entity(Ref(type="Order", id="O-1")) == {"price": 1.0}
     # A mark alone, with no write; and each name has its own.

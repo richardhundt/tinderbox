@@ -34,7 +34,7 @@ OWNED: dict[str, frozenset[str]] = {
 """Owned nouns registered with the service's gate, keyed by piece name.
 
 Covers administrative nouns and knowledge-base marks. Registering them ensures
-that granting an unknown noun under any of these prefixes raises `UnknownNoun`.
+that granting an unknown noun under any of these prefixes raises `UnknownNounError`.
 """
 
 
@@ -57,7 +57,7 @@ class Administration:
         self.gate = gate
         self.identity = identity
 
-    # -- the ontology ------------------------------------------------------------------
+    # -- ontology --------------------------------------------------------------------
 
     async def replace_ontology(self, ontology: Ontology) -> None:
         """Replace the active ontology if existing knowledge-base data conforms to it.
@@ -115,7 +115,7 @@ class Administration:
 
     async def bind(self, name: str, role: str) -> None:
         """Bind principal `name` to `role`, verifying via the gate that `role` exists."""
-        await self.identity.bind(name, await self.gate.role(role))
+        await self.identity.bind(name, await self.gate.validate_role(role))
 
     async def unbind(self, name: str, role: str) -> None:
         await self.identity.unbind(name, role)
@@ -127,7 +127,7 @@ class Administration:
 class GatedAdministration:
     """Scope-enforced wrapper around `Administration`.
 
-    Exposes the same methods as `Administration`, raising `Refused` unless the
+    Exposes the same methods as `Administration`, raising `PermissionDeniedError` unless the
     caller's `Scopes` permit the corresponding owned-noun operation.
 
     Args:
@@ -139,67 +139,67 @@ class GatedAdministration:
         self.administration = administration
         self.scopes = scopes
 
-    def need(self, verb: str, noun: str) -> None:
-        """Require `verb` on owned noun `noun`, raising `Refused` if not permitted.
+    def require(self, verb: str, noun: str) -> None:
+        """Require `verb` on owned noun `noun`, raising `PermissionDeniedError` if not permitted.
 
         Because `*` covers only entity types, administrative operations always
         require an explicit grant on the owned noun so broad entity write
         access cannot escalate privileges.
         """
-        self.scopes.need(verb, noun)
+        self.scopes.require(verb, noun)
 
     async def replace_ontology(self, ontology: Ontology) -> None:
-        self.need(WRITE, ONTOLOGY)
+        self.require(WRITE, ONTOLOGY)
         await self.administration.replace_ontology(ontology)
 
     async def load(self, document: object) -> str:
-        self.need(WRITE, GRANTS)
+        self.require(WRITE, GRANTS)
         return await self.administration.load(document)
 
     async def forget(self, protocol: str) -> None:
-        self.need(WRITE, GRANTS)
+        self.require(WRITE, GRANTS)
         await self.administration.forget(protocol)
 
     async def roles(self) -> list[str]:
-        self.need(READ, GRANTS)
+        self.require(READ, GRANTS)
         return await self.administration.roles()
 
     async def grant(self, role: str, scope: str) -> None:
-        self.need(WRITE, GRANTS)
+        self.require(WRITE, GRANTS)
         await self.administration.grant(role, scope)
 
     async def revoke(self, role: str, scope: str) -> None:
-        self.need(WRITE, GRANTS)
+        self.require(WRITE, GRANTS)
         await self.administration.revoke(role, scope)
 
     async def grants(self) -> dict[str, Scopes]:
-        self.need(READ, GRANTS)
+        self.require(READ, GRANTS)
         return await self.administration.grants()
 
     async def stale(self) -> list[tuple[str, str]]:
-        self.need(READ, GRANTS)
+        self.require(READ, GRANTS)
         return await self.administration.stale()
 
     async def add(self, name: str, key: str | None = None) -> str:
-        self.need(WRITE, PRINCIPALS)
+        self.require(WRITE, PRINCIPALS)
         return await self.administration.add(name, key)
 
     async def rekey(self, name: str, key: str | None = None) -> str:
-        self.need(WRITE, PRINCIPALS)
+        self.require(WRITE, PRINCIPALS)
         return await self.administration.rekey(name, key)
 
     async def remove(self, name: str) -> None:
-        self.need(WRITE, PRINCIPALS)
+        self.require(WRITE, PRINCIPALS)
         await self.administration.remove(name)
 
     async def bind(self, name: str, role: str) -> None:
-        self.need(WRITE, PRINCIPALS)
+        self.require(WRITE, PRINCIPALS)
         await self.administration.bind(name, role)
 
     async def unbind(self, name: str, role: str) -> None:
-        self.need(WRITE, PRINCIPALS)
+        self.require(WRITE, PRINCIPALS)
         await self.administration.unbind(name, role)
 
     async def principals(self) -> list[Principal]:
-        self.need(READ, PRINCIPALS)
+        self.require(READ, PRINCIPALS)
         return await self.administration.principals()

@@ -221,7 +221,7 @@ async def _desk(options: argparse.Namespace, of: Protocol, engine: Engine, suppo
         failed = 0
         async for asked in dispatcher.run():
             if asked["failed"] is not None:
-                failed += asked["failed"]["again"] is None
+                failed += asked["failed"]["retry_after"] is None
                 print(f"{asked['keys']['returnId']} {asked['role']} failed at ask {asked['attempt']}: {json.dumps(asked['failed'])}", file=sys.stderr, flush=True)
             elif asked["submitted"] is not None:
                 outcome = asked["submitted"]["outcome"]

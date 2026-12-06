@@ -28,10 +28,29 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserProm
 from runtime_data import DESK, DOCUMENT, ACTORS, QUICK, Flaky, Support, done, assigned, sent, until
 
 from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, TurnContext
-from tinderbox.host import Asked, Parked, RetryPolicy, SqliteState, Turn
+from tinderbox.host import DispatchResult, Parked, RetryPolicy, SqliteState, Turn
 from tinderbox.log import SqliteLog
 from firebox import Events, Next
-from tinderbox.runtime import BUDGET, IDLE, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, Toolsets, TwoActors, UnknownRole, document_of, protocol_of
+from tinderbox.runtime import (
+    BUDGET,
+    IDLE,
+    AlreadyRunningError,
+    DispatchFinished,
+    Dispatching,
+    DuplicateActorError,
+    DuplicateProtocolError,
+    ModelRequesting,
+    ProtocolNotFoundError,
+    Runtime,
+    RuntimeEventsCapability,
+    ToolCalling,
+    Toolsets,
+    TurnParked,
+    UnknownRoleError,
+    UnsafeProtocolError,
+    compile_protocol,
+    load_protocol,
+)
 from tinderbox.runtime.__main__ import main
 
 R1 = {"returnId": "R-1"}
@@ -54,24 +73,24 @@ class Kept(Runtime):
 
     def __init__(self, *given: Any, **more: Any) -> None:
         super().__init__(*given, **more)
-        self.asks: list[Asked] = []
+        self.asks: list[DispatchResult] = []
 
-    def asked(self, asked: Asked) -> None:
-        self.asks.append(asked)
-        super().asked(asked)
+    def on_dispatch(self, result: DispatchResult) -> None:
+        self.asks.append(result)
+        super().on_dispatch(result)
 
 
 async def test_runtime_1_the_runtime_takes_every_role_of_each_protocol_by_the_name_of_its_protocol(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK)
     assert runtime.roles() == ["Refund/carrier", "Refund/customer", "Refund/finance", "Refund/payments", "Refund/support"]
     assert runtime.role("Refund/support") == (refund, "support") and runtime.name(refund.content_hash, "support") == "Refund/support"
-    assert protocol_of(DOCUMENT).content_hash == refund.content_hash
+    assert load_protocol(DOCUMENT).content_hash == refund.content_hash
     # The host is there from the start, with each role: an enactment is begun through it before anything runs.
     assert DESK.begin(runtime.host, refund, 1) == ["R-1"] and len(runtime.host.turns(refund.content_hash, "support")) == 1
     for name in ("support", "Refund/nobody", "Order/support", ""):
-        with pytest.raises(UnknownRole, match="the roles are Refund/carrier, Refund/customer"):
+        with pytest.raises(UnknownRoleError, match="the roles are Refund/carrier, Refund/customer"):
             runtime.role(name)
-    with pytest.raises(SameName, match="two protocols are named 'Refund'"):
+    with pytest.raises(DuplicateProtocolError, match="two protocols are named 'Refund'"):
         Runtime(log, [refund, refund])
     # With no policy, the errors of the actors that a model drives are a failed turn, each of its kind.
     assert Runtime(log, [refund]).policy == RetryPolicy(transient=TRANSIENT, permanent=PERMANENT)
@@ -79,7 +98,7 @@ async def test_runtime_1_the_runtime_takes_every_role_of_each_protocol_by_the_na
 
 async def test_runtime_2_a_role_is_given_its_actor_and_a_role_with_none_is_not_asked(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK)
-    with pytest.raises(UnknownRole):
+    with pytest.raises(UnknownRoleError):
         with runtime.assign("Refund/nobody", ACTORS["support"]):
             pass
     with pytest.raises(ValueError, match="the actor of 'Refund/support' is not a function"):
@@ -87,7 +106,7 @@ async def test_runtime_2_a_role_is_given_its_actor_and_a_role_with_none_is_not_a
             pass
     with runtime.assign("Refund/support", ACTORS["support"]):
         assert runtime.assigned() == ["Refund/support"]
-        with pytest.raises(TwoActors, match="'Refund/support' has an actor already"):
+        with pytest.raises(DuplicateActorError, match="'Refund/support' has an actor already"):
             with runtime.assign("Refund/support", ACTORS["support"]):
                 pass
         # What was refused took nothing away.
@@ -242,7 +261,7 @@ async def test_runtime_6_a_actor_comes_and_goes_while_the_runtime_runs_and_its_f
     with assigned(runtime, {"customer": ACTORS["customer"]}):
         async with running(runtime):
             await until(lambda: runtime.dispatcher is not None)
-            with pytest.raises(Running, match="the runtime runs already"):
+            with pytest.raises(AlreadyRunningError, match="the runtime runs already"):
                 async with asyncio.timeout(2):
                     await runtime.run()
             # The second run that was refused did not end the first.
@@ -265,7 +284,7 @@ async def test_runtime_6_a_actor_comes_and_goes_while_the_runtime_runs_and_its_f
             # An actor that comes while the runtime runs is asked the turn that its role is owed.
             with runtime.assign("Refund/support", ACTORS["support"]):
                 assert runtime.assigned() == ["Refund/customer", "Refund/support"]
-                with pytest.raises(TwoActors, match="'Refund/support' has an actor already"):
+                with pytest.raises(DuplicateActorError, match="'Refund/support' has an actor already"):
                     with runtime.assign("Refund/support", ACTORS["support"]):
                         pass
                 await until(lambda: sent(log)[-1] == ("customer", "Ship", "R-1"))
@@ -325,7 +344,7 @@ async def test_runtime_7_a_turn_that_failed_is_parked_under_the_policy_and_the_o
             # Released while it does not run: the host writes it, and the turn is asked when it next runs.
             assert second.release("Refund/support", {"returnId": "R-9"}) is False
             assert second.release("Refund/support", R1) is True and second.parked() == [] and second.release("Refund/support", R1) is False
-            with pytest.raises(UnknownRole):
+            with pytest.raises(UnknownRoleError):
                 second.release("Refund/nobody", R1)
             async with running(second):
                 await until(lambda: len(later) == 2)
@@ -378,8 +397,8 @@ async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line
         ("support", 2, False, True),
     ]
     said = [(record.levelname, record.getMessage()) for record in caplog.records]
-    assert said[0] == ("WARNING", 'Refund/support {"returnId": "R-1"} failed at ask 1 (Flaky: the endpoint is down): it is asked again in 0.01 seconds')
-    assert said[1][0] == "WARNING" and said[1][1].startswith('Refund/support {"returnId": "R-1"} gave what the engine does not accept: ')
+    assert said[0] == ("WARNING", 'Refund/support {"returnId": "R-1"} failed on attempt 1 (Flaky: the endpoint is down): retrying in 0.01s')
+    assert said[1][0] == "WARNING" and said[1][1].startswith('Refund/support {"returnId": "R-1"} returned a transaction rejected by the engine: ')
 
     # A message that is sent is a line, and a turn that is parked is said to be.
     caplog.clear()
@@ -392,7 +411,7 @@ async def test_runtime_9_each_ask_is_one_step_that_a_subclass_changes_and_a_line
         async with running(runtime):
             await until(lambda: len(runtime.parked()) == 2)
     said = [(record.levelname, record.getMessage()) for record in caplog.records]
-    assert ("WARNING", 'Refund/support {"returnId": "R-2"} failed at ask 2 (Flaky: still down): it is parked') in said
+    assert ("WARNING", 'Refund/support {"returnId": "R-2"} failed on attempt 2 (Flaky: still down): parked') in said
     assert any(level == "ERROR" and line.startswith("PARKED Refund/support ") for level, line in said)
 
 
@@ -415,7 +434,7 @@ async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_doe
     for more, said in (
         (["Refund/support", '{"returnId": "R-9"}'], "no turn of 'Refund/support' is parked for"),
         (["Refund/support", "[1]"], "ValueError: the keys are a JSON object"),
-        (["Refund/nobody", '{"returnId": "R-1"}'], "UnknownRole"),
+        (["Refund/nobody", '{"returnId": "R-1"}'], "UnknownRoleError"),
     ):
         assert main(["release", *arguments, *more]) == 1 and said in capsys.readouterr().err
     assert main(["release", *arguments, "Refund/support", '{"returnId": "R-1"}']) == 0 and capsys.readouterr().out == 'released Refund/support {"returnId": "R-1"}\n'
@@ -446,7 +465,7 @@ async def test_runtime_10_from_a_shell_the_parked_turns_of_a_deployment_that_doe
     # A state that is of another log is said: here, of a log that is shorter than the state is.
     with SqliteLog.create(tmp_path / "short.sqlite") as short:
         DESK.begin(Runtime(short, [refund]).host, refund, 1)
-    assert main(["parked", str(tmp_path / "short.sqlite"), str(DOCUMENT), "--state", str(at)]) == 1 and "StateDoesNotFit" in capsys.readouterr().err
+    assert main(["parked", str(tmp_path / "short.sqlite"), str(DOCUMENT), "--state", str(at)]) == 1 and "StateMismatchError" in capsys.readouterr().err
     assert main(["parked", *with_state[:2], "--state", str(tmp_path / "nowhere.state")]) == 1 and "FileNotFoundError" in capsys.readouterr().err
 
 
@@ -461,12 +480,12 @@ async def test_offer_1_tools_are_offered_to_roles_until_the_block_is_left(log: S
             assert toolsets.of("Refund/support") == [reads, more] and toolsets.of("Refund/finance") == [reads] and toolsets.of("Refund/carrier") == []
         assert toolsets.of("Refund/support") == [reads]
         # A role that the runtime does not have: refused, and then nothing is offered to the others that were named.
-        with pytest.raises(UnknownRole):
+        with pytest.raises(UnknownRoleError):
             with toolsets.offer(["Refund/carrier", "Refund/nobody"], more):
                 pass
         assert toolsets.of("Refund/carrier") == []
     assert toolsets.of("Refund/support") == [] and toolsets.of("Refund/finance") == []
-    with pytest.raises(UnknownRole):
+    with pytest.raises(UnknownRoleError):
         toolsets.of("Refund/nobody")
 
 
@@ -494,7 +513,7 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
     assert capsys.readouterr().out == f"wrote {made}: Refund, {json.loads(made.read_text())['head']['hash']}\n"
     # It is what a deployment loads: the verdict in it shows the protocol safe, with the budget that the search had.
     verdict, = json.loads(made.read_text())["head"]["verdicts"]
-    assert protocol_of(made).name == "Refund" and verdict["safe"]["shown"] is True and verdict["budget"] == BUDGET == 3000
+    assert load_protocol(made).name == "Refund" and verdict["safe"]["shown"] is True and verdict["budget"] == BUDGET == 3000
     # Somewhere else, and with the protocol named.
     assert main(["compile", str(charter), "--out", str(tmp_path / "other.json"), "--protocol", "Refund", "--budget", "4000"]) == 0
     assert json.loads((tmp_path / "other.json").read_text())["head"]["verdicts"][0]["budget"] == 4000 and (tmp_path / "other.json").read_text().endswith("}\n")
@@ -503,20 +522,20 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
     both = tmp_path / "two.charter"
     both.write_text(TWO, encoding="utf-8")
     capsys.readouterr()
-    assert main(["compile", str(both)]) == 1 and capsys.readouterr().err == "NoSuchProtocol: the charter has 2 protocols (First, Second): name one\n"
-    assert main(["compile", str(both), "--protocol", "Third"]) == 1 and capsys.readouterr().err == "NoSuchProtocol: the charter has no protocol 'Third': it has First, Second\n"
-    assert main(["compile", str(both), "--protocol", "Second"]) == 0 and protocol_of(tmp_path / "two.protocol.json").name == "Second"
-    assert document_of(TWO, "First")["body"]["name"] == "First"
-    with pytest.raises(NoSuchProtocol):
-        document_of(TWO)
+    assert main(["compile", str(both)]) == 1 and capsys.readouterr().err == "ProtocolNotFoundError: the charter has 2 protocols (First, Second): name one\n"
+    assert main(["compile", str(both), "--protocol", "Third"]) == 1 and capsys.readouterr().err == "ProtocolNotFoundError: the charter has no protocol 'Third': it has First, Second\n"
+    assert main(["compile", str(both), "--protocol", "Second"]) == 0 and load_protocol(tmp_path / "two.protocol.json").name == "Second"
+    assert compile_protocol(TWO, "First")["body"]["name"] == "First"
+    with pytest.raises(ProtocolNotFoundError):
+        compile_protocol(TWO)
 
     # A protocol that the verifier does not show safe within its budget is refused, with what it found, and nothing is written.
     capsys.readouterr()
     assert main(["compile", str(charter), "--out", str(tmp_path / "unsafe.json"), "--budget", "1"]) == 1
     said = capsys.readouterr().err
-    assert said.startswith("NotShownSafe: the protocol 'Refund' is not shown safe with a budget of 1: Safety: ") and "budget of 1" in said and not (tmp_path / "unsafe.json").exists()
-    with pytest.raises(NotShownSafe):
-        document_of(charter.read_text(encoding="utf-8"), budget=1)
+    assert said.startswith("UnsafeProtocolError: the protocol 'Refund' is not shown safe with a budget of 1: Safety: ") and "budget of 1" in said and not (tmp_path / "unsafe.json").exists()
+    with pytest.raises(UnsafeProtocolError):
+        compile_protocol(charter.read_text(encoding="utf-8"), budget=1)
     # What is no charter is said in the compiler's words, with the rule; and a file that is not there.
     (tmp_path / "bad.charter").write_text("hello", encoding="utf-8")
     assert main(["compile", str(tmp_path / "bad.charter")]) == 1 and capsys.readouterr().err.startswith("CharterError: CHA-1 at line 1, column 1")
@@ -525,19 +544,19 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
 
 
 async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_around_each_ask(tmp_path: Path, log: SqliteLog, refund: Protocol) -> None:
-    # A listener of ``Asking`` is around each ask of each actor: it sees the role and the turn, and what the actor gives.
+    # A listener of ``Dispatching`` is around each ask of each actor: it sees the role and the turn, and what the actor gives.
     runtime = Kept(log, [refund], idle=QUICK)
     around: list[tuple[str, str | None]] = []
-    ended: list[Asked] = []
+    ended: list[DispatchResult] = []
 
-    async def watches(asking: Asking, next: Next) -> Any:
+    async def watches(asking: Dispatching, next: Next) -> Any:
         assert asking.turn["role"] == asking.role.split("/")[1]
         given = await next()
         around.append((asking.role, None if given is None else given["message"]))
         return given
 
-    runtime.events.on(Asking, watches)
-    runtime.events.on(AskEnded, lambda event: ended.append(event.asked))
+    runtime.events.on(Dispatching, watches)
+    runtime.events.on(DispatchFinished, lambda event: ended.append(event.result))
     DESK.begin(runtime.host, refund, 1)
     with assigned(runtime, ACTORS):
         async with running(runtime):
@@ -565,10 +584,10 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
             called.append("carrier")
             return ACTORS["carrier"](turn)
 
-        def keeps(asking: Asking, next: Next) -> Any:
+        def keeps(asking: Dispatching, next: Next) -> Any:
             return None if asking.role == "Refund/carrier" else next()
 
-        held.events.on(Asking, keeps)
+        held.events.on(Dispatching, keeps)
         DESK.begin(held.host, refund, 1)
         with assigned(held, {**ACTORS, "carrier": carrier}):
             async with running(held):
@@ -586,11 +605,11 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
             marked.append(bool(turn.get("marked")))
             return ACTORS["support"](turn)
 
-        async def marks(asking: Asking, next: Next) -> Any:
+        async def marks(asking: Dispatching, next: Next) -> Any:
             changed: Any = {**asking.turn, "marked": True}
             return await next(replace(asking, turn=changed))
 
-        marking.events.on(Asking, marks)
+        marking.events.on(Dispatching, marks)
         DESK.begin(marking.host, refund, 1)
         with assigned(marking, {**ACTORS, "support": support}):
             async with running(marking):
@@ -604,7 +623,7 @@ async def test_runtime_12_the_runtime_fires_its_events_and_a_listener_can_be_aro
         def never(turn: Turn) -> Any:
             raise AssertionError("the actor of support is not asked")
 
-        swapped.events.on(Asking, lambda asking, next: ACTORS["support"](asking.turn) if asking.role == "Refund/support" else next())
+        swapped.events.on(Dispatching, lambda asking, next: ACTORS["support"](asking.turn) if asking.role == "Refund/support" else next())
         DESK.begin(swapped.host, refund, 1)
         with assigned(swapped, {**ACTORS, "support": never}):
             async with running(swapped):
@@ -624,7 +643,7 @@ async def test_runtime_13_a_listener_can_be_around_a_request_of_an_agent_to_its_
         with SqliteLog.create(tmp_path / f"{name}.sqlite") as log:
             runtime, model = Runtime(log, [refund], idle=QUICK), Support()
             listen(runtime.events)
-            agent = AgentActor(refund, model.model, tools=[shoes], capabilities=[FiresEvents(runtime.events)])
+            agent = AgentActor(refund, model.model, tools=[shoes], capabilities=[RuntimeEventsCapability(runtime.events)])
             DESK.begin(runtime.host, refund, 1)
             with assigned(runtime, {**ACTORS, "support": agent}):
                 async with running(runtime):
@@ -763,7 +782,7 @@ async def test_runtime_14_each_ask_is_a_task_of_its_own_and_the_runtime_has_no_l
         async with running(runtime):
             await until(lambda: len(entered) == 12)
             assert entered == [f"R-{number}" for number in range(1, 13)]
-            assert len(runtime.open()) == 12 and all(ask["begun"] for ask in runtime.open())
+            assert len(runtime.active_dispatches()) == 12 and all(ask["begun"] for ask in runtime.active_dispatches())
             assert messages(log) == ["RequestReturn"] * 12
             go.set()
             await until(lambda: len(done(refund, log)) == 12)
@@ -791,7 +810,7 @@ async def test_runtime_14_each_ask_is_a_task_of_its_own_and_the_runtime_has_no_l
                 (turn,) = both.host.turns(fan.content_hash, "a")
                 both.host.submit("a", Engine.fill(named(turn, "AskC"), {"r": "!"}))
                 await until(lambda: len(working) == 2)
-                assert working == ["b", "c"] and [(ask["role"], ask["keys"], ask["begun"]) for ask in both.open()] == [("Fan/b", {"id": "f-1"}, True), ("Fan/c", {"id": "f-1"}, True)]
+                assert working == ["b", "c"] and [(ask["role"], ask["keys"], ask["begun"]) for ask in both.active_dispatches()] == [("Fan/b", {"id": "f-1"}, True), ("Fan/c", {"id": "f-1"}, True)]
                 release.set()
                 await until(lambda: sorted(messages(other)) == ["AskB", "AskC", "SayB", "SayC"])
 
@@ -801,20 +820,20 @@ async def test_runtime_15_a_listener_of_asking_that_waits_holds_its_own_ask_and_
     gate = asyncio.Event()
     held: list[str] = []
 
-    async def holds(asking: Asking, next: Next) -> Any:
+    async def holds(asking: Dispatching, next: Next) -> Any:
         if asking.role == "Refund/support" and of(asking.turn) == "R-1" and not gate.is_set():
             held.append("R-1")
             await gate.wait()
         return await next()
 
-    runtime.events.on(Asking, holds)
+    runtime.events.on(Dispatching, holds)
     DESK.begin(runtime.host, refund, 4)
     with assigned(runtime, ACTORS):
         async with running(runtime):
             # The first return's ask of support waits in the listener.  The three other returns run to their ends meanwhile.
             await until(lambda: done(refund, log) == ["R-2", "R-3", "R-4"])
             assert held == ["R-1"] and [message for _, message, name in sent(log) if name == "R-1"] == ["RequestReturn"]
-            (waiting,) = runtime.open()
+            (waiting,) = runtime.active_dispatches()
             assert (waiting["role"], waiting["keys"], waiting["attempt"], waiting["begun"]) == ("Refund/support", R1, 1, False)
             gate.set()
             await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3", "R-4"])
@@ -826,7 +845,7 @@ async def test_runtime_16_a_stop_cancels_each_ask_whose_actor_has_not_begun_and_
     holding = True
     cut: list[str] = []
 
-    async def holds(asking: Asking, next: Next) -> Any:
+    async def holds(asking: Dispatching, next: Next) -> Any:
         if holding and asking.role == "Refund/support" and of(asking.turn) == "R-2":
             try:
                 await asyncio.Event().wait()
@@ -840,24 +859,24 @@ async def test_runtime_16_a_stop_cancels_each_ask_whose_actor_has_not_begun_and_
         await go.wait()
         return ACTORS["support"](turn)
 
-    runtime.events.on(Asking, holds)
+    runtime.events.on(Dispatching, holds)
     # A listener that goes on from a task that it made: the actor has begun all the same.
-    runtime.events.on(Asking, lambda asking, next: asyncio.ensure_future(next()))
+    runtime.events.on(Dispatching, lambda asking, next: asyncio.ensure_future(next()))
     DESK.begin(runtime.host, refund, 2)
     with assigned(runtime, {**ACTORS, "support": support}):
         task = asyncio.create_task(runtime.run())
-        await until(lambda: entered.is_set() and len(runtime.open()) == 2)
-        assert [(ask["keys"]["returnId"], ask["begun"]) for ask in runtime.open()] == [("R-1", True), ("R-2", False)]
+        await until(lambda: entered.is_set() and len(runtime.active_dispatches()) == 2)
+        assert [(ask["keys"]["returnId"], ask["begun"]) for ask in runtime.active_dispatches()] == [("R-1", True), ("R-2", False)]
         runtime.stop()
         await asyncio.sleep(0.05)
         # The ask that waited in the listener is cancelled at once.  The run waits for the ask whose actor works.
-        assert cut == ["R-2"] and not task.done() and [ask["keys"] for ask in runtime.open()] == [R1]
+        assert cut == ["R-2"] and not task.done() and [ask["keys"] for ask in runtime.active_dispatches()] == [R1]
         go.set()
         async with asyncio.timeout(5):
             await task
         # The message of the ask that worked is in the log.  Nothing is written for the one that was cancelled, and
         # nobody was asked after the stop: the customer can ship now, and was not asked to.
-        assert task.exception() is None and runtime.open() == []
+        assert task.exception() is None and runtime.active_dispatches() == []
         assert sent(log) == [("customer", "RequestReturn", "R-1"), ("customer", "RequestReturn", "R-2"), ("support", "Approve", "R-1")]
 
     # The turn of the cancelled ask is owed: the next run asks it.
@@ -873,7 +892,7 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
     working = asyncio.Event()
     cut: list[str] = []
 
-    async def holds(asking: Asking, next: Next) -> Any:
+    async def holds(asking: Dispatching, next: Next) -> Any:
         if holding and asking.role == "Refund/support" and of(asking.turn) == "R-3":
             try:
                 await asyncio.Event().wait()
@@ -885,7 +904,7 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
     async def support(turn: Turn) -> Any:
         if of(turn) == "R-1":
             # The fault comes when the two other asks are open: one whose actor works, and one that a listener holds.
-            await until(lambda: working.is_set() and len(runtime.open()) == 3)
+            await until(lambda: working.is_set() and len(runtime.active_dispatches()) == 3)
             raise RuntimeError("a fault of the program")
         working.set()
         try:
@@ -894,7 +913,7 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
             cut.append(f"{of(turn)}, at work")
             raise
 
-    runtime.events.on(Asking, holds)
+    runtime.events.on(Dispatching, holds)
     DESK.begin(runtime.host, refund, 3)
     with assigned(runtime, {**ACTORS, "support": support}):
         with pytest.raises(RuntimeError, match="a fault of the program"):
@@ -902,7 +921,7 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
                 await runtime.run()
         # Both other asks were cancelled.  Nothing was written for any of the three, and nothing is parked.
         assert sorted(cut) == ["R-2, at work", "R-3, held"]
-        assert runtime.dispatcher is None and runtime.open() == [] and runtime.parked() == []
+        assert runtime.dispatcher is None and runtime.active_dispatches() == [] and runtime.parked() == []
         assert messages(log) == ["RequestReturn"] * 3
 
     # Each of the three turns is owed, and the runtime can run again.
@@ -913,8 +932,8 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
 
     # An error of the runtime's own step for an ask ends the run in the same way: the message of that ask is in the log.
     class Strict(Runtime):
-        def asked(self, asked: Asked) -> None:
-            if asked["role"] == "payments":
+        def on_dispatch(self, result: DispatchResult) -> None:
+            if result["role"] == "payments":
                 raise LookupError("no ledger for the refund")
 
     strict = Strict(log, [refund], idle=QUICK)
@@ -923,16 +942,16 @@ async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_o
         with pytest.raises(LookupError, match="no ledger for the refund"):
             async with asyncio.timeout(5):
                 await strict.run()
-    assert ("payments", "Refunded", "R-4") in sent(log) and strict.open() == []
+    assert ("payments", "Refunded", "R-4") in sent(log) and strict.active_dispatches() == []
 
 
 async def test_runtime_18_open_names_each_open_ask_with_its_lane_its_attempt_since_when_and_whether_its_actor_has_begun(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=3, delay=0.01))
-    assert runtime.open() == []
+    assert runtime.active_dispatches() == []
     go = asyncio.Event()
     failed: list[str] = []
 
-    async def holds(asking: Asking, next: Next) -> Any:
+    async def holds(asking: Dispatching, next: Next) -> Any:
         if asking.role == "Refund/support" and of(asking.turn) == "R-2":
             await go.wait()
         return await next()
@@ -944,20 +963,20 @@ async def test_runtime_18_open_names_each_open_ask_with_its_lane_its_attempt_sin
         await go.wait()
         return ACTORS["support"](turn)
 
-    runtime.events.on(Asking, holds)
+    runtime.events.on(Dispatching, holds)
     DESK.begin(runtime.host, refund, 3)
     began = time.time()
     with assigned(runtime, {**ACTORS, "support": support}):
         async with running(runtime):
             # One ask whose actor works, one that a listener holds, and the second ask of a turn that failed once.
             def lanes() -> list[tuple[str, str, int, bool]]:
-                return [(ask["role"], ask["keys"]["returnId"], ask["attempt"], ask["begun"]) for ask in runtime.open()]
+                return [(ask["role"], ask["keys"]["returnId"], ask["attempt"], ask["begun"]) for ask in runtime.active_dispatches()]
 
             await until(lambda: lanes() == [("Refund/support", "R-1", 1, True), ("Refund/support", "R-2", 1, False), ("Refund/support", "R-3", 2, True)])
-            assert all(began <= ask["since"] <= time.time() and sorted(ask) == ["attempt", "begun", "keys", "role", "since"] for ask in runtime.open())
+            assert all(began <= ask["since"] <= time.time() and sorted(ask) == ["attempt", "begun", "keys", "role", "since"] for ask in runtime.active_dispatches())
             go.set()
-            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"] and runtime.open() == [])
-    assert runtime.open() == []
+            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"] and runtime.active_dispatches() == [])
+    assert runtime.active_dispatches() == []
 
 
 async def test_runtime_19_a_message_that_an_ask_gives_after_its_record_changed_is_checked_by_the_engine_as_any_other(tmp_path: Path) -> None:

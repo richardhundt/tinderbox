@@ -22,13 +22,13 @@ from flint.ail import Charters
 from flint.document import ProtocolDocument
 from rest_data import request
 
-from tinderbox.gate import Gate, SqliteGrantStore, UnknownNoun
+from tinderbox.gate import Gate, SqliteGrantStore, UnknownNounError
 from tinderbox.identity import Identity
 from firebox import BadEntry, Clash, Entry, Kernel, NotActive, NotProvided, plugins, Unmet
 from tinderbox.log import Log, SqliteLog
-from tinderbox.rest import GateOf, RestApp, app_over, consumers, turns
-from tinderbox.rest.deps import NotShared
-from tinderbox.runtime import Runtime, protocol_of
+from tinderbox.rest import GatePlugin, RestApp, app_over, consumers, turns
+from tinderbox.rest.deps import MissingServiceError
+from tinderbox.runtime import Runtime, load_protocol
 
 OPERATES = ("runtime.log:read", "runtime.parked:read", "runtime.parked:write", "runtime.consumers:read", "runtime.consumers:write")
 """What the role `operator` of the tests holds: each scope of the runtime's own nouns."""
@@ -72,7 +72,7 @@ def keys(tmp_path: Path) -> dict[str, str]:
                 await identity.bind(name, role)
             await identity.bind("alice", "Refund/finance")
         with Gate.create(tmp_path / "scopes") as gate:
-            await gate.load(protocol_of(DOCUMENT))
+            await gate.load(load_protocol(DOCUMENT))
             for scope in OPERATES:
                 await gate.grant("operator", scope)
             await gate.grant("Refund/finance", "runtime.parked:read")
@@ -140,7 +140,7 @@ async def test_turn_1_a_caller_sees_the_turns_of_the_role_of_its_token(tmp_path:
         assert (await client.get("/turns")).status_code == 401
         for name in ("eve", "olga"):
             refused = await client.get("/turns", headers=headers[name])
-            assert refused.status_code == 403 and refused.json()["error"] == "MayNotAct" and "is no role of a protocol here" in refused.json()["why"]
+            assert refused.status_code == 403 and refused.json()["error"] == "UnauthorizedRoleError" and "is no role of a protocol here" in refused.json()["why"]
         # Signing in is the identity's, and says who and in which role; a principal with two roles names the one.
         me = (await client.get("/me", headers=headers["alice"])).json()
         assert (me["principal"], me["role"]) == ("alice", "Refund/support")
@@ -190,7 +190,7 @@ async def test_turn_3_a_role_begins_an_enactment_and_reads_its_record(tmp_path: 
         opening = await client.get("/opening", headers=headers["carl"])
         assert opening.status_code == 200 and opening.json()["keys"] == {} and [one["message"] for one in opening.json()["templates"]] == ["RequestReturn"]
         nothing = await client.get("/opening", headers=headers["alice"])
-        assert nothing.status_code == 404 and nothing.json() == {"error": "NotThere", "why": "'Refund/support' can begin no enactment"}
+        assert nothing.status_code == 404 and nothing.json() == {"error": "ResourceNotFoundError", "why": "'Refund/support' can begin no enactment"}
         await begun(client, headers["carl"], 1)
         # A seed is a JSON object; this protocol takes none but an empty one.
         assert (await client.get("/opening", headers=headers["carl"], params={"seed": "{}"})).status_code == 200
@@ -218,7 +218,7 @@ async def test_turn_4_an_operator_releases_a_parked_turn_while_the_deployment_ru
         # Only who holds the scope to read the parked turns sees them: the gate says what the role of the token holds.
         for name in ("alice", "carl", "eve"):
             refused = await client.get("/parked", headers=headers[name])
-            assert refused.status_code == 403 and refused.json() == {"error": "Refused", "why": "no scope lets a caller read runtime.parked: it takes runtime.parked:read"}
+            assert refused.status_code == 403 and refused.json() == {"error": "PermissionDeniedError", "why": "no scope lets a caller read runtime.parked: it takes runtime.parked:read"}
         assert (await client.get("/parked")).status_code == 401
         # A role of a protocol can hold one too.  Finance may see the parked turns, and may not release one.
         signed = await client.post("/token", data={"username": "alice", "password": keys["alice"], "scope": "Refund/finance"})
@@ -231,7 +231,7 @@ async def test_turn_4_an_operator_releases_a_parked_turn_while_the_deployment_ru
         await gate.revoke("Refund/finance", "runtime.parked:read")
         assert (await client.get("/parked", headers=finance)).status_code == 403
         parked = (await client.get("/parked", headers=headers["olga"])).json()
-        assert [(one["role"], one["keys"], one["error"], one["reason"], one["attempts"]) for one in parked] == [("Refund/carrier", R1, "NoMessage", "exhausted", 1)]
+        assert [(one["role"], one["keys"], one["error"], one["reason"], one["attempts"]) for one in parked] == [("Refund/carrier", R1, "NoMessageError", "exhausted", 1)]
 
         # What is not parked: 404.  A role that the runtime does not have: 404.  Somebody who is no operator: 403.
         for wrong in ({"role": "Refund/carrier", "keys": {"returnId": "R-9"}}, {"role": "Refund/support", "keys": R1}, {"role": "Refund/nobody", "keys": R1}):
@@ -260,7 +260,7 @@ async def test_turn_5_the_api_says_what_it_is_and_has_the_routes_of_what_the_dep
         assert (await client.get("/consumers", headers=headers["olga"])).json() == []
         open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
         assert open_routes == ["POST /token"]
-        for name in ("TurnAnswer", "Message", "SentAnswer", "ParkedAnswer", "Release", "TokenAnswer", "Me"):
+        for name in ("TurnResponse", "Message", "SendResponse", "ParkedTurnResponse", "Release", "TokenResponse", "Me"):
             assert name in spec["components"]["schemas"], name
         # Each status of a sent message is in the document.
         assert sorted(spec["paths"]["/messages"]["post"]["responses"]) == ["200", "201", "409", "422"]
@@ -276,10 +276,10 @@ async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str,
         # The identity and the gate, each of a directory under the root: the app signs in by the one and asks the other what
         # a role holds, and its routes are over the runtime that was shared with it.
         assert rest.identity is identity and rest.gate is gate and rest.services == {Runtime: kernel.get(Runtime)} and rest.routers == [turns.router, consumers.router]
-        assert type(kernel.plugins["gate"]) is GateOf and rest.build().state.gate is gate
+        assert type(kernel.plugins["gate"]) is GatePlugin and rest.build().state.gate is gate
         # The app can carry the runtime, so the gate is told of the runtime's own nouns for as long as the app is mounted.
         assert gate.owned == {"runtime": {"log", "parked", "consumers"}}
-        with pytest.raises(UnknownNoun, match="is not a noun of 'runtime': it has consumers, log, parked"):
+        with pytest.raises(UnknownNounError, match="is not a noun of 'runtime': it has consumers, log, parked"):
             await gate.grant("operator", "runtime.turns:read")
         assert [one.name for one in await identity.principals()] == ["alice", "carl", "eve", "olga"]
         # One service of a kind.
@@ -324,7 +324,7 @@ async def test_turn_6_the_plugins_of_the_surface(tmp_path: Path, keys: dict[str,
         with rest.include(turns.router):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=rest.build()), base_url="http://desk") as client:
                 token = (await client.post("/token", data={"username": "carl", "password": keys["carl"]})).json()["access_token"]
-                with pytest.raises(NotShared, match="this app was not given a Runtime"):
+                with pytest.raises(MissingServiceError, match="this app was not given a Runtime"):
                     await client.get("/turns", headers={"Authorization": f"Bearer {token}"})
 
 

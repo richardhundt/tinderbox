@@ -22,7 +22,7 @@ from types import TracebackType
 from typing import Self
 
 import jwt
-from jwt.exceptions import InvalidTokenError
+from jwt.exceptions import InvalidTokenError as JwtInvalidTokenError
 from pwdlib import PasswordHash
 
 from tinderbox.identity.sqlite import SqlitePrincipalStore
@@ -39,31 +39,31 @@ LIFETIME = 1800.0
 ALGORITHM = "HS256"
 
 
-class NotSignedIn(Exception):
+class AuthenticationError(Exception):
     """Base exception raised when authentication fails due to an invalid key or token."""
 
 
-class BadCredentials(NotSignedIn):
+class InvalidCredentialsError(AuthenticationError):
     """Raised when a principal name or key is invalid (intentionally indistinguishable)."""
 
 
-class BadToken(NotSignedIn):
+class InvalidTokenError(AuthenticationError):
     """Raised when a string is not a valid, active token signed by this identity."""
 
 
-class NotBound(PermissionError):
+class RoleNotBoundError(PermissionError):
     """Raised when a principal is not bound to the requested role."""
 
 
-class RoleNeeded(ValueError):
+class RoleRequiredError(ValueError):
     """Raised when a principal has multiple bound roles and none was specified."""
 
 
-class UnknownPrincipal(LookupError):
+class UnknownPrincipalError(LookupError):
     """Raised when no principal exists with the given name."""
 
 
-class NameTaken(ValueError):
+class PrincipalExistsError(ValueError):
     """Raised when attempting to add a principal whose name already exists."""
 
 
@@ -154,14 +154,14 @@ class Tokens:
         against its own injectable clock.
 
         Raises:
-            BadToken: If `text` is malformed, not signed with this secret, or
+            InvalidTokenError: If `text` is malformed, not signed with this secret, or
                 missing required claims.
         """
         try:
             said = jwt.decode(text, self._secret, algorithms=[self.algorithm], options={"verify_exp": False, "require": ["sub", "role", "key", "exp"]})
             return str(said["sub"]), str(said["role"]), str(said["key"]), float(said["exp"])
-        except (InvalidTokenError, TypeError, ValueError) as error:
-            raise BadToken("this is no token, or it has ended") from error
+        except (JwtInvalidTokenError, TypeError, ValueError) as error:
+            raise InvalidTokenError("this is no token, or it has ended") from error
 
 
 class Identity:
@@ -201,10 +201,10 @@ class Identity:
         self.hasher = hasher if hasher is not None else PasswordHash.recommended()
         self.lifetime = lifetime
         self.clock = clock
-        # What a wrong name is compared with, so that it takes as long as a wrong key.
+        # Dummy hash verified against unknown principal names to prevent timing side channels.
         self._dummy = self.hasher.hash(self.new_key())
 
-    # -- an identity in a directory ----------------------------------------------------
+    # -- directory-backed identity ---------------------------------------------------
 
     @classmethod
     def create(cls, directory: str | Path) -> Self:
@@ -254,9 +254,9 @@ class Identity:
         """Generate a URL-safe random key string (32 random bytes) for a new principal."""
         return secrets.token_urlsafe(32)
 
-    def stamp(self, kept: str) -> str:
+    def key_stamp(self, key_hash: str) -> str:
         """Return a 16-hex-character SHA-256 fingerprint of a stored key hash for embedding in tokens."""
-        return hashlib.sha256(kept.encode()).hexdigest()[:16]
+        return hashlib.sha256(key_hash.encode()).hexdigest()[:16]
 
     # -- principals --------------------------------------------------------------------
 
@@ -268,7 +268,7 @@ class Identity:
 
         Raises:
             ValueError: If `name` is empty or padded with whitespace, or `key` is empty.
-            NameTaken: If `name` already exists.
+            PrincipalExistsError: If `name` already exists.
         """
         if name == "" or name != name.strip():
             raise ValueError(f"'{name}' is not the name of a principal")
@@ -276,8 +276,8 @@ class Identity:
 
     def _add(self, name: str, key: str | None) -> str:
         if self.store.key(name) is not None:
-            raise NameTaken(f"there is a principal '{name}' already")
-        return self._keyed(name, key)
+            raise PrincipalExistsError(f"there is a principal '{name}' already")
+        return self._store_key(name, key)
 
     async def rekey(self, name: str, key: str | None = None) -> str:
         """Replace `name`'s key with `key` (or a generated key if `None`) and return it.
@@ -286,12 +286,12 @@ class Identity:
         immediately, and all tokens issued under it become invalid.
 
         Raises:
-            UnknownPrincipal: If `name` does not exist.
+            UnknownPrincipalError: If `name` does not exist.
             ValueError: If `key` is empty.
         """
-        return await asyncio.to_thread(lambda: (self._there(name), self._keyed(name, key))[1])
+        return await asyncio.to_thread(lambda: (self._require_principal(name), self._store_key(name, key))[1])
 
-    def _keyed(self, name: str, key: str | None) -> str:
+    def _store_key(self, name: str, key: str | None) -> str:
         key = key if key is not None else self.new_key()
         if key == "":
             raise ValueError("a key is not empty")
@@ -302,33 +302,33 @@ class Identity:
         """Remove principal `name` and its role bindings, invalidating its tokens.
 
         Raises:
-            UnknownPrincipal: If `name` does not exist.
+            UnknownPrincipalError: If `name` does not exist.
         """
-        await asyncio.to_thread(lambda: (self._there(name), self.store.remove(name)))
+        await asyncio.to_thread(lambda: (self._require_principal(name), self.store.remove(name)))
 
     async def principal(self, name: str) -> Principal:
-        return await asyncio.to_thread(lambda: (self._there(name), Principal(name, tuple(self.store.roles(name))))[1])
+        return await asyncio.to_thread(lambda: (self._require_principal(name), Principal(name, tuple(self.store.roles(name))))[1])
 
     async def principals(self) -> list[Principal]:
         return await asyncio.to_thread(lambda: [Principal(name, tuple(self.store.roles(name))) for name in self.store.principals()])
 
-    def _there(self, name: str) -> None:
+    def _require_principal(self, name: str) -> None:
         if self.store.key(name) is None:
-            raise UnknownPrincipal(f"there is no principal '{name}'")
+            raise UnknownPrincipalError(f"there is no principal '{name}'")
 
     # -- roles -------------------------------------------------------------------------
 
     async def bind(self, name: str, role: str) -> None:
-        """Bind `name` to `role`, raising `UnknownPrincipal` if `name` does not exist."""
-        await asyncio.to_thread(lambda: (self._there(name), self.store.bind(name, role)))
+        """Bind `name` to `role`, raising `UnknownPrincipalError` if `name` does not exist."""
+        await asyncio.to_thread(lambda: (self._require_principal(name), self.store.bind(name, role)))
 
     async def unbind(self, name: str, role: str) -> None:
         """Unbind `role` from `name`, invalidating any tokens for that role.
 
         Raises:
-            UnknownPrincipal: If `name` does not exist.
+            UnknownPrincipalError: If `name` does not exist.
         """
-        await asyncio.to_thread(lambda: (self._there(name), self.store.unbind(name, role)))
+        await asyncio.to_thread(lambda: (self._require_principal(name), self.store.unbind(name, role)))
 
     # -- tokens ------------------------------------------------------------------------
 
@@ -338,9 +338,9 @@ class Identity:
         If `role` is `None`, the principal's sole bound role is selected.
 
         Raises:
-            BadCredentials: If `name` does not exist or `key` does not match.
-            NotBound: If `name` has no roles or is not bound to `role`.
-            RoleNeeded: If `role` is `None` and `name` is bound to multiple roles.
+            InvalidCredentialsError: If `name` does not exist or `key` does not match.
+            RoleNotBoundError: If `name` has no roles or is not bound to `role`.
+            RoleRequiredError: If `role` is `None` and `name` is bound to multiple roles.
         """
         return await asyncio.to_thread(self._token, name, key, role)
 
@@ -348,20 +348,20 @@ class Identity:
         kept = self.store.key(name)
         if kept is None:
             self.hasher.verify(key, self._dummy)
-            raise BadCredentials("the name or the key is wrong")
+            raise InvalidCredentialsError("the name or the key is wrong")
         if not self.hasher.verify(key, kept):
-            raise BadCredentials("the name or the key is wrong")
+            raise InvalidCredentialsError("the name or the key is wrong")
         roles = self.store.roles(name)
         if role is None:
             if len(roles) > 1:
-                raise RoleNeeded(f"'{name}' may act as {', '.join(roles)}: say which")
+                raise RoleRequiredError(f"'{name}' may act as {', '.join(roles)}: say which")
             if len(roles) == 0:
-                raise NotBound(f"'{name}' may not act in any role")
+                raise RoleNotBoundError(f"'{name}' may not act in any role")
             role = roles[0]
         if role not in roles:
-            raise NotBound(f"'{name}' may not act as '{role}'")
+            raise RoleNotBoundError(f"'{name}' may not act as '{role}'")
         expires = float(int(self.clock() + self.lifetime))
-        return Token(self.tokens.encode(name, role, self.stamp(kept), expires), expires)
+        return Token(self.tokens.encode(name, role, self.key_stamp(kept), expires), expires)
 
     async def claims(self, token: str) -> Claims:
         """Validate `token` and return its `Claims`.
@@ -370,13 +370,13 @@ class Identity:
         existence, key stamp match, and current role binding.
 
         Raises:
-            BadToken: If any check fails.
+            InvalidTokenError: If any check fails.
         """
         return await asyncio.to_thread(self._claims, token)
 
     def _claims(self, token: str) -> Claims:
         name, role, stamp, expires = self.tokens.decode(token)
         kept = self.store.key(name)
-        if expires <= self.clock() or kept is None or self.stamp(kept) != stamp or role not in self.store.roles(name):
-            raise BadToken("this is no token, or it has ended")
+        if expires <= self.clock() or kept is None or self.key_stamp(kept) != stamp or role not in self.store.roles(name):
+            raise InvalidTokenError("this is no token, or it has ended")
         return Claims(name, role, expires)

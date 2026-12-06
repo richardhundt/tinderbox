@@ -16,7 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 
-from tinderbox.identity import RoleNeeded
+from tinderbox.identity import RoleRequiredError
 from tinderbox.rest.auth import Me
 from tinderbox.rest.browser import Sessions
 from tinderbox.rest.deps import Signed, shared
@@ -32,12 +32,12 @@ async def begin(request: Request, response: Response, form: Annotated[OAuth2Pass
     the role named by `scope` (optional if the principal has only one role).
     Stores the issued token in an HttpOnly cookie sent automatically on
     subsequent requests."""
-    sessions.check(request)
+    sessions.require_trusted_origin(request)
     if len(form.scopes) > 1:
-        raise RoleNeeded(f"a session is for one role, and 'scope' names {len(form.scopes)}")
+        raise RoleRequiredError(f"a session is for one role, and 'scope' names {len(form.scopes)}")
     made = await identity.token(form.username, form.password, form.scopes[0] if form.scopes else None)
     said = await identity.claims(made.text)
-    sessions.keep(response, request, made, time.time())
+    sessions.set_cookie(response, request, made, time.time())
     return Me(principal=said.principal, role=said.role, expires=said.expires)
 
 
@@ -46,5 +46,5 @@ async def end(request: Request, response: Response, sessions: TheSessions) -> No
     """Sign the browser client out by clearing the session cookie. The token
     itself remains valid until expiry if held elsewhere, though only the
     browser held it via the HttpOnly cookie."""
-    sessions.check(request)
-    sessions.forget(response, request)
+    sessions.require_trusted_origin(request)
+    sessions.clear_cookie(response, request)

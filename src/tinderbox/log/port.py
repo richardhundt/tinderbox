@@ -63,7 +63,7 @@ class Log(Protocol):
         ...
 
 
-def text_of(value: Any) -> str:
+def serialize_entry(value: Any) -> str:
     """Serialize *value* to a compact UTF-8 JSON string (LOG-1).
 
     Raises:
@@ -84,14 +84,14 @@ def text_of(value: Any) -> str:
     return text
 
 
-def whole(name: str, value: object, least: int) -> int:
-    """Validate that *value* is a non-boolean integer >= *least* and return it.
+def validate_int(name: str, value: object, minimum: int) -> int:
+    """Validate that *value* is a non-boolean integer >= *minimum* and return it.
 
     Raises:
-        ValueError: If *value* is a ``bool``, not an ``int``, or less than *least*.
+        ValueError: If *value* is a ``bool``, not an ``int``, or less than *minimum*.
     """
-    if isinstance(value, bool) or not isinstance(value, int) or value < least:
-        raise ValueError(f"{name}: a whole number of {least} or more is expected, not {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{name}: a whole number of {minimum} or more is expected, not {value!r}")
     return value
 
 
@@ -102,8 +102,8 @@ def follow(log: Log, start: int = 0, *, timeout: float | None = None, batch: int
     this process or another. Stops if no new entry arrives for *timeout*
     seconds; if *timeout* is ``None``, runs indefinitely.
     """
-    offset = whole("start", start, 0)
-    whole("batch", batch, 1)
+    offset = validate_int("start", start, 0)
+    validate_int("batch", batch, 1)
     while True:
         entries = log.read(offset, batch)
         if entries:

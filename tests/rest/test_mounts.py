@@ -23,9 +23,9 @@ from tinderbox.identity import Identity
 from firebox import BadEntry, Entry, Kernel, NotActive, NotProvided, plugins
 from firebox.__main__ import main
 from tinderbox.log import Log
-from tinderbox.rest import MountedGroup, NotAPath, PathTaken, RestApp, WebServer
+from tinderbox.rest import InvalidMountPathError, MountPathConflictError, MountedGroup, RestApp, WebServer
 from tinderbox.rest.plugin import mount_path
-from tinderbox.runtime import protocol_of
+from tinderbox.runtime import load_protocol
 
 DESK = [
     {"id": "identity", "name": "identity", "config": {"directory": "who"}},
@@ -51,7 +51,7 @@ async def people(directory: Path, *names: tuple[str, str]) -> dict[str, str]:
             keys[name] = await identity.add(name)
             await identity.bind(name, role)
     with Gate.create(directory / "scopes") as gate:
-        await gate.load(protocol_of(DOCUMENT))
+        await gate.load(load_protocol(DOCUMENT))
     return keys
 
 
@@ -148,17 +148,17 @@ async def test_mount_3_an_app_is_mounted_and_taken_away_while_the_one_above_is_s
             assert (await client.get("/again/turns", headers=alice)).status_code == 200
             assert sorted(app.mounted) == ["/acme", "/again"]
             # A path is taken once.
-            with pytest.raises(PathTaken, match="an app is mounted under /again already"):
+            with pytest.raises(MountPathConflictError, match="an app is mounted under /again already"):
                 with app.mount("/again", acme):
                     pass
         assert (await client.get("/again/turns", headers=alice)).status_code == 404 and (await client.get("/acme/turns", headers=alice)).status_code == 200
         assert sorted(app.mounted) == ["/acme"]
         # A path begins with a slash, does not end with one, and has no part that is empty or of dots; an app is not under itself.
         for wrong in ("acme", "clients/acme", "/", "", "/acme/", "/a//b", "/../x", "/a/./b"):
-            with pytest.raises(NotAPath, match="an app is mounted under a path such as /acme"):
+            with pytest.raises(InvalidMountPathError, match="an app is mounted under a path such as /acme"):
                 with app.mount(wrong, acme):
                     pass
-        with pytest.raises(NotAPath, match="an app is not mounted under itself"):
+        with pytest.raises(InvalidMountPathError, match="an app is not mounted under itself"):
             with app.mount("/self", app):
                 pass
         assert mount_path("/clients/acme") == "/clients/acme" and sorted(app.mounted) == ["/acme"]

@@ -13,13 +13,13 @@ from fastapi import APIRouter, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 
-from tinderbox.identity import RoleNeeded
+from tinderbox.identity import RoleRequiredError
 from tinderbox.rest.deps import Caller, Signed
 
 router = APIRouter(tags=["signing in"])
 
 
-class TokenAnswer(BaseModel):
+class TokenResponse(BaseModel):
     """OAuth2 bearer token response."""
 
     access_token: str
@@ -39,14 +39,14 @@ class Me(BaseModel):
 
 
 @router.post("/token")
-async def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], identity: Signed) -> TokenAnswer:
+async def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], identity: Signed) -> TokenResponse:
     """Issue a bearer token for principal `username` and key `password`,
     scoped to the role in `scope` (optional if the principal has only one role)."""
     if len(form.scopes) > 1:
-        raise RoleNeeded(f"a token is for one role, and 'scope' names {len(form.scopes)}")
+        raise RoleRequiredError(f"a token is for one role, and 'scope' names {len(form.scopes)}")
     made = await identity.token(form.username, form.password, form.scopes[0] if form.scopes else None)
     said = await identity.claims(made.text)
-    return TokenAnswer(access_token=made.text, expires_in=max(0, round(made.expires - time.time())), role=said.role)
+    return TokenResponse(access_token=made.text, expires_in=max(0, round(made.expires - time.time())), role=said.role)
 
 
 @router.get("/me")

@@ -53,7 +53,7 @@ cannot infer a Pydantic model that includes an ``id`` field."""
 
 def start(
     feed: TheFeed,
-    given: Annotated[str, Query(alias="from", description="Where to start: an offset of the log, `earliest`, or `latest` for only what comes.")] = "latest",
+    start_param: Annotated[str, Query(alias="from", description="Where to start: an offset of the log, `earliest`, or `latest` for only what comes.")] = "latest",
     last: Annotated[str | None, Header(alias="Last-Event-ID", description="The `id` of the last event that the reader had. The stream goes on after it, whatever `from` says.")] = None,
 ) -> int:
     """Resolve the starting log offset before opening the SSE stream.
@@ -61,7 +61,7 @@ def start(
     Evaluating the cursor in a dependency ensures invalid offsets return an
     HTTP error response rather than failing mid-stream.
     """
-    return feed.after(last) if last is not None else feed.start(given)
+    return feed.after(last) if last is not None else feed.start(start_param)
 
 
 @router.get("/events", response_class=EventSourceResponse, responses={200: {"description": "The entries, each as one event, until the deployment stops.", "content": {"text/event-stream": {"itemSchema": EVENT}}}})
@@ -70,5 +70,5 @@ async def events(watcher: Watcher, feed: TheFeed, offset: Annotated[int, Depends
     the requested offset, replaying existing entries before tailing new ones.
     Roles with `runtime.log:read` receive every entry; other protocol roles
     receive only entries for messages they sent or received."""
-    async for kept in feed.follow(offset, watcher.shows):
+    async for kept in feed.follow(offset, watcher.can_see):
         yield ServerSentEvent(id=str(kept.offset), data=EntryEvent(offset=kept.offset, entry=kept.value))

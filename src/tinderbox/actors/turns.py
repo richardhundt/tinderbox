@@ -31,7 +31,7 @@ class Turn(TypedDict):
     record: Record
 
 
-def checked(protocol: Protocol, turn: object) -> Turn:
+def validate_turn(protocol: Protocol, turn: object) -> Turn:
     """Validate that ``turn`` has the ``Turn`` shape and matches ``protocol``.
 
     Structural validation of ``templates`` and ``record`` contents is left to
@@ -55,7 +55,7 @@ def checked(protocol: Protocol, turn: object) -> Turn:
         raise ValueError("a turn: its templates are a list of one or more message templates")
     if not isinstance(turn["record"], Mapping):
         raise ValueError("a turn: its record is an object")
-    return turn  # type: ignore[return-value]  # each member was checked
+    return turn  # type: ignore[return-value]  # All required Turn keys and types have been validated above.
 
 
 def template_of(turn: Turn, message: object, keys: object) -> Template | None:
@@ -78,7 +78,7 @@ def template_of(turn: Turn, message: object, keys: object) -> Template | None:
 _NAMES = {"string": "String", "integer": "Integer", "number": "Float", "boolean": "Boolean", "array": "a list", "object": "an object"}
 
 
-def nullable(schema: Mapping[str, Any]) -> bool:
+def is_nullable(schema: Mapping[str, Any]) -> bool:
     """Return whether the flint-lang parameter JSON Schema ``schema`` permits ``null``."""
     kinds = schema.get("type")
     if kinds == "null" or (isinstance(kinds, list) and "null" in kinds):
@@ -86,7 +86,7 @@ def nullable(schema: Mapping[str, Any]) -> bool:
     return any(isinstance(part, Mapping) and part.get("type") == "null" for part in schema.get("anyOf", []))
 
 
-def kind(schema: Mapping[str, Any]) -> str:
+def describe_schema(schema: Mapping[str, Any]) -> str:
     """Return a concise human- and model-readable type description for ``schema`` (charter type name or enum values)."""
     if "enum" in schema:
         words = "one of " + ", ".join(json.dumps(value, ensure_ascii=False) for value in schema["enum"] if value is not None)
@@ -97,4 +97,4 @@ def kind(schema: Mapping[str, Any]) -> str:
         named = [name for name in (kinds if isinstance(kinds, list) else [kinds]) if name != "null"]
         first = str(named[0]) if len(named) > 0 else ""
         words = _NAMES.get(first, first) if first != "" else "a value"
-    return words + " or null" if nullable(schema) else words
+    return words + " or null" if is_nullable(schema) else words

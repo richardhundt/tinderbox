@@ -56,8 +56,8 @@ from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor, Pr
 from tinderbox.host import Actor, MemoryState, RetryPolicy, SqliteState, StateStore
 from firebox import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
-from tinderbox.runtime.runtime import Runtime, protocol_of
-from tinderbox.runtime.signals import AgentEvent, AskEnded, FiresEvents
+from tinderbox.runtime.runtime import Runtime, load_protocol
+from tinderbox.runtime.signals import AgentEvent, DispatchFinished, RuntimeEventsCapability
 from tinderbox.runtime.toolsets import Toolsets
 from tinderbox.runtime.trajectory import Recorder
 from tinderbox.trajectory import SqliteTrajectories, Trajectories
@@ -65,7 +65,7 @@ from tinderbox.trajectory import SqliteTrajectories, Trajectories
 logger = logging.getLogger(__name__)
 
 
-# -- the log -----------------------------------------------------------------------
+# -- log ---------------------------------------------------------------------------
 
 
 class LogFileConfig(PluginConfig):
@@ -88,7 +88,7 @@ class LogFile(Plugin[LogFileConfig]):
         ctx.provide(Log, await ctx.enter(log))
 
 
-# -- the state ---------------------------------------------------------------------
+# -- state -------------------------------------------------------------------------
 
 
 class StateFileConfig(PluginConfig):
@@ -102,7 +102,7 @@ class StateFile(Plugin[StateFileConfig]):
     On startup, the host replays only log entries received since the state was
     last written. The file may be deleted while the deployment is stopped; the
     next start rebuilds it by replaying the full log (taking longer as the log
-    grows). Mounting the runtime raises `StateDoesNotFit` if the file does not
+    grows). Mounting the runtime raises `StateMismatchError` if the file does not
     match the configured log and protocols.
     """
 
@@ -131,7 +131,7 @@ class StateInMemory(Plugin):
         ctx.provide(StateStore, await ctx.enter(MemoryState()))
 
 
-# -- the runtime -------------------------------------------------------------------
+# -- runtime -----------------------------------------------------------------------
 
 
 class RetryConfig(PluginConfig):
@@ -140,7 +140,7 @@ class RetryConfig(PluginConfig):
     attempts: int = 5
     delay: float = 1.0
     factor: float = 2.0
-    longest: float = 60.0
+    max_delay: float = 60.0
 
 
 class RuntimeConfig(PluginConfig):
@@ -161,8 +161,8 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
     provides = (Runtime, Toolsets)
 
     async def mount(self, ctx: Context) -> None:
-        runtime = self.runtime(ctx.get(Log), ctx.get(StateStore), [protocol_of(ctx.root / path) for path in self.config.protocols])
-        # The runtime fires its events among the kernel's, so that a plugin listens to them.
+        runtime = self.runtime(ctx.get(Log), ctx.get(StateStore), [load_protocol(ctx.root / path) for path in self.config.protocols])
+        # Share the kernel event bus so other plugins can subscribe to runtime signals.
         runtime.events = ctx.events
         ctx.provide(Runtime, runtime)
         ctx.provide(Toolsets, Toolsets(runtime))
@@ -177,7 +177,7 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
         return RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, **self.config.retry.model_dump())
 
 
-# -- an actor for a role -----------------------------------------------------------
+# -- role actors -------------------------------------------------------------------
 
 
 class RoleConfig(PluginConfig):
@@ -213,7 +213,7 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
                 faulted.set_exception(error)
 
         async def watch() -> None:
-            # Ends with the actor's error, which fails this plugin.
+            # Propagates any unhandled actor fault so the kernel marks this plugin failed.
             await faulted
 
         await ctx.enter(runtime.assign(self.config.role, self.actor(ctx, protocol, role), fault=fault))
@@ -312,8 +312,8 @@ class AgentRole(RoleActor[AgentConfig]):
             limits=config.limits,
             attempts=config.attempts,
             settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,
-            observe=ctx.get(Runtime).observed,
-            capabilities=[FiresEvents(ctx.events)],
+            observe=ctx.get(Runtime).emit_agent_event,
+            capabilities=[RuntimeEventsCapability(ctx.events)],
         )
 
     def model(self) -> Model | str:
@@ -371,7 +371,7 @@ class DecisionRole(RoleActor[DecisionConfig]):
         return Prompts(directory=root / self.config.prompts if self.config.prompts is not None else None)
 
 
-# -- what the agents did -----------------------------------------------------------
+# -- trajectories ------------------------------------------------------------------
 
 
 class RetentionConfig(PluginConfig):
@@ -386,7 +386,7 @@ class TrajectoryConfig(PluginConfig):
     """Path to the SQLite trajectories file (created if absent; relative paths resolve against the deployment file's directory)."""
     roles: list[str] | None = None
     """Protocol-qualified role names to record (e.g., `Refund/support`); if `None`, records all agent-backed roles."""
-    longest: int | None = None
+    max_result_chars: int | None = None
     """Maximum characters retained per tool result; if `None`, stores full results."""
     retention: RetentionConfig = RetentionConfig()
 
@@ -417,8 +417,8 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
             logger.warning("%s runs were open when the deployment last stopped: each is ended as cut off", left)
         recorder.prune()
         ctx.provide(Recorder, recorder)
-        ctx.on(AgentEvent, recorder.heard)
-        ctx.on(AskEnded, recorder.ended)
+        ctx.on(AgentEvent, recorder.on_agent_event)
+        ctx.on(DispatchFinished, recorder.on_dispatch_finished)
 
     def store(self, path: Path) -> Trajectories:
         """Open the SQLite trajectory store at `path`, creating it if it does not exist."""
@@ -430,4 +430,10 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
     def recorder(self, runtime: Runtime, store: Trajectories) -> Recorder:
         """Construct the `Recorder` that persists and streams events for this deployment's agents."""
         days = self.config.retention.days
-        return Recorder(runtime, store, roles=self.config.roles, longest=self.config.longest, keep=None if days is None else timedelta(days=days))
+        return Recorder(
+            runtime,
+            store,
+            roles=self.config.roles,
+            max_result_chars=self.config.max_result_chars,
+            retention=None if days is None else timedelta(days=days),
+        )

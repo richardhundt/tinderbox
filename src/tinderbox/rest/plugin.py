@@ -37,8 +37,8 @@ plugins determine which endpoints are exposed. ``WebServer`` serves
 subsequent requests while the server is running without a restart.
 
 Authentication requires an ``Identity`` and scope resolution requires a
-``Gate``. A knowledge service provides both from its directory; ``IdentityOf``
-and ``GateOf`` provide standalone instances for deployments without a
+``Gate``. A knowledge service provides both from its directory; ``IdentityPlugin``
+and ``GatePlugin`` provide standalone instances for deployments without a
 knowledge service.
 """
 
@@ -82,11 +82,11 @@ class AppClosing(Told):
     app: RestApp
 
 
-class NotAPath(ValueError):
+class InvalidMountPathError(ValueError):
     """Raised when a mount path is not of the form ``/acme`` or ``/clients/acme``."""
 
 
-class PathTaken(ValueError):
+class MountPathConflictError(ValueError):
     """Raised when another sub-application is already mounted at the target path."""
 
 
@@ -101,15 +101,15 @@ def mount_path(text: str) -> str:
         The validated path string unchanged.
 
     Raises:
-        NotAPath: If ``text`` violates any path constraint.
+        InvalidMountPathError: If ``text`` violates any path constraint.
     """
     parts = text.split("/")[1:]
     if not text.startswith("/") or len(parts) == 0 or any(part in ("", ".", "..") for part in parts):
-        raise NotAPath(f"an app is mounted under a path such as /acme, not under {text!r}")
+        raise InvalidMountPathError(f"an app is mounted under a path such as /acme, not under {text!r}")
     return text
 
 
-class Served:
+class DynamicAsgiApp:
     """Dynamic ASGI wrapper that tracks live mutations to a ``RestApp``.
 
     Lazily rebuilds the underlying ``FastAPI`` application whenever
@@ -140,7 +140,7 @@ class RestApp:
     """Mutable HTTP application registry to which plugins attach routes and services.
 
     :meth:`build` returns a point-in-time ``FastAPI`` snapshot, while
-    :meth:`serving` returns a :class:`Served` ASGI wrapper that rebuilds on
+    :meth:`serving` returns a :class:`DynamicAsgiApp` ASGI wrapper that rebuilds on
     change so plugins mounted or unmounted at runtime take effect on the next
     request.
 
@@ -166,17 +166,17 @@ class RestApp:
         self.mounted: dict[str, RestApp] = {}
         """Sub-applications mounted under path prefixes of this app."""
         self.version = 0
-        """Monotonic mutation counter; ``Served`` rebuilds the ASGI app whenever
+        """Monotonic mutation counter; ``DynamicAsgiApp`` rebuilds the ASGI app whenever
         this value changes."""
-        self._served = Served(self)
+        self._served = DynamicAsgiApp(self)
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
         """Include ``router`` in the application for the duration of the context.
 
         Routes require authentication if they declare a dependency from
-        ``tinderbox.rest.deps`` (``Caller``, ``Seen``, ``Admin``, ``AsRole``,
-        ``AsOperator``, or ``Watcher``).
+        ``tinderbox.rest.deps`` (``Caller``, ``ScopedKnowledge``, ``Admin``,
+        ``RoleDep``, ``OperatorDep``, or ``Watcher``).
         """
         self.routers.append(router)
         self.version += 1
@@ -229,14 +229,14 @@ class RestApp:
         a path under ``path``, the parent's route matches first.
 
         Raises:
-            NotAPath: If ``path`` is invalid or ``app`` is ``self``.
-            PathTaken: If another sub-application is already mounted at ``path``.
+            InvalidMountPathError: If ``path`` is invalid or ``app`` is ``self``.
+            MountPathConflictError: If another sub-application is already mounted at ``path``.
         """
         path = mount_path(path)
         if path in self.mounted:
-            raise PathTaken(f"an app is mounted under {path} already")
+            raise MountPathConflictError(f"an app is mounted under {path} already")
         if app is self:
-            raise NotAPath("an app is not mounted under itself")
+            raise InvalidMountPathError("an app is not mounted under itself")
         self.mounted[path] = app
         self.version += 1
         try:
@@ -257,8 +257,8 @@ class RestApp:
             app.mount(path, mounted.serving())
         return app
 
-    def serving(self) -> Served:
-        """Return the live :class:`Served` ASGI wrapper tracking this ``RestApp``."""
+    def serving(self) -> DynamicAsgiApp:
+        """Return the live :class:`DynamicAsgiApp` ASGI wrapper tracking this ``RestApp``."""
         return self._served
 
 
@@ -325,7 +325,7 @@ class EventRoutes(Plugin):
         await ctx.enter(rest.share(Feed, feed))
         await ctx.enter(rest.include(events.router))
         ctx.on(AppClosing, lambda closing: feed.stop())
-        # With no stop of its own, the task is cancelled when the deployment stops: its readers end with it.
+        # Without a dedicated stop callback, the task is cancelled on shutdown and closes active readers.
         ctx.spawn(feed.run)
 
     def feed(self, runtime: Runtime) -> Feed:
@@ -356,7 +356,7 @@ class MountConfig(GroupConfig):
 
     @field_validator("path")
     @classmethod
-    def is_a_path(cls, path: str) -> str:
+    def validate_path(cls, path: str) -> str:
         return mount_path(path)
 
 
@@ -376,7 +376,7 @@ class MountedGroup(GroupOf[MountConfig]):
     isolate = True
 
     def needed(self, root: Path) -> tuple[type, ...]:
-        # The app above, under a path of which the app of the group is served.
+        # Require the parent RestApp under which this group's sub-application is mounted.
         return tuple(dict.fromkeys((*super().needed(root), RestApp)))
 
     async def mount(self, ctx: Context) -> None:
@@ -428,7 +428,7 @@ class CorsConfig(PluginConfig):
 
     @field_validator("origins")
     @classmethod
-    def each_is_an_origin(cls, origins: list[str]) -> list[str]:
+    def validate_origins(cls, origins: list[str]) -> list[str]:
         return [origin(one) for one in origins]
 
 
@@ -464,7 +464,7 @@ class IdentityConfig(PluginConfig):
     """
 
 
-class IdentityOf(Plugin[IdentityConfig]):
+class IdentityPlugin(Plugin[IdentityConfig]):
     """Provides a standalone ``Identity`` opened from a directory.
 
     Intended for deployments without a knowledge service, since
@@ -485,7 +485,7 @@ class GateConfig(PluginConfig):
     """
 
 
-class GateOf(Plugin[GateConfig]):
+class GatePlugin(Plugin[GateConfig]):
     """Provides a standalone ``Gate`` opened from a directory.
 
     Intended for deployments without a knowledge service, since

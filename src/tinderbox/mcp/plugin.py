@@ -57,9 +57,9 @@ class McpTools(Plugin[McpConfig]):
 
     async def mount(self, ctx: Context) -> None:
         toolset = self.toolset(ctx.root)
-        # The roles are checked first: a role that the runtime does not have starts no server.
+        # Validate and register roles first so an unknown role fails before starting the server.
         await ctx.enter(ctx.get(Toolsets).offer(self.config.roles, toolset))
-        # The server is connected, or started, now, and for as long as this plugin is mounted.
+        # Connect to (or start) the MCP server for the lifetime of this plugin.
         await ctx.enter(toolset)
 
     def toolset(self, root: Path) -> AbstractToolset[TurnContext]:
@@ -68,15 +68,15 @@ class McpTools(Plugin[McpConfig]):
             client: Any = self.config.url
         else:
             program, *arguments = self.config.command if self.config.command is not None else [sys.executable, "-m", str(self.config.module)]
-            # Not kept alive: the process ends when the toolset is left, which is when this plugin is unmounted.
+            # Disable keep_alive so the stdio subprocess exits when the toolset closes on unmount.
             client = StdioTransport(program, arguments, env=dict(self.config.env) or None, cwd=str(root), keep_alive=False)
-        made: MCPToolset[TurnContext] = MCPToolset(client, process_tool_call=self.call, init_timeout=self.config.timeout, read_timeout=self.config.timeout)
-        return made if self.config.prefix is None else made.prefixed(self.config.prefix)
+        toolset: MCPToolset[TurnContext] = MCPToolset(client, process_tool_call=self.call, init_timeout=self.config.timeout, read_timeout=self.config.timeout)
+        return toolset if self.config.prefix is None else toolset.prefixed(self.config.prefix)
 
     async def call(self, ctx: RunContext[TurnContext], call_tool: CallToolFunc, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Invoke ``call_tool`` with turn metadata attached in MCP ``_meta``."""
         return await call_tool(name, arguments, metadata=self.meta(ctx.deps))
 
-    def meta(self, turn: TurnContext) -> dict[str, Any]:
+    def meta(self, context: TurnContext) -> dict[str, Any]:
         """Build the MCP ``_meta`` payload containing protocol name, role, and enactment keys under ``tinderbox``."""
-        return {"tinderbox": {"protocol": turn.protocol.name, "role": turn.turn["role"], "keys": dict(turn.turn["record"]["entry"])}}
+        return {"tinderbox": {"protocol": context.protocol.name, "role": context.turn["role"], "keys": dict(context.turn["record"]["entry"])}}

@@ -13,7 +13,7 @@ from flint.adapters.schemas import Schemas
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.actors import checked, form, kind, template_of, transaction
+from tinderbox.actors import describe_schema, form, template_of, transaction, validate_turn
 from tinderbox.host import Host
 from tinderbox.log import SqliteLog
 
@@ -22,7 +22,7 @@ ROLES = ("customer", "support", "carrier", "payments", "finance")
 
 def test_actor_1_a_turn_is_checked_before_it_is_read(refund: Protocol, shapes: Protocol) -> None:
     turn = answer_turn(shapes)
-    assert checked(shapes, turn) is turn
+    assert validate_turn(shapes, turn) is turn
     for wrong, match in [
         ("a turn", "an object with exactly"),
         ({**turn, "extra": 1}, "an object with exactly"),
@@ -32,7 +32,7 @@ def test_actor_1_a_turn_is_checked_before_it_is_read(refund: Protocol, shapes: P
         ({**turn, "record": "none"}, "its record is an object"),
     ]:
         with pytest.raises(ValueError, match=match):
-            checked(shapes, wrong)
+            validate_turn(shapes, wrong)
     with pytest.raises(ValueError, match="it is of protocol .* and this is protocol 'Refund'"):
         form(refund, turn)
     assert template_of(turn, "Answer", {"id": "a"}) is turn["templates"][0]  # type: ignore[arg-type]
@@ -90,8 +90,8 @@ def test_actor_3_each_shape_of_value_has_an_input_of_its_kind(shapes: Protocol) 
         "out.maybe": ["", "true", "false"], "out.priority": ["low", "normal", "high"], "out.size": ["", "small", "large"],
     }
     properties = Schemas(shapes).supply(turn["templates"][0])["properties"]
-    assert {name: given["title"] for name, given in inputs.items()} == {name: kind(properties[name]) for name in inputs}
-    assert {name: kind(properties[name]) for name in inputs} == {
+    assert {name: given["title"] for name, given in inputs.items()} == {name: describe_schema(properties[name]) for name in inputs}
+    assert {name: describe_schema(properties[name]) for name in inputs} == {
         "amount": "Decimal", "at": "DateTime", "count": "Integer", "data": "JSON", "day": "Date", "flag": "Boolean",
         "maybe": "Boolean or null", "note": "String or null", "priority": 'one of "low", "normal", "high"', "score": "Float",
         "size": 'one of "small", "large" or null', "tags": "a list", "total": "an object",

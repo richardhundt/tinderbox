@@ -16,7 +16,7 @@ from flint.engine import Engine
 from flint.model.protocol import Protocol
 
 import tinderbox.host.host as host_module
-from tinderbox.host import Dispatcher, Host, Mark, MemoryState, Row, SqliteState, StateDoesNotFit, StateStore
+from tinderbox.host import Dispatcher, Host, Mark, MemoryState, Row, SqliteState, StateMismatchError, StateStore
 from tinderbox.log import Entry, SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -336,16 +336,16 @@ async def test_host_23_a_state_that_is_not_of_this_log_and_these_roles_is_refuse
         rows = whole(state, refund)
 
         # Other roles: the rows of a host that takes all five are not the rows of one that takes two.
-        with pytest.raises(StateDoesNotFit, match="takes other roles"):
+        with pytest.raises(StateMismatchError, match="takes other roles"):
             Host(long, roles(refund, ["customer", "support"]), state)
-        with pytest.raises(StateDoesNotFit, match="takes other roles"):
+        with pytest.raises(StateMismatchError, match="takes other roles"):
             Host(long, [(order, "buyer")], state)
 
         # Ahead of the log: the log ends before the offset that the state is as of.  The log is what is true, so this is said.
         with SqliteLog.create(tmp_path / "short.sqlite") as short:
             for kept in long.read(0, 5):
                 short.append(kept.value)
-            with pytest.raises(StateDoesNotFit, match=f"as of offset {long.end()}, and the log ends before that: the log has lost entries"):
+            with pytest.raises(StateMismatchError, match=f"as of offset {long.end()}, and the log ends before that: the log has lost entries"):
                 Host(short, roles(refund), state)
 
         # Of another log that is as long: the entry before the mark is another one.
@@ -354,7 +354,7 @@ async def test_host_23_a_state_that_is_not_of_this_log_and_these_roles_is_refuse
             for value in entries[:-1]:
                 other.append(value)
             other.append({**entries[-1], "envelope": {"another": "log"}})
-            with pytest.raises(StateDoesNotFit, match="of another log: the entry before that offset is not the one"):
+            with pytest.raises(StateMismatchError, match="of another log: the entry before that offset is not the one"):
                 Host(other, roles(refund), state)
 
         # What was refused changed nothing, and the state still fits its own log.
@@ -365,7 +365,7 @@ async def test_host_23_a_state_that_is_not_of_this_log_and_these_roles_is_refuse
     memory = MemoryState()
     with SqliteLog.create(tmp_path / "memory.sqlite") as log:
         desk.begin(Host(log, roles(refund), memory), refund, 1)
-        with pytest.raises(StateDoesNotFit, match="takes other roles"):
+        with pytest.raises(StateMismatchError, match="takes other roles"):
             Host(log, roles(refund, ["customer"]), memory)
         assert len(Host(log, roles(refund), memory).records(refund.content_hash, "support")) == 1
 
