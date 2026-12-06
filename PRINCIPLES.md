@@ -1,35 +1,33 @@
-# Principles
+# Engineering Principles
 
-**Status: proposed by Claude on 2026-12-02. Richard has not accepted them.** They are drawn from the conversation that the founding note records. Until he accepts them, a principle is a proposal, and a tripwire is a reason to ask. Principle 13, the words "of Tinderbox's own" in tripwires 2 and 3, and tripwire 9 were added on 2026-12-04 at his word ("Yes, put it in"). Principles 9 and 10 were reworded the same day, also at his word, to say what is Tinderbox's own and what the kernel offers.
+Read this before any design discussion or behavioral change.
 
-Read this before any design discussion and before changing behaviour.
-
-1. **One synchronous write.** A component that keeps state has one log, and the append to it is its only synchronous write. Every other store is a projection: it can be deleted and built again from the log.
-2. **Pieces couple through data, not imports.** The forms are few and written down: flint-lang's protocol document, record, transaction, outcome, message template and sent message; and this project's entry, envelope, fact and receipt. No piece imports another piece. Each may import flint-lang.
-   **Three kinds of package** (Richard, 2026-12-02: "loosely coupled pieces that have a *clear separation of concerns* so that we don't end up with the same spaghetti we had before"; "Again, two layers. Separate concerns."). A **piece** has one concern and a store of its own, and imports no other package of Tinderbox. A **service** combines pieces: it imports them, keeps no store, and knows no HTTP. A **surface** carries a service to its callers: it imports services and pieces, and decides nothing. Nothing imports upward. `tests/test_pieces.py` holds each row.
-3. **Each piece runs alone.** A piece is run and tested with files or JSON in and out, and with none of the other pieces.
-4. **The engine is flint-lang's.** It is used as a library. It is not copied and not changed from here. What this project needs of it is asked for there.
-5. **An actor proposes, the engine decides.** A role actor is handed a turn, the templates of its role and its role's record (Richard, 2026-12-02), and returns one transaction or nothing. What happens in the world happens after the entry is in the log, in a consumer of the log.
-6. **The knowledge base never changes what a role may send.** Only the record does.
-7. **One gate.** Each read and each write of the knowledge base goes through it. Who may submit as a role is the host's question, and what a role knows is the protocol's. The three are not mixed.
-8. **Time is the offset in the log.** A read of the knowledge base returns a receipt, and the host keeps it beside the transaction. "As of an offset" is answered by applying the log again.
-9. **No tenants of Tinderbox's own.** A deployment is one directory, with a file for each store; whoever wants two runs two (Richard, 2026-12-02: "multi-tenancy is not a requirement for Tinderbox"). No row has a tenant column, and no query a tenant filter. That says what Tinderbox's own pieces do, and not what a deployment may build (Richard, 2026-12-04: "that shouldn't preclude someone from being able to build it through the plugin architecture if they wanted. I would very much like to provide mechanisms."). The kernel's groups are the means: a tenant that a deployment makes is a group with stores of its own, in a directory of its own. It is never a column.
-10. **Lite pieces, a general kernel.** One implementation, in Python. SQLite. A piece, a service and a surface are lite: prefer leaving out to adding, and build a thing for what Tinderbox does with it. Nothing comes over from the platform because the platform had it. The kernel is held to another question: could a deployment build what it wants from the parts, with no change to Tinderbox? A mechanism of the kernel is not left out because Tinderbox itself has no use for it (Richard, 2026-12-04: "a lego box of components and a well designed plugin system to assemble the building blocks"; "Kindling is there to demonstrate what this feels like, but should not be the only use case we consider.").
-    **Familiar tools** (Richard, 2026-12-02; this replaces "the standard library where it does the work", which was Claude's and which he did not want): a well-known library comes before a thing of our own. Pydantic AI, Pydantic and FastAPI are named. Classes that a deployment can subclass, not nested functions. Every text that a model is shown can be replaced without editing a source. Coroutines first.
-11. **A check across pieces is a finding.** It is a function that returns data, and a deployment can require it. It is not a refusal that welds two pieces.
-12. **Fail loud.** No mocks. No GPL code or dependency.
-13. **The kernel offers; Tinderbox's own pieces abstain.** What the kernel lets a plugin do and what Tinderbox's own code does are two things (Richard, 2026-12-04: "I think we can separate kernel features, from Tinderbox's own implementation. Tinderbox itself doesn't need to use interceptions, but someone building an app like Kindling might want to have the flexibility."). The kernel may give a plugin ways to listen to, answer for, wrap or replace any part, the dispatch of a protocol too. Tinderbox's own pieces, services, surfaces and plugins may listen. They use none of these ways to refuse or change a message: as it is shipped, a message that is enabled and sent is recorded. A plugin of a deployment that does otherwise answers for it (Richard, the same day: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it").
+1. **One synchronous write.** Every stateful component has one authoritative append-only log, and appending to it is the only synchronous write. All other stores are derived projections that can be deleted and rebuilt from the log.
+2. **Pieces couple through data, not imports.** Shared contracts are small, explicit data structures: `flint-lang`'s protocol document, record, transaction, outcome, message template, and sent message; plus Tinderbox's entry, envelope, fact, and receipt. No piece imports another piece; each may import `flint-lang`.
+   **Three-tier package hierarchy:** A **piece** owns a single concern and at most one store, importing no other Tinderbox package. A **service** composes pieces, owns no store, and knows nothing about HTTP. A **surface** exposes a service to external callers (HTTP, tools, MCP, bridge, limits), owns no store, and makes no domain authorization decisions. Nothing imports upward; `tests/test_pieces.py` enforces every boundary.
+3. **Each piece runs standalone.** Every piece can be executed and tested in isolation with files or JSON in and out, without any other Tinderbox package.
+4. **The engine is `flint-lang`.** Used strictly as a library—never forked or modified from this repository. Engine requirements are raised upstream in `flint-lang`.
+5. **An actor proposes; the engine decides.** A role actor receives a `Turn` (its enabled templates and its own per-role record) and returns one transaction or `None`. Side effects in the external world happen asynchronously in log consumers after an entry is committed.
+6. **The knowledge base never changes protocol enablement.** Only a role's protocol record determines which messages it may send.
+7. **One access gate.** Every read and write to the knowledge base passes through `Gate`. Who may submit as a role belongs to the host/runtime; what a role knows belongs to the protocol. These three concerns are never mixed.
+8. **Time is the log offset.** Knowledge base reads return a receipt recorded alongside transactions. Point-in-time queries ("as of offset N") are answered by replaying the log.
+9. **No built-in multi-tenancy.** A deployment is a single directory with one file per store; running two deployments means running two directories. No table has a `tenant_id` column and no query carries a tenant filter. Deployments that want multi-tenancy compose isolated Firebox plugin groups (`isolate: true`), each with its own directory and stores.
+10. **Minimal pieces, general kernel.** One Python implementation over SQLite. Pieces, services, and surfaces stay minimal—prefer omitting features unless Tinderbox actually needs them. The Firebox plugin kernel follows the opposite rule: preserve general composition mechanisms so deployments can assemble custom applications without modifying Tinderbox.
+    **Familiar tools:** Prefer established libraries (Pydantic AI, Pydantic, FastAPI, Typer) over custom infrastructure. Use subclassable classes rather than closures for extension points. Keep all model prompts replaceable without editing source files. Prefer async coroutines for I/O boundaries.
+11. **Cross-piece checks return findings.** Validation across pieces is implemented as a data-returning check that a deployment may enforce, never as a hard refusal coupling two pieces.
+12. **Fail loudly.** No mocks in tests. No backward-compatibility branches. No GPL code or dependencies.
+13. **The kernel offers interception; Tinderbox abstains.** Firebox allows plugins to observe, wrap, or short-circuit operations (including protocol dispatch). Tinderbox's built-in packages may observe events, but never use interception to block or alter protocol messages—every enabled, valid message is recorded as sent. Deployment-supplied plugins that override core dispatch behavior assume responsibility for those semantics.
 
 ## Tripwires
 
-Ask these before a design change. A "yes" means stop and talk first.
+Check every design change against these questions. A "yes" means stop and discuss before building:
 
-1. Does it add a second synchronous write, or need two stores to commit together?
-2. Does it make one piece import another package of Tinderbox, give a service or a surface a store of its own, or put a refusal in a surface of Tinderbox's own?
-3. Does Tinderbox's own code let anything but the record change what a role may send? A way for a deployment's plugin to do so is not this (principle 13).
-4. Does it need an order between two agents, or one place that holds a whole enactment? flint-lang has neither.
-5. Does it keep something in a projection that the log cannot build again?
-6. Does it add a tenant column or a tenant filter?
-7. Does it need a change in flint-lang?
-8. Does it bring over a part of the platform that nobody asked for?
-9. Does a part of Tinderbox's own need an interception to work, or behave differently when nobody listens?
+1. Does it add a second synchronous write, or require two stores to commit atomically together?
+2. Does it make a piece import another Tinderbox package, give a service or surface its own store, or put domain refusals in a Tinderbox surface?
+3. Does Tinderbox's own code allow anything other than the protocol record to change what a role may send? (Providing an interception hook for deployment plugins does not violate this—see Principle 13.)
+4. Does it assume global ordering between two agents, or a single place holding an entire enactment? (`flint-lang` has neither.)
+5. Does it persist state in a projection that cannot be rebuilt from the log?
+6. Does it add a tenant column or tenant filter?
+7. Does it require a change in `flint-lang`?
+8. Does it pull in legacy platform complexity that nothing asked for?
+9. Does any built-in Tinderbox component require an interception listener to function, or change behavior when no listener is attached?
