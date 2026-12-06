@@ -15,10 +15,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 import flint.document
 import flint.verifier.verdict
@@ -28,7 +31,7 @@ from flint.document.types import Verdict
 from flint.model.protocol import Protocol
 
 from tinderbox.actors import PERMANENT, TRANSIENT
-from tinderbox.host import Asked, Dispatcher, Fault, Actor, Host, Parked, Registration, RetryPolicy, StateStore, Turn
+from tinderbox.host import Actor, Asked, Dispatcher, Due, Fault, Host, Parked, Registration, RetryPolicy, StateStore, Turn
 from firebox import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
@@ -105,6 +108,38 @@ def document_of(charter: str, name: str | None = None, *, budget: int = BUDGET) 
     return document.with_verdict(cast(Verdict, verdict)).to_json()
 
 
+class Open(TypedDict):
+    """An ask that is open: the role by the name of its protocol and the
+    enactment, which together are its lane; which ask of the turn it is;
+    when it was begun, in seconds since the epoch; and whether its actor
+    has begun.  Until then the ask waits in a listener of ``Asking``."""
+
+    role: str
+    keys: dict[str, Any]
+    attempt: int
+    since: float
+    begun: bool
+
+
+WAITING, WORKING, ENDED = "waiting", "working", "ended"
+
+
+@dataclass
+class _Ask:
+    """An ask that is open, and how far it has come: it waits in a
+    listener of ``Asking``, its actor works, or it has ended and the
+    listeners of ``AskEnded`` are being told."""
+
+    due: Due
+    role: str
+    since: float
+    stage: str = WAITING
+    entered: bool = False
+
+
+_ASK: ContextVar[_Ask | None] = ContextVar("the ask that this task is of", default=None)
+
+
 class Runtime:
     """The protocols of one deployment, running.
 
@@ -124,7 +159,10 @@ class Runtime:
 
     A role is named by its protocol, ``Refund/support``, as the gate names
     it.  ``assign`` gives a role its actor, and ``run`` asks the actors as
-    the log says.  A role with no actor is not asked.  An actor comes and
+    the log says, each ask as a task of its own: the asks of two
+    enactments, and of two roles of one enactment, are open at the same
+    time, and the runtime has no limit of its own.  ``open`` names the
+    asks that are open.  A role with no actor is not asked.  An actor comes and
     goes at any time, also while the runtime runs: one that comes is asked
     each turn that its role is owed, so the order in which the actors
     come does not matter.
@@ -179,8 +217,9 @@ class Runtime:
         self._consumers: dict[str, Consumer] = {}
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
-        self._busy = False
         self._cut = False
+        self._asking: dict[asyncio.Task[None], _Ask] = {}
+        self._fault: Exception | None = None
 
     # -- the roles ---------------------------------------------------------------------
 
@@ -312,7 +351,8 @@ class Runtime:
     # -- the run -----------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Ask the actors as the log says, until ``stop``."""
+        """Ask the actors as the log says, until ``stop``: each turn that
+        is due is asked in a task of its own."""
         if self.dispatcher is not None:
             raise Running("the runtime runs already")
         registrations: list[Registration] = [(*self._roles[name], self._asks(name, actor)) for name, (actor, _) in self._actors.items()]
@@ -320,57 +360,133 @@ class Runtime:
         self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._told, faults=faults)
         self._task = asyncio.current_task()
         try:
-            while not self._stopping:
-                # The dispatcher ends when no entry comes for ``idle`` seconds, and goes on when it is run again.
-                async with aclosing(dispatcher.run(idle=self.idle)) as asks:
-                    async for asked in asks:
-                        self.asked(asked)
-                        await self._quietly(AskEnded(asked), self.name(asked["protocol"], asked["role"]))
-                        if self._stopping:
-                            break
-        except asyncio.CancelledError:
-            if not self._cut:
-                raise
-            # ``stop`` cut a wait in which no actor was being asked.
-            if self._task is not None:
-                self._task.uncancel()
+            try:
+                while not self._stopping:
+                    # The dispatcher ends when no entry comes for ``idle`` seconds and no ask is open, and goes on when it is read again.
+                    async with aclosing(dispatcher.due(idle=self.idle)) as turns:
+                        async for due in turns:
+                            self._begin(dispatcher, due)
+                            # The ask begins now, before the next turn is taken.
+                            await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                if not self._cut:
+                    raise
+                # ``stop``, or an ask that failed with a fault, cut the wait for the next turn.
+                if self._task is not None:
+                    self._task.uncancel()
+            # Each ask whose actor works ends first: its message is in the log, or nothing is.
+            while len(self._asking) > 0:
+                await asyncio.wait(list(self._asking))
+            if self._fault is not None:
+                raise self._fault
         finally:
+            # The run was cancelled, or it failed: no ask outlives it.
+            for task in self._asking:
+                task.cancel()
+            if len(self._asking) > 0:
+                await asyncio.wait(list(self._asking))
             self.dispatcher = None
             self._task = None
+            self._fault = None
             self._stopping = self._cut = False
 
     def stop(self) -> None:
-        """Have ``run`` end.  While an actor is being asked, or the operator
-        is being told of a parked turn, the run ends when that is done: the
-        message of the ask is in the log, or nothing is.  Otherwise it ends
-        at once."""
+        """Have ``run`` end.  No further turn is taken.  An ask whose
+        actor has not begun is cancelled, and its turn is owed: it waited
+        in a listener of ``Asking``.  The run ends when each ask whose
+        actor works has ended: the message of such an ask is in the log,
+        or nothing is."""
+        if self._stopping:
+            return
         self._stopping = True
-        if self._task is not None and not self._busy:
+        self._cut_short(WAITING)
+
+    def open(self) -> list[Open]:
+        """The asks that are open now, in the order in which they
+        began."""
+        return [
+            {"role": ask.role, "keys": dict(self.turn_name(ask.due["turn"]).keys), "attempt": ask.due["attempt"], "since": ask.since, "begun": ask.stage != WAITING}
+            for ask in self._asking.values()
+        ]
+
+    def _begin(self, dispatcher: Dispatcher, due: Due) -> None:
+        """Run the ask of *due* as a task of its own."""
+        turn = due["turn"]
+        ask = _Ask(due, self.name(turn["protocol"], turn["role"]), time.time())
+        task = asyncio.create_task(self._work(dispatcher, ask), name=f"ask {ask.role}")
+        self._asking[task] = ask
+
+        def ended(task: asyncio.Task[None]) -> None:
+            del self._asking[task]
+            if not ask.entered:
+                # The task was cancelled before it began, so the dispatcher was not told: the turn is owed.
+                dispatcher.dropped(due)
+
+        task.add_done_callback(ended)
+
+    async def _work(self, dispatcher: Dispatcher, ask: _Ask) -> None:
+        """One ask: the listeners of ``Asking`` and the actor, what the
+        dispatcher does with what the actor gave or raised, and then the
+        listeners of ``AskEnded``.  An error that nobody takes ends the
+        run."""
+        ask.entered = True
+        _ASK.set(ask)
+        try:
+            asked = await dispatcher.answered(ask.due)
+            ask.stage = ENDED
+            if asked is not None:
+                self.asked(asked)
+                await self._quietly(AskEnded(asked), ask.role)
+        except Exception as error:
+            # A fault of the actor's program that nobody takes, what a listener of ``TurnParked`` raised, or an error of ``asked``.
+            ask.stage = ENDED
+            if self._fault is None:
+                self._fault = error
+                self._stopping = True
+                self._cut_short(WAITING, WORKING)
+            else:
+                logger.error("the ask of %s failed while the run ends on another error", ask.role, exc_info=error)
+
+    def _cut_short(self, *stages: str) -> None:
+        """Cut the wait for the next turn, and cancel each open ask that
+        is at one of *stages*.  A cancelled ask's turn is owed: nothing was
+        written for it."""
+        if self._task is not None and not self._cut:
             self._cut = True
             self._task.cancel()
+        for task, ask in self._asking.items():
+            if ask.stage in stages:
+                task.cancel()
 
     def _asks(self, role: str, actor: Actor) -> Actor:
-        """*actor* of *role*, noted as being asked while it is, and with
-        each listener of ``Asking`` around it.  With no listener it is the
-        actor and nothing else."""
+        """*actor* of *role*, with each listener of ``Asking`` around it,
+        and noted as begun when the listeners have gone on to it.  With no
+        listener it is the actor and nothing else."""
+
+        def begun(asking: Asking) -> Any:
+            # The ask is the task's own, also when a listener went on from a task that it made.
+            ask = _ASK.get()
+            if ask is not None:
+                ask.stage = WORKING
+            return actor(asking.turn)
 
         async def ask(turn: Turn) -> Any:
-            self._busy = True
-            try:
-                return await self.events.waterfall(Asking(role, turn), lambda asking: actor(asking.turn))
-            finally:
-                self._busy = False
+            return await self.events.waterfall(Asking(role, turn), begun)
 
         return ask
 
     async def _told(self, parked: Parked) -> None:
-        """``told``, noted as under way while it is: a stop does not cut
-        the telling of a turn that the log has as parked already."""
-        self._busy = True
+        """``told``, which a stop does not cut: the log has the turn as
+        parked already.  A cancel that comes meanwhile is raised when the
+        telling is done."""
+        telling = asyncio.ensure_future(self.told(parked))
         try:
-            await self.told(parked)
-        finally:
-            self._busy = False
+            await asyncio.shield(telling)
+        except asyncio.CancelledError:
+            if not telling.done():
+                await asyncio.wait({telling})
+            telling.result()  # what a listener raised ends the run
+            raise
 
     def asked(self, asked: Asked) -> None:
         """What is done with each ask of an actor.  Here: a line in the

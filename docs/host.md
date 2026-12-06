@@ -237,6 +237,36 @@ Dispatch decides when a role is asked. It never decides whether a role sends. A 
 | DISP-23 | A dispatcher that begins reads the rows in which a role can send and the parked ones, and no other row. |
 | DISP-24 | A role is given its actor, and the actor is taken away, while the dispatcher runs. An actor that comes is asked each turn that its role is owed, also one that arose before it came, so the order in which actors come does not matter. An actor that is given while the dispatcher waits ends the wait. When the actor has gone, its role is not asked, and its turns are owed. |
 | DISP-25 | An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, and the fault is called with the error. The error does not come out of `run`. Nothing is written and nothing is parked: the turn is owed, and an actor that is given again is asked it. |
+| DISP-26 | `due` gives each due turn once, with its cause and the number of its ask, in the order in which turns become due. It asks nobody and writes nothing. |
+| DISP-27 | A lane is given out once until its ask is ended, failed or dropped. When the record changes meanwhile, the turn is given once more after that, whatever the number of entries that changed it. An ask that ends parked is the exception: the log has the turn as parked after those changes, so it is not given until the record changes again. |
+| DISP-28 | `ended` and `failed` do what an ask does in DISP-2, DISP-15 to DISP-17 and DISP-25: the message with its envelope, the wait and the next ask, the parking and the telling, the fault. An error that nobody takes is raised again, and the lane is free all the same. |
+| DISP-29 | `run` asks one turn at a time: `answered` for each turn of `due`. |
+| DISP-30 | An ask that is cut before its actor answered is dropped: nothing is written, and the turn is given out again with the same cause and the same number. A turn whose role has lost its actor is not asked, and is owed until an actor comes. |
+
+### Lanes
+
+**Decided by Richard, 2026-12-05 and 2026-12-06:** enactments run side by side, and the host starts no `asyncio` task for an ask. His words are in [dispatch-concurrency.md](dispatch-concurrency.md), the design note that this section was built from.
+
+A **lane** is one role in one enactment: `Refund/support` in the return R-1. The dispatcher decides which turn is due. After an ask it handles the outcome: it submits the actor's message, or it applies the retry policy to the actor's error. It does not decide how the asks run. Each of these is a method:
+
+| Method of `Dispatcher` | What it does |
+|---|---|
+| `due()` | An async generator. It reads the log and gives out each turn that is due as a `Due`: the turn, the offset of the entry that caused it, and `attempt`, which is 1 for the first ask of a turn and one more after each failure. It calls no actor and starts no `asyncio` task. The lane of a turn that it gives out is taken until `ended`, `failed` or `dropped` is called. |
+| `await answered(due)` | One whole ask. It calls the lane's actor with the turn, and then calls `ended` or `failed`. It returns `None` when the role has no actor any more. It calls `dropped` when it is cancelled. |
+| `ended(due, transaction)` | The actor answered. The dispatcher submits the transaction with its envelope and frees the lane. |
+| `await failed(due, error)` | The actor raised. By the policy the turn waits to be asked again, or the host parks it and the operator is told. An error that the policy does not name is a fault: the dispatcher calls the `fault` function that the actor was given with (DISP-25), or raises the error again when there is none. The lane is free. |
+| `dropped(due)` | The ask was cut before the actor answered. Nothing is written, the lane is free, and `due` gives the turn out again with the same `attempt`. |
+| `run()` | An async generator: `answered` for each turn of `due`, one at a time. It is the driver for a host that has no runtime. DISP-1 to DISP-25 describe it. |
+
+**The caller of `due` decides how the asks run.** `run` asks one turn and waits for the answer before it takes the next. The runtime starts an `asyncio` task for each turn that `due` gives, so asks of different lanes are open at the same time ([runtime.md](runtime.md), "Asks at the same time").
+
+**A lane has one ask at a time.** While a lane is taken, `due` does not give its turn out again. When the record of the lane changes meanwhile, `due` gives the turn once more after the ask has ended, for the record as it is then.
+
+**An actor can answer from an old record.** The record of a lane can change while its ask is open. The engine checks the actor's message at `submit` as it checks any other, and refuses one that is no longer enabled (DISP-8). The role is then asked for the new record.
+
+**No lock is needed.** Every ask runs on one event loop, and the host's calls are plain functions. So two asks are never inside the host at the same moment.
+
+**`due` does not end while a lane is taken,** or while a turn that failed waits to be asked again.
 
 ### A turn that failed
 
@@ -276,7 +306,9 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 | Choice | Why, and what it costs |
 |---|---|
 | The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
-| One ask at a time, in the order of the log. | Simple, and the order is one that a reader of the log can follow. The cost: a slow actor delays every role. Dispatch may delay; it does not choose. |
+| `run` asks one turn at a time, in the order of the log. | The host by itself stays simple, and the order is one that a reader of the log can follow. The cost: under `run` a slow actor delays every role. Until 2026-12-06 `run` was the only driver; the runtime now asks each lane in a task of its own ("Lanes"). Dispatch may delay; it does not choose. |
+| A lane is a role in an enactment. | It is the key that the dispatcher already had for a turn, so two roles of one enactment can work at the same time. *The other way:* one ask for each enactment at a time, which is simpler to reason about and slower. |
+| `due` is pulled by its caller; the dispatcher calls nothing back. | The host is a piece and knows no kernel, so it cannot start a task where the kernel's events are. Its caller can. The caller also sets the pace, because it takes the next turn when it wants one. |
 | A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the actor or of the operator. The cost: a role whose actor gave a wrong transaction waits for the next change of its record. |
 | An error in an actor ends `run`, unless the policy names its class as a failed turn, or the actor was given with a `fault` to call. | Fail loud. With a `fault`, the error goes to whoever gave the actor, which under the kernel is the actor's own plugin (DISP-25). A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
 | A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
@@ -284,14 +316,14 @@ Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "aga
 | A turn that waits to be asked again is in the dispatcher, not in the log. | Only what needs a person is kept: a parked turn. The cost: the count of asks does not outlive the process, and a new dispatcher asks such a turn as one that did not fail. |
 | The host writes the entries of turns, and the dispatcher asks it to. | A log has one writer, and it is the host. |
 | The operator is told at least once, not once. | A process can end between the entry and the telling, so a dispatcher that starts tells again. The cost: the function of the deployment hears of a turn more than once. |
-| The policy is a class of the host, with no library behind it. | The dispatcher asks one turn at a time in the order of the log, so a turn that waits must not hold the others: it is a list of due times beside the log, not a loop around a call. |
+| The policy is a class of the host, with no library behind it. | A turn that waits must not hold the others, also under `run`, which asks one turn at a time: it is a list of due times beside the log, not a loop around a call. |
 | A wait is the same each time for the same count; nothing random is added. | One host has one dispatcher. |
 
 ### Known limits
 
 - **A release is made in the process of the host.** From outside it, an operator's `POST /parked/release` reaches the runtime while it runs, and `python -m tinderbox.runtime release` is for a deployment that does not run ([runtime.md](runtime.md)).
 - **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its actor answers.
-- **No two asks at the same time.**
+- **`due` gives turns out as fast as its caller takes them.** The dispatcher has no limit on the lanes that are taken. A caller that wants fewer asks open holds them itself; under the runtime a plugin does ([limits.md](limits.md)).
 - **A transaction that is not accepted waits** (the third choice above). It is not a failed turn, and the policy does not ask for it again.
 
 `tests/host/test_stop_and_start.py` is the test of the step: `examples/returns-desk/desk.py` runs in a process with two returns, the process is killed after its fourth message, and a new process ends both returns from the log. It begins no return again and sends each message once. Since dispatch runs by the log, the new process asks first the roles that had a message enabled when the old one was killed.

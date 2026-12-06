@@ -20,6 +20,11 @@ As plugins (``tinderbox.yml``):
     decision       a decision model acts as a role
     trajectory     keeps what the agents did in each turn, beside the log; provides ``Recorder``
 
+``Runtime.run`` asks each turn in a task of its own, so the asks of two
+enactments are open at the same time, and it has no limit:
+``Runtime.open`` lists the open asks, and the plugin ``ask-limits``
+(``tinderbox.limits``) holds an ask until a slot is free.
+
 ``Runtime.attach`` names a consumer of the log, such as the bridge, and an
 operator then sees how far it has come (``Operating.consumers``).
 
@@ -73,12 +78,12 @@ from tinderbox.runtime.consuming import Aside, Consumer, Consuming, Place, Retri
 from tinderbox.runtime.feed import Feed
 from tinderbox.runtime.signals import AgentEvent, AskEnded, Asking, FiresEvents, ModelRequesting, ToolCalling, TurnParked
 from tinderbox.runtime.trajectory import Recorder
-from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Running, Runtime, SameName, TwoActors, UnknownRole, document_of, protocol_of
+from tinderbox.runtime.runtime import BUDGET, IDLE, NoSuchProtocol, NotShownSafe, Open, Running, Runtime, SameName, TwoActors, UnknownRole, document_of, protocol_of
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
     "Acting", "AgentConfig", "AgentRole", "Aside", "BUDGET", "CONSUMERS", "Consumer", "Consuming", "DecisionConfig", "DecisionRole", "Feed", "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MayNotAct",
-    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleActor", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
+    "ModelConfig", "NOUNS", "NoSuchProtocol", "NotShownSafe", "OWNER", "Open", "Operating", "PARKED", "ParkedTurn", "Place", "ProtocolRuntime", "Retried", "RetryConfig", "RoleConfig", "RoleActor", "Running", "Runtime", "RuntimeConfig", "SameName", "SetAside", "StateFile", "StateFileConfig", "StateInMemory",
     "AgentEvent", "AskEnded", "Asking", "FiresEvents", "ModelRequesting", "Recorder", "ToolCalling", "TurnParked", "RetentionConfig", "TrajectoryConfig", "TrajectoryFile",
     "Toolsets", "TwoConsumers", "TwoActors", "UnknownConsumer", "UnknownRole", "document_of", "protocol_of",
 ]

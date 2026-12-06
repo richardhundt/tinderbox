@@ -55,6 +55,7 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | Service | `tinderbox.runtime` | The log, the host and the actors together: the protocols of a deployment, running. An actor for each role, the dispatcher that asks them, and the tools that are offered to roles. It keeps no store and knows no HTTP. |
 | Surface | `tinderbox.tools` | The knowledge service as tools of the agent harness: five tools that read, each answered through the scopes of the role whose turn it is. As a plugin they are offered to roles of the runtime. |
 | Surface | `tinderbox.mcp` | The tools of an MCP server, offered to roles: tools that act outside the knowledge base, on a workspace's files for one. Each call tells the server which turn makes it. An optional extra: `pip install 'tinderbox[mcp]'`. |
+| Surface | `tinderbox.limits` | A limit on how many actors work at the same time, for one role and for all roles together: the plugin `ask-limits`. The runtime runs each ask as a task of its own and has no limit; this plugin holds an ask until a slot is free. |
 | Surface | `tinderbox.bridge` | The log's messages as facts in the knowledge base: for each message that was sent, the entities and links that the deployment names. At least once, with its place beside the facts; an entry that cannot be applied is set aside and tried again. |
 
 ## What it is not
@@ -104,6 +105,10 @@ Over the pieces, two more kinds of package, and nothing imports upward:
 | `docs/mcp.md` | the plugin `mcp`: what it is for, what a call tells the server, the rules, the choices and the limits |
 | `src/tinderbox/mcp/` | the plugin that offers an MCP server's tools to roles |
 | `tests/mcp/` | its rules as tests, against a real server that the plugin starts |
+| `docs/limits.md` | the plugin `ask-limits`: its settings, how it holds an ask, how an application writes a limit of its own, the rules and the choices |
+| `src/tinderbox/limits/` | the listener that holds an ask until a slot is free, and its plugin |
+| `tests/limits/` | its rules as tests, on a runtime and in a deployment under the kernel |
+| `docs/dispatch-concurrency.md` | the shape of asks at the same time, with Richard's words on it, and what was built differently |
 | [firebox](https://github.com/richardhundt/firebox) | the kernel, a package of its own on PyPI (`firebox`): plugins, services, groups, events, changes to a running deployment, a supervisor for failed plugins, the YAML deployment file, and the commands `plan` and `run`. Tinderbox depends on it and it knows nothing of Tinderbox. Its reference is [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md); its rules and tests are in its own repository. |
 | `docs/plugins.md` | Tinderbox's plugins on firebox: each by name, the plugins of the knowledge server with their rules, Tinderbox's events, and the choices and limits that are Tinderbox's |
 | `examples/knowledge-server/` | a knowledge server as a deployment file with a patch, and a plugin of its own that adds a route |

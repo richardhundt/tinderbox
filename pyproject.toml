@@ -33,6 +33,7 @@ dependencies = [
 # another package is named the same way, in that package's own entry points.
 [project.entry-points."firebox.plugins"]
 agent = "tinderbox.runtime:AgentRole"
+ask-limits = "tinderbox.limits:AskLimits"
 bridge = "tinderbox.bridge:BridgePlugin"
 cors = "tinderbox.rest:Cors"
 decision = "tinderbox.runtime:DecisionRole"

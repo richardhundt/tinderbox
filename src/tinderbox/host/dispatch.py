@@ -32,6 +32,7 @@ import inspect
 import time
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol as Port, TypedDict
 
@@ -98,6 +99,18 @@ class Asked(TypedDict):
     failed: Failed | None
 
 
+class Due(TypedDict):
+    """A turn that is due: what the actor of its lane is asked with, the
+    offset of the entry that caused it (``None`` as for ``Asked``), and
+    which ask of the turn this is.  A **lane** is one role in one
+    enactment.  A turn that is given out has its lane until ``ended``,
+    ``failed`` or ``dropped`` is called with it."""
+
+    turn: Turn
+    cause: int | None
+    attempt: int
+
+
 Escalate = Callable[[Parked], Awaitable[None] | None]
 """How the operator is told of a parked turn: a function that the
 deployment gives.  It is called when the turn is parked, and again by a
@@ -122,6 +135,11 @@ class _Retry:
 
 class Dispatcher:
     """Asks the actors of one host as its log says.
+
+    It decides which turn is due, and it records what came of each ask.
+    It makes no task: ``due`` gives the turns out, and whoever drives it
+    asks the actors.  ``run`` is the driver that asks one at a time; a
+    runtime drives it with a task for each ask (``docs/host.md``, "Lanes").
 
     A dispatcher begins when it is made: it notes the end of the log, and
     each role that has a message enabled then.  When it runs, it first asks
@@ -173,7 +191,12 @@ class Dispatcher:
         self._cursor = log.end()
         # The roles whose parked turns the operator has not been told of since their actor came.
         self._untold: list[tuple[str, str]] = []
-        self._first: deque[tuple[str, str, dict[str, Any]]] = deque()
+        # The turns that are owed without an entry of the log to say so, each with its cause, if it has one.
+        self._first: deque[tuple[str, str, dict[str, Any], int | None]] = deque()
+        # The lanes that have an ask open: a lane is a role in an enactment.
+        self._taken: set[_Key] = set()
+        # For a lane whose record changed while its ask was open: the enactment and the entry, for the ask after it.
+        self._again: dict[_Key, tuple[dict[str, Any], int | None]] = {}
         # Set when an actor is given, so that a wait for the next entry ends.
         self._woken = asyncio.Event()
         # The parked turns are read once for the actors that the dispatcher begins with.
@@ -214,7 +237,7 @@ class Dispatcher:
         self._entry_keys[protocol.content_hash] = sorted(protocol.entry_keys())
         for turn in self._host.turns(*key):
             if (*key, canonical_json(self._keys(turn))) not in parked_now:
-                self._first.append((*key, self._keys(turn)))
+                self._first.append((*key, self._keys(turn), None))
         self._untold.append(key)
         self._woken.set()
 
@@ -247,18 +270,21 @@ class Dispatcher:
         parked."""
         if self._host.release(protocol, role, keys) is None:
             return False
-        self._first.append((protocol, role, dict(keys)))
+        self._first.append((protocol, role, dict(keys), None))
         return True
 
-    # -- the run -----------------------------------------------------------------------
+    # -- which turn is due ---------------------------------------------------------------
 
-    async def run(self, *, idle: float | None = 0.0) -> AsyncGenerator[Asked]:
-        """Ask as the log says, and give each ask as it is made.  With
-        *idle* of 0 it ends at the end of the log; with a number of
+    async def due(self, *, idle: float | None = 0.0) -> AsyncGenerator[Due]:
+        """Give each turn that is due, once, when its lane is free, in the
+        order in which turns become due.  The caller asks the actor and
+        says what came of it: ``answered`` does both.
+
+        With *idle* of 0 it ends at the end of the log; with a number of
         seconds, when no entry comes for that long; with ``None`` it does
         not end.  It does not end while a turn that failed waits to be
-        asked again.  A caller that stops reading can call ``run`` again:
-        it goes on from where it was."""
+        asked again, or while a lane has an ask open.  A caller that stops
+        reading can call ``due`` again: it goes on from where it was."""
         while True:
             if len(self._untold) > 0:
                 # The operator is told again of what the log has parked, and nobody has released, for each role that got an actor.
@@ -268,24 +294,28 @@ class Dispatcher:
                         await self._tell(parked)
                 continue
             if len(self._first) > 0:
-                found, role, keys = self._first.popleft()
+                found, role, keys, cause = self._first.popleft()
                 # A released turn of a role that has no actor now is owed: it is asked when an actor comes.
                 turn = self._host.turn(found, role, keys) if (found, role) in self._actors else None
-                if turn is not None:
-                    yield await self._ask(None, turn, 1)
+                if turn is not None and (cause is None or self._asked_at.get((found, role, canonical_json(keys)), -1) <= cause):
+                    given = self._given(cause, turn, 1)
+                    if given is not None:
+                        yield given
                 continue
             retry = self._due()
             if retry is not None:
                 turn = self._host.turn(retry.protocol, retry.role, retry.keys)
                 if turn is not None:
-                    yield await self._ask(retry.cause, turn, retry.attempt)
+                    given = self._given(retry.cause, turn, retry.attempt)
+                    if given is not None:
+                        yield given
                 continue
             entries = self._log.read(self._cursor, 100)
             for kept in entries:
                 self._cursor = kept.offset + 1
-                asked = await self._after(kept)
-                if asked is not None:
-                    yield asked
+                given = self._after(kept)
+                if given is not None:
+                    yield given
             if len(entries) > 0:
                 continue
             # Nothing to read.  The log's wait blocks, so it has a thread; the loop is free meanwhile.
@@ -293,10 +323,24 @@ class Dispatcher:
                 # An entry wakes the wait; else the time of a turn that failed comes.
                 soonest = min(retry.due for retry in self._retries.values()) - time.monotonic()
                 await self._wait(max(0.0, min(soonest, 1.0)))
+            elif len(self._taken) > 0:
+                # An ask is open: what it gives is an entry, and the lane that it frees may be owed a turn.
+                await self._wait(1.0)
             elif idle is None:
                 await self._wait(1.0)
             elif idle <= 0 or not await self._wait(idle):
                 return
+
+    async def run(self, *, idle: float | None = 0.0) -> AsyncGenerator[Asked]:
+        """Ask one turn at a time, in the order in which turns become due,
+        and give each ask as it is made: ``answered`` for each turn of
+        ``due``.  It is the driver for a host that has no runtime.  *idle*
+        is as for ``due``."""
+        async with aclosing(self.due(idle=idle)) as turns:
+            async for due in turns:
+                asked = await self.answered(due)
+                if asked is not None:
+                    yield asked
 
     async def _wait(self, seconds: float) -> bool:
         """Wait for an entry after the cursor, for *seconds* at most, and
@@ -322,9 +366,9 @@ class Dispatcher:
         due = [(retry.due, key) for key, retry in self._retries.items() if retry.due <= now]
         return self._retries.pop(min(due)[1]) if len(due) > 0 else None
 
-    async def _after(self, kept: Kept) -> Asked | None:
-        """Ask the role of the entry *kept*, when it has an actor and a
-        message enabled, and was not asked since the entry."""
+    def _after(self, kept: Kept) -> Due | None:
+        """The turn of the role of the entry *kept*, when the role has an
+        actor and a message enabled, and was not asked since the entry."""
         entry = kept.value
         if entry["form"] != FORM:
             return None  # an entry of a turn, parked or released, is not a message
@@ -337,38 +381,124 @@ class Dispatcher:
         if self._asked_at.get((found, role, canonical_json(self._keys(turn))), -1) > kept.offset:
             # The actor was asked with a record that had this entry already.
             return None
-        return await self._ask(kept.offset, turn, 1)
+        return self._given(kept.offset, turn, 1)
 
-    async def _ask(self, cause: int | None, turn: Turn, attempt: int) -> Asked:
+    def _given(self, cause: int | None, turn: Turn, attempt: int) -> Due | None:
+        """Take the lane of *turn* and give the turn out.  When the lane
+        has an ask open, nothing is given: the role is asked once more
+        after that ask, for the record as it is then."""
         found, role, keys = turn["protocol"], turn["role"], self._keys(turn)
         key = (found, role, canonical_json(keys))
+        if key in self._taken:
+            self._again[key] = (keys, cause)
+            return None
         if attempt == 1:
             # The record changed, or the operator released the turn: what failed before is of another turn.
             self._retries.pop(key, None)
         self._asked_at[key] = self._log.end()
-        asked: Asked = {"cause": cause, "protocol": found, "role": role, "keys": keys, "attempt": attempt, "submitted": None, "failed": None}
+        self._taken.add(key)
+        return {"turn": turn, "cause": cause, "attempt": attempt}
+
+    # -- what came of an ask -----------------------------------------------------------
+
+    async def answered(self, due: Due) -> Asked | None:
+        """Ask the actor of the lane of *due*, and record what came of it:
+        ``ended`` with what it gave, ``failed`` with what it raised.
+        ``None`` when the role has no actor any more: the turn is owed,
+        and is asked when an actor comes.  An ask that is cancelled is
+        ``dropped``."""
+        turn = due["turn"]
+        actor = self._actors.get((turn["protocol"], turn["role"]))
+        if actor is None:
+            self._asked_at.pop(self._lane(due), None)
+            self._free(due)
+            return None
         try:
-            transaction = self._actors[(found, role)](turn)
+            transaction = actor(turn)
             if inspect.isawaitable(transaction):
                 transaction = await transaction
-        except self._policy.failures as error:
-            asked["failed"] = await self._failed(asked, error)
-            return asked
+        except asyncio.CancelledError:
+            self.dropped(due)
+            raise
         except Exception as error:
+            return await self.failed(due, error)
+        return self.ended(due, transaction)
+
+    def ended(self, due: Due, transaction: Any) -> Asked:
+        """The actor gave *transaction*, or ``None`` for no move.  What it
+        gave is submitted with its cause, and with the number of the ask
+        when it is not the first.  The lane is free."""
+        asked = self._asked(due)
+        try:
+            if transaction is not None:
+                envelope: dict[str, Any] = {} if due["cause"] is None else {"cause": due["cause"]}
+                if due["attempt"] > 1:
+                    envelope["attempt"] = due["attempt"]
+                asked["submitted"] = self._host.submit(asked["role"], transaction, envelope=envelope)
+        finally:
+            self._free(due)
+        return asked
+
+    async def failed(self, due: Due, error: Exception) -> Asked:
+        """The actor raised *error*.  By the policy the turn waits to be
+        asked again, or it is parked and the operator is told.  An error
+        that the policy does not name is a fault of the actor's program:
+        whoever gave the actor with a *fault* is told, and the actor is
+        withdrawn; with none, the error is raised again.  The lane is
+        free."""
+        asked = self._asked(due)
+        found, role = asked["protocol"], asked["role"]
+        try:
+            if isinstance(error, self._policy.failures):
+                asked["failed"] = await self._failed(asked, error)
+                return asked
             fault = self._faults.get((found, role))
             if fault is None:
-                raise
+                raise error
             # A fault of the actor's program, and whoever gave the actor takes it.  The turn is owed.
             self._withdraw((found, role))
             asked["failed"] = {"error": type(error).__name__, "why": str(error), "kind": "fault", "again": None}
             fault(error)
             return asked
-        if transaction is not None:
-            envelope: dict[str, Any] = {} if cause is None else {"cause": cause}
-            if attempt > 1:
-                envelope["attempt"] = attempt
-            asked["submitted"] = self._host.submit(role, transaction, envelope=envelope)
-        return asked
+        finally:
+            self._free(due)
+
+    def dropped(self, due: Due) -> None:
+        """The ask of *due* was cut before its actor answered.  Nothing
+        was written for it, the lane is free, and the turn is owed as it
+        was: it is given out again, with the same number of its ask."""
+        key = self._lane(due)
+        found, role, _ = key
+        keys = self._keys(due["turn"])
+        self._asked_at.pop(key, None)
+        owed = self._again.pop(key, None)
+        self._taken.discard(key)
+        if (found, role) in self._actors:
+            if due["attempt"] > 1:
+                self._retries[key] = _Retry(time.monotonic(), found, role, keys, due["attempt"], due["cause"])
+            else:
+                self._first.appendleft((found, role, keys, due["cause"] if owed is None else owed[1]))
+        self._woken.set()
+
+    def _lane(self, due: Due) -> _Key:
+        turn = due["turn"]
+        return (turn["protocol"], turn["role"], canonical_json(self._keys(turn)))
+
+    def _asked(self, due: Due) -> Asked:
+        turn = due["turn"]
+        return {"cause": due["cause"], "protocol": turn["protocol"], "role": turn["role"], "keys": self._keys(turn), "attempt": due["attempt"], "submitted": None, "failed": None}
+
+    def _free(self, due: Due) -> None:
+        """The lane of *due* has no ask open any more.  A turn that
+        became due for it meanwhile is owed now."""
+        key = self._lane(due)
+        self._taken.discard(key)
+        owed = self._again.pop(key, None)
+        if owed is not None:
+            keys, cause = owed
+            self._first.append((key[0], key[1], keys, cause))
+        # Whoever waits in ``due`` looks again: the lane may be owed a turn, and a turn that failed has its time.
+        self._woken.set()
 
     async def _failed(self, asked: Asked, error: Exception) -> Failed:
         """What becomes of the turn of *asked*, whose actor gave *error*:
@@ -393,6 +523,9 @@ class Dispatcher:
             "attempts": attempt,
         }
         self._host.park(parked)
+        # The log has the turn as parked after each change of the record that came while the ask was open: it is
+        # not asked for those.  A change that comes from here on is a new turn.
+        self._again.pop(key, None)
         await self._tell(parked)
         return failed
 

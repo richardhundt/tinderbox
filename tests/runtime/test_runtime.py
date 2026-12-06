@@ -1,4 +1,4 @@
-"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-13 and OFFER-1).
+"""The runtime (``docs/runtime.md``, RUNTIME-1 to RUNTIME-19 and OFFER-1).
 
 Each test is over a log in a file and the protocol of the returns desk,
 with the functions of ``examples/returns-desk/desk.py`` as actors.  No
@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from flint.ail import Charters
+from flint.document import ProtocolDocument
+from flint.engine import Engine
 from flint.model.protocol import Protocol
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -693,3 +696,301 @@ async def test_runtime_13_a_listener_can_be_around_a_request_of_an_agent_to_its_
 
     instead, _, done_too = await run("instead", works_itself)
     assert instead.returned == [] and ("support", "Approve", "R-1") in done_too and len(instead.tools) < len(plain.tools)
+
+
+# -- each ask is a task of its own -----------------------------------------------------
+
+FAN = """
+protocol Fan {
+  roles { a: Agent; b: Agent; c: Agent; }
+  bindings { id: String @key; q: String; r: String; x: String; y: String; }
+  messages {
+    a -> b.AskB { out id; out q; }
+    a -> c.AskC { in id; out r; }
+    b -> a.SayB { in id; in q; out x; }
+    c -> a.SayC { in id; in r; out y; }
+  }
+}
+"""
+"""A protocol in which two roles of one enactment can each send at the same time."""
+
+PING = """
+protocol Ping {
+  roles { a: Agent; b: Agent; }
+  bindings { id: String @key; n: Integer @key; hello: String; note: String; }
+  messages {
+    a -> b.Open { out id; out hello; }
+    a -> b.Ping { in id; out n; out note; }
+  }
+}
+"""
+"""A protocol in which a role can always send again."""
+
+
+def compiled(charter: str, name: str) -> Protocol:
+    return ProtocolDocument.from_json(Charters().documents(charter)[name]).protocol
+
+
+def named(turn: Turn, message: str) -> Any:
+    return next(template for template in turn["templates"] if template["message"] == message)
+
+
+def of(turn: Turn) -> str:
+    """The return that *turn* is of."""
+    name: str = turn["templates"][0]["keys"]["returnId"]
+    return name
+
+
+def messages(log: SqliteLog) -> list[str]:
+    """The name of each message that a role sent, in the order of the log."""
+    return [kept.value["message"]["message"] for kept in log.read(0, 10_000) if kept.value["form"] == "host.entry/1" and kept.value["kind"] == "sent"]
+
+
+async def test_runtime_14_each_ask_is_a_task_of_its_own_and_the_runtime_has_no_limit(tmp_path: Path, log: SqliteLog, refund: Protocol) -> None:
+    entered: list[str] = []
+    go = asyncio.Event()
+
+    async def support(turn: Turn) -> Any:
+        entered.append(of(turn))
+        await go.wait()
+        return ACTORS["support"](turn)
+
+    # Twelve enactments of one role.  Support is asked for each, in the order in which the turns became due, and
+    # every ask is open while none has answered: the runtime has no limit of its own.
+    runtime = Runtime(log, [refund], idle=QUICK)
+    DESK.begin(runtime.host, refund, 12)
+    with assigned(runtime, {**ACTORS, "support": support}):
+        async with running(runtime):
+            await until(lambda: len(entered) == 12)
+            assert entered == [f"R-{number}" for number in range(1, 13)]
+            assert len(runtime.open()) == 12 and all(ask["begun"] for ask in runtime.open())
+            assert messages(log) == ["RequestReturn"] * 12
+            go.set()
+            await until(lambda: len(done(refund, log)) == 12)
+
+    # Two roles of one enactment: ``b`` and ``c`` can each answer ``a``, and both are asked while neither has answered.
+    fan = compiled(FAN, "Fan")
+    working: list[str] = []
+    release = asyncio.Event()
+
+    def waits(role: str, binding: str) -> Any:
+        async def actor(turn: Turn) -> Any:
+            working.append(role)
+            await release.wait()
+            return Engine.fill(turn["templates"][0], {binding: "said"})
+
+        return actor
+
+    with SqliteLog.create(tmp_path / "fan.sqlite") as other:
+        both = Runtime(other, [fan], idle=QUICK)
+        with both.assign("Fan/b", waits("b", "x")), both.assign("Fan/c", waits("c", "y")):
+            async with running(both):
+                opening = both.host.opening(fan.content_hash, "a")
+                assert opening is not None
+                both.host.submit("a", Engine.fill(opening["templates"][0], {"id": "f-1", "q": "?"}))
+                (turn,) = both.host.turns(fan.content_hash, "a")
+                both.host.submit("a", Engine.fill(named(turn, "AskC"), {"r": "!"}))
+                await until(lambda: len(working) == 2)
+                assert working == ["b", "c"] and [(ask["role"], ask["keys"], ask["begun"]) for ask in both.open()] == [("Fan/b", {"id": "f-1"}, True), ("Fan/c", {"id": "f-1"}, True)]
+                release.set()
+                await until(lambda: sorted(messages(other)) == ["AskB", "AskC", "SayB", "SayC"])
+
+
+async def test_runtime_15_a_listener_of_asking_that_waits_holds_its_own_ask_and_every_other_goes_on(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK)
+    gate = asyncio.Event()
+    held: list[str] = []
+
+    async def holds(asking: Asking, next: Next) -> Any:
+        if asking.role == "Refund/support" and of(asking.turn) == "R-1" and not gate.is_set():
+            held.append("R-1")
+            await gate.wait()
+        return await next()
+
+    runtime.events.on(Asking, holds)
+    DESK.begin(runtime.host, refund, 4)
+    with assigned(runtime, ACTORS):
+        async with running(runtime):
+            # The first return's ask of support waits in the listener.  The three other returns run to their ends meanwhile.
+            await until(lambda: done(refund, log) == ["R-2", "R-3", "R-4"])
+            assert held == ["R-1"] and [message for _, message, name in sent(log) if name == "R-1"] == ["RequestReturn"]
+            (waiting,) = runtime.open()
+            assert (waiting["role"], waiting["keys"], waiting["attempt"], waiting["begun"]) == ("Refund/support", R1, 1, False)
+            gate.set()
+            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3", "R-4"])
+
+
+async def test_runtime_16_a_stop_cancels_each_ask_whose_actor_has_not_begun_and_waits_for_each_whose_actor_works(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund])
+    entered, go = asyncio.Event(), asyncio.Event()
+    holding = True
+    cut: list[str] = []
+
+    async def holds(asking: Asking, next: Next) -> Any:
+        if holding and asking.role == "Refund/support" and of(asking.turn) == "R-2":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cut.append("R-2")
+                raise
+        return await next()
+
+    async def support(turn: Turn) -> Any:
+        entered.set()
+        await go.wait()
+        return ACTORS["support"](turn)
+
+    runtime.events.on(Asking, holds)
+    # A listener that goes on from a task that it made: the actor has begun all the same.
+    runtime.events.on(Asking, lambda asking, next: asyncio.ensure_future(next()))
+    DESK.begin(runtime.host, refund, 2)
+    with assigned(runtime, {**ACTORS, "support": support}):
+        task = asyncio.create_task(runtime.run())
+        await until(lambda: entered.is_set() and len(runtime.open()) == 2)
+        assert [(ask["keys"]["returnId"], ask["begun"]) for ask in runtime.open()] == [("R-1", True), ("R-2", False)]
+        runtime.stop()
+        await asyncio.sleep(0.05)
+        # The ask that waited in the listener is cancelled at once.  The run waits for the ask whose actor works.
+        assert cut == ["R-2"] and not task.done() and [ask["keys"] for ask in runtime.open()] == [R1]
+        go.set()
+        async with asyncio.timeout(5):
+            await task
+        # The message of the ask that worked is in the log.  Nothing is written for the one that was cancelled, and
+        # nobody was asked after the stop: the customer can ship now, and was not asked to.
+        assert task.exception() is None and runtime.open() == []
+        assert sent(log) == [("customer", "RequestReturn", "R-1"), ("customer", "RequestReturn", "R-2"), ("support", "Approve", "R-1")]
+
+    # The turn of the cancelled ask is owed: the next run asks it.
+    holding = False
+    with assigned(runtime, ACTORS):
+        async with running(runtime):
+            await until(lambda: done(refund, log) == ["R-1", "R-2"])
+
+
+async def test_runtime_17_a_fault_that_nobody_takes_ends_the_run_and_the_other_open_asks_are_cancelled(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,)))
+    holding = True
+    working = asyncio.Event()
+    cut: list[str] = []
+
+    async def holds(asking: Asking, next: Next) -> Any:
+        if holding and asking.role == "Refund/support" and of(asking.turn) == "R-3":
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cut.append("R-3, held")
+                raise
+        return await next()
+
+    async def support(turn: Turn) -> Any:
+        if of(turn) == "R-1":
+            # The fault comes when the two other asks are open: one whose actor works, and one that a listener holds.
+            await until(lambda: working.is_set() and len(runtime.open()) == 3)
+            raise RuntimeError("a fault of the program")
+        working.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cut.append(f"{of(turn)}, at work")
+            raise
+
+    runtime.events.on(Asking, holds)
+    DESK.begin(runtime.host, refund, 3)
+    with assigned(runtime, {**ACTORS, "support": support}):
+        with pytest.raises(RuntimeError, match="a fault of the program"):
+            async with asyncio.timeout(5):
+                await runtime.run()
+        # Both other asks were cancelled.  Nothing was written for any of the three, and nothing is parked.
+        assert sorted(cut) == ["R-2, at work", "R-3, held"]
+        assert runtime.dispatcher is None and runtime.open() == [] and runtime.parked() == []
+        assert messages(log) == ["RequestReturn"] * 3
+
+    # Each of the three turns is owed, and the runtime can run again.
+    holding = False
+    with assigned(runtime, ACTORS):
+        async with running(runtime):
+            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"])
+
+    # An error of the runtime's own step for an ask ends the run in the same way: the message of that ask is in the log.
+    class Strict(Runtime):
+        def asked(self, asked: Asked) -> None:
+            if asked["role"] == "payments":
+                raise LookupError("no ledger for the refund")
+
+    strict = Strict(log, [refund], idle=QUICK)
+    DESK.begin(strict.host, refund, 4)
+    with assigned(strict, ACTORS):
+        with pytest.raises(LookupError, match="no ledger for the refund"):
+            async with asyncio.timeout(5):
+                await strict.run()
+    assert ("payments", "Refunded", "R-4") in sent(log) and strict.open() == []
+
+
+async def test_runtime_18_open_names_each_open_ask_with_its_lane_its_attempt_since_when_and_whether_its_actor_has_begun(log: SqliteLog, refund: Protocol) -> None:
+    runtime = Runtime(log, [refund], idle=QUICK, policy=RetryPolicy(transient=(Flaky,), attempts=3, delay=0.01))
+    assert runtime.open() == []
+    go = asyncio.Event()
+    failed: list[str] = []
+
+    async def holds(asking: Asking, next: Next) -> Any:
+        if asking.role == "Refund/support" and of(asking.turn) == "R-2":
+            await go.wait()
+        return await next()
+
+    async def support(turn: Turn) -> Any:
+        if of(turn) == "R-3" and len(failed) == 0:
+            failed.append("R-3")
+            raise Flaky("once")
+        await go.wait()
+        return ACTORS["support"](turn)
+
+    runtime.events.on(Asking, holds)
+    DESK.begin(runtime.host, refund, 3)
+    began = time.time()
+    with assigned(runtime, {**ACTORS, "support": support}):
+        async with running(runtime):
+            # One ask whose actor works, one that a listener holds, and the second ask of a turn that failed once.
+            def lanes() -> list[tuple[str, str, int, bool]]:
+                return [(ask["role"], ask["keys"]["returnId"], ask["attempt"], ask["begun"]) for ask in runtime.open()]
+
+            await until(lambda: lanes() == [("Refund/support", "R-1", 1, True), ("Refund/support", "R-2", 1, False), ("Refund/support", "R-3", 2, True)])
+            assert all(began <= ask["since"] <= time.time() and sorted(ask) == ["attempt", "begun", "keys", "role", "since"] for ask in runtime.open())
+            go.set()
+            await until(lambda: done(refund, log) == ["R-1", "R-2", "R-3"] and runtime.open() == [])
+    assert runtime.open() == []
+
+
+async def test_runtime_19_a_message_that_an_ask_gives_after_its_record_changed_is_checked_by_the_engine_as_any_other(tmp_path: Path) -> None:
+    ping = compiled(PING, "Ping")
+    entered, go = asyncio.Event(), asyncio.Event()
+    seen: list[int] = []
+
+    async def a(turn: Turn) -> Any:
+        """Sends the ping after those that its record has, up to the second."""
+        rounds = sum(1 for cell in turn["record"]["cells"] if "n" in cell["keys"])
+        seen.append(rounds)
+        if len(seen) == 1:
+            entered.set()
+            await go.wait()
+        return None if rounds >= 2 else Engine.fill(named(turn, "Ping"), {"n": rounds + 1, "note": f"ping {rounds + 1}"})
+
+    with SqliteLog.create(tmp_path / "ping.sqlite") as log:
+        runtime = Kept(log, [ping], idle=QUICK)
+        opening = runtime.host.opening(ping.content_hash, "a")
+        assert opening is not None
+        runtime.host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
+        with runtime.assign("Ping/a", a):
+            async with running(runtime):
+                await entered.wait()
+                # While the ask is open, somebody else sends the first ping for the role: its record changes.
+                (turn,) = runtime.host.turns(ping.content_hash, "a")
+                assert runtime.host.submit("a", Engine.fill(named(turn, "Ping"), {"n": 1, "note": "by hand"}))["outcome"]["outcome"] == "accepted"
+                go.set()
+                await until(lambda: len(runtime.asks) == 3)
+        first, second, third = runtime.asks
+        # The ask gave the first ping, from the record as it was.  The engine does not accept it a second time.
+        assert first["submitted"] is not None and first["submitted"]["outcome"]["outcome"] == "refused" and first["submitted"]["offset"] is None
+        # The role is asked once more, for the record as it is now, and what it gives then is accepted.
+        assert seen == [0, 1, 2] and second["submitted"] is not None and second["submitted"]["outcome"]["outcome"] == "accepted" and third["submitted"] is None
+        notes = [kept.value["message"]["out"]["note"] for kept in log.read(0, 100) if kept.value["kind"] == "sent" and kept.value["message"]["message"] == "Ping"]
+        assert notes == ["by hand", "ping 2"]

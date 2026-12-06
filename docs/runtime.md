@@ -59,7 +59,8 @@ with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier",
 | `roles()`, `role(name)` | A role is named by its protocol, `Refund/support`, as the gate names it. One that is not there is `UnknownRole`. |
 | `assign(role, actor)` | A context manager: the role has the actor until the block is left. A second actor for a role is `TwoActors`. |
 | `tell(escalate)` | A context manager: the function is called for each parked turn. |
-| `await run()` | Makes the dispatcher with the actors that are there, and asks until `stop`. |
+| `await run()` | Makes the dispatcher with the actors that are there, and asks until `stop`. Each ask is a task of its own ("Asks at the same time"). |
+| `open()` | The asks that are open now: the role, the enactment's keys, which ask of the turn it is, since when, and whether the actor has begun. |
 | `stop()` | Ends the run. See below. |
 | `asked(asked)`, `told(parked)` | The two steps that a subclass changes: what is done with each ask, and with each parked turn. Both write a line by default. |
 | `parked()`, `release(role, keys)` | The operator's: the parked turns, and having one asked again. |
@@ -78,15 +79,42 @@ with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier",
 | An agent's turn begins | The agent has the tools that are offered to its role at that moment, whatever the order of the entries and whenever the offer was made. |
 | The kernel stops | The run ends before any plugin is unmounted. |
 
+## Asks at the same time
+
+The runtime runs each ask as an `asyncio` task of its own. The host's dispatcher says which turn is due, and the runtime starts a task for it ([host.md](host.md), "Lanes").
+
+A **lane** is one role in one enactment: `Refund/support` in the return R-1.
+
+| Subject | What holds |
+|---|---|
+| Asks of different lanes | They are open at the same time. This covers two enactments of one role, and two roles of one enactment. |
+| Asks of one lane | A lane has one ask at a time. When its record changes while its ask is open, the role is asked once more after that ask. |
+| A limit | The runtime has none. A limit is a plugin that holds an ask in a listener of `Asking`; Tinderbox ships one, `ask-limits` ([limits.md](limits.md)). |
+| A listener of `Asking` that waits | It holds its own ask. Every other ask goes on. |
+| An actor that is a plain function | It holds the event loop while it runs. Only an actor that awaits lets other asks run meanwhile. |
+| An error that nobody takes | It ends the run and is raised (RUNTIME-8). The runtime first cancels each other ask that has not ended. Nothing was written for those asks, so their turns are owed. |
+| The order of the log | The log has the messages in the order in which the asks ended. |
+
+`runtime.open()` lists the asks that are open now, in the order in which they began:
+
+| Key of an `Open` | Meaning |
+|---|---|
+| `role` | The role, by the name of its protocol: `Refund/support`. |
+| `keys` | The entry keys of the enactment: `{"returnId": "R-1"}`. |
+| `attempt` | Which ask of the turn this is. It is 2 or more for a turn that failed and is asked again. |
+| `since` | When the ask began, in seconds since the epoch. |
+| `begun` | Whether the actor has begun. Until then the ask waits in a listener of `Asking`. |
+
 ## Stopping
 
-| When `stop` is called | What happens |
+| State of an ask when `stop` is called | What happens |
 |---|---|
-| An actor is being asked | The run ends when that ask is done. Its message is in the log, or nothing is. Nobody is asked after it. |
-| The operator is being told of a parked turn | The run ends when the telling is done. The turn is in the log as parked already. |
-| Nothing is asked: the run waits for an entry, or for the time of a turn that failed | The run ends at once. |
+| Its actor works | The run ends when that ask is done. Its message is in the log, or nothing is. Nobody is asked after the stop. |
+| Its actor has not begun: the ask waits in a listener of `Asking` | The runtime cancels the ask at once. Nothing was written for it, and its turn is owed. |
+| It failed, and the operator is being told of the parked turn | The run ends when the telling is done. The turn is in the log as parked already. |
+| No ask is open: the run waits for an entry, or for the time of a turn that failed | The run ends at once. |
 
-Under the kernel an open ask has the kernel's grace, ten seconds, and is then cancelled. **A cancelled ask wrote nothing.** The turn is still owed, and the next start asks it again, as a first ask. So a deployment can be stopped at any moment.
+Under the kernel the open asks have the kernel's grace, ten seconds, and are then cancelled. **A cancelled ask wrote nothing.** The turn is still owed, and the next start asks it again, with `attempt` 1. So a deployment can be stopped at any moment, and no message is lost or sent twice.
 
 ## From a charter to a protocol document
 
@@ -335,7 +363,7 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | RUNTIME-2 | A role has its actor until the block is left. What is no function, a role that is not there, and a second actor for a role are refused, and take nothing away. A role with no actor is not asked. |
 | RUNTIME-3 | The actors are asked as the log says, until the runtime is stopped: what was there when it began, and what comes while it runs. An actor may be a coroutine function. Each message is sent once. |
 | RUNTIME-4 | It keeps nothing: a runtime made on the same log, with nothing of the one before, goes on to the end. An ask that is cut off wrote nothing, and is made again. |
-| RUNTIME-5 | A stop waits for the ask that is open, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
+| RUNTIME-5 | A stop waits for an ask whose actor works, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
 | RUNTIME-6 | A role is given its actor, and the actor is taken away, also while the runtime runs. An actor that comes is asked each turn that its role is owed; when it has gone, its role is not asked. An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, the fault is called, the turn stays owed, and the run goes on. A second run of a runtime that runs is `Running`. |
 | RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each listener of `TurnParked`, which may be a coroutine function. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
 | RUNTIME-8 | An error that the policy does not name, of an actor that was given with no `fault`, ends the run and is raised. Nothing is written for it, and the runtime can run again. |
@@ -344,6 +372,12 @@ with runtime.attach("bridge", bridge): ...               # the bridge's plugin d
 | RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
 | RUNTIME-12 | The runtime fires its events: what came of each ask, and `Asking` as a waterfall around each ask of an actor. A listener that goes on changes nothing; one that hands another turn on has the actor asked with it; one that does not go on keeps the actor from being asked, and nothing is sent; one that answers in the actor's place has its answer submitted. |
 | RUNTIME-13 | `ModelRequesting` and `ToolCalling` are waterfalls around a request of an agent to its model and around a tool that it calls. With no listener the agent works as it does with no capability. A listener that goes on sees the turn, the request or the tool with its arguments, and what came back; one that hands other arguments or another request on has the tool run or the model asked with those; one that does not go on answers in the tool's or the model's place. |
+| RUNTIME-14 | The runtime runs each ask as a task of its own. Asks of two enactments of one role, and of two roles of one enactment, are open at the same time. The runtime has no limit of its own. |
+| RUNTIME-15 | A listener of `Asking` that waits holds its own ask, and every other ask goes on. |
+| RUNTIME-16 | A stop takes no further turn, cancels each ask whose actor has not begun, and ends when each ask whose actor works has ended. A cancelled ask's turn is owed. The actor has begun also when a listener went on to it from a task that the listener made. |
+| RUNTIME-17 | A fault that nobody takes ends the run and is raised. The other asks that have not ended are cancelled, and their turns are owed. An error of the runtime's own step `asked` ends the run in the same way. |
+| RUNTIME-18 | `open()` names each open ask with its role, the keys of its enactment, its attempt, since when, and whether its actor has begun, in the order in which the asks began. |
+| RUNTIME-19 | A message that an ask gives after its record changed is checked by the engine as any other: one that is no longer enabled is refused, and the role is asked for the new record. |
 | OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
 | ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
 | ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
@@ -412,6 +446,9 @@ One run of one model. A stop in the middle and a start again were not done by ha
 
 | Choice | Why, and what it costs |
 |---|---|
+| **A stop cancels an ask whose actor has not begun.** | Such an ask only waits in a listener, for a slot for one. Without this, a plugin that holds asks would hold a stop until the kernel's grace ran out. The cost: a listener that did work before it went on has that work cut. |
+| **After a fault, an ask that has ended is not cancelled.** | Its message is in the log, and only the listeners of `AskEnded` are still being told: the trajectory of that ask gets its end. The cost: the run ends that much later. |
+| **`open()` is on the runtime, with no route over HTTP.** | The runtime has the tasks. A route is for whoever needs one. |
 | **The host takes every role of each protocol.** | There is no transport between two hosts yet, so a message between two roles is delivered here. The cost: a deployment cannot run one role of a protocol and leave the others to another host. |
 | **The log is a plugin of its own, which provides `Log`.** | Another store is another plugin, and the bridge to the knowledge base will need the same log. The cost: one more entry in the file. |
 | **The log file is made when it is not there.** | The first start of a deployment has no log yet. The cost: a path written wrong starts on an empty log and says only that it made one. |
@@ -440,6 +477,8 @@ One run of one model. A stop in the middle and a start again were not done by ha
 
 ## Known limits
 
+- **The runtime has no limit on open asks.** A start on a log with a thousand owed turns starts a thousand tasks. The plugin `ask-limits` holds them ([limits.md](limits.md)).
+- **One event loop, one process.** An actor that computes without awaiting holds every other ask for that long.
 - **A browser's own `EventSource` sends no bearer token.** In a deployment that names the plugin `session` it opens the stream by the session cookie ([server.md](server.md), "For a page in a browser", SESSION-2). Without that plugin the stream is read with `fetch`, or by a backend that holds the token.
 - **An event can come before the knowledge base has its facts.** See "What a nudge does not promise".
 - **A long catch-up is read on the event loop,** a hundred entries at a time, and lets the others run between two batches. A read of the SQLite log is short; a log that is slow to read would hold the loop for that long.

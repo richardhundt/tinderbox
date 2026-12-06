@@ -211,12 +211,18 @@ primitives:
     name: Dispatch, retry and parked turns
     summary: >-
       Dispatch by the log. A role with a message enabled is asked; a turn that
-      fails is tried again by a policy or parked for an operator.
+      fails is tried again by a policy or parked for an operator. The host
+      says which turn is due, and the runtime asks each lane, a role in an
+      enactment, in a task of its own. A limit on open asks is a plugin.
     code:
       - src/tinderbox/host/dispatch.py
       - src/tinderbox/host/retries.py
+      - src/tinderbox/runtime/runtime.py
+      - src/tinderbox/limits/plugin.py
     docs:
       - docs/host.md
+      - docs/runtime.md
+      - docs/limits.md
     adrs:
       - docs/contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
 

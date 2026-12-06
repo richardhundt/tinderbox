@@ -59,6 +59,7 @@ Each is an entry point of the group `firebox.plugins` in Tinderbox's project fil
 | `mount` | A group with an app of its own, served under a path of the app above | [server.md](server.md), "An app under a path of another" |
 | `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision` | The log, the state, the runtime and the actors of its roles | [runtime.md](runtime.md) |
 | `runtime-routes`, `event-routes` | The routes over the runtime | [runtime.md](runtime.md) |
+| `ask-limits` | A limit on how many actors work at the same time, for one role and for all roles together. Without it there is no limit. | [limits.md](limits.md) |
 | `knowledge-tools` | The knowledge tools of an agent | [tools.md](tools.md) |
 | `mcp` | The tools of an MCP server, for the roles that the entry names. It needs the extra `tinderbox[mcp]`. | [mcp.md](mcp.md) |
 | `bridge` | The bridge between the log and the knowledge base | [bridge.md](bridge.md) |

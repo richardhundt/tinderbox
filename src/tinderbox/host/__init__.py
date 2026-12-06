@@ -19,7 +19,12 @@ A ``Dispatcher`` asks the actors as the log says: a role is asked when an
 entry changes its record and it has a message enabled.
 
     dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...], policy=RetryPolicy(...), escalate=tell)
-    async for asked in dispatcher.run(): ...                 # to the end of the log
+    async for asked in dispatcher.run(): ...                 # to the end of the log, one ask at a time
+    async for due in dispatcher.due(): ...                   # or each turn that is due, for a caller that asks by itself
+
+The dispatcher makes no task.  ``run`` asks one turn at a time; a caller of
+``due`` runs the asks as it likes and calls ``answered`` for each, as the
+runtime does with a task for each ask.
 
 A turn that failed is asked again under the policy, or parked, and then
 the operator is told: ``dispatcher.parked()``, ``dispatcher.release(...)``.
@@ -31,7 +36,7 @@ This piece imports flint-lang and the standard library.  It does not import
 the log piece: it takes any log that has ``append`` and ``read``.
 """
 
-from tinderbox.host.dispatch import Asked, Dispatcher, Escalate, Failed, Fault, Actor, Registration
+from tinderbox.host.dispatch import Actor, Asked, Dispatcher, Due, Escalate, Failed, Fault, Registration
 from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, Entry, LogDoesNotFit, Parked
 from tinderbox.host.host import Host, Kept, Log, NotAlone, Received, Submitted, Turn, Undelivered
 from tinderbox.host.retries import RetryPolicy

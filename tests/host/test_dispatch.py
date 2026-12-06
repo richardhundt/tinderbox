@@ -1,4 +1,4 @@
-"""Dispatch by the log (``docs/host.md``, DISP-1 to DISP-22)."""
+"""Dispatch by the log (``docs/host.md``, DISP-1 to DISP-30)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from flint.document import ProtocolDocument
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.host import Asked, Dispatcher, Host, RetryPolicy, Turn
+from tinderbox.host import Asked, Dispatcher, Due, Host, Parked, RetryPolicy, Turn
 from tinderbox.log import SqliteLog
 
 # Each test runs with its hosts on the rows in memory, and again with them on a state in a SQLite file.
@@ -609,3 +609,236 @@ async def test_disp_25_a_fault_of_a_actor_goes_to_whoever_gave_it_and_the_turn_s
     second = Dispatcher(host, log, [*others, (refund, "support", broken)], policy=QUICK, faults={("Refund", "support"): faults.append})
     (asked,) = await asked_by(second)
     assert asked["failed"] is not None and asked["failed"]["kind"] == "fault" and len(faults) == 2
+
+
+# -- lanes: the dispatcher says which turn is due, and whoever drives it asks ------------
+
+
+async def given_by(dispatcher: Dispatcher, limit: int | None = None, *, idle: float | None = 0.0) -> list[Due]:
+    """The turns that *dispatcher* gives out: each to the end of the log,
+    or the first *limit* of them.  Nobody is asked."""
+    found: list[Due] = []
+    async with aclosing(dispatcher.due(idle=idle)) as due:
+        async for given in due:
+            found.append(given)
+            if len(found) == limit:
+                break
+    return found
+
+
+async def nothing_given(dispatcher: Dispatcher, within: float = 0.2) -> bool:
+    """Whether *dispatcher* gives no turn for *within* seconds.  While a
+    lane is taken ``due`` does not end, so the wait is cut."""
+    try:
+        return await asyncio.wait_for(given_by(dispatcher, 1), within) == []
+    except TimeoutError:
+        return True
+
+
+def short(due: Due) -> tuple[int | None, str, str, int]:
+    """A due turn in short: its cause, the role, the return, and which ask of the turn it is."""
+    return due["cause"], due["turn"]["role"], due["turn"]["templates"][0]["keys"]["returnId"], due["attempt"]
+
+
+def opened(host: Host, ping: Protocol) -> None:
+    """Begin the one enactment of ``Ping`` that the tests use, for ``a``."""
+    opening = host.opening(ping.content_hash, "a")
+    assert opening is not None
+    host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
+
+
+def pinged(host: Host, ping: Protocol, n: int, note: str = "by hand") -> None:
+    """Send the next ``Ping`` for ``a`` by another way than the dispatcher: its record changes."""
+    (turn,) = host.turns(ping.content_hash, "a")
+    template = next(template for template in turn["templates"] if template["message"] == "Ping")
+    assert host.submit("a", Engine.fill(template, {"n": n, "note": note}))["outcome"]["outcome"] == "accepted"
+
+
+async def test_disp_26_due_gives_each_due_turn_once_with_its_cause_and_the_number_of_its_ask(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = desk_host(log, refund)
+    actors = {role: actor for _, role, actor in desk.actors(refund)}
+    desk.begin(host, refund, 2)
+    dispatcher = Dispatcher(host, log, desk.actors(refund), policy=QUICK)
+    written = len(entries(log))
+    # Two returns were begun.  Support's turn of each is given out, in order, and both are out at the same time.
+    first = await given_by(dispatcher, 2)
+    assert [short(due) for due in first] == [(None, "support", "R-1", 1), (None, "support", "R-2", 1)]
+    # Nobody was asked and nothing was written: the dispatcher makes no task, and it gives a turn out once.
+    assert len(entries(log)) == written and await nothing_given(dispatcher)
+
+    # Whoever took a turn says what came of it.  The next turn that is due names the entry that caused it.
+    for due in first:
+        dispatcher.ended(due, actors["support"](due["turn"]))
+    (ship,) = await given_by(dispatcher, 1)
+    cause = entries(log)[ship["cause"]]  # type: ignore[index]
+    assert short(ship)[1:] == ("customer", "R-1", 1) and (cause["kind"], cause["role"], cause["message"]["message"]) == ("received", "customer", "Approve")
+
+    # A turn that failed is given out again when its time has come, as the second ask of the turn, with the same cause.
+    failed = await dispatcher.failed(ship, Down("the customer is out"))
+    assert failed["failed"] is not None and failed["failed"]["again"] == 0.01
+    (again,) = await given_by(dispatcher, 1)
+    assert short(again) == (ship["cause"], "customer", "R-1", 2)
+    dispatcher.ended(again, actors["customer"](again["turn"]))
+    # From there ``run`` takes the return to its end: it is the same dispatcher.
+    await asked_by(dispatcher)
+    assert Engine(refund).done(desk.whole(refund, log)["R-1"])
+
+
+async def test_disp_27_a_lane_is_given_out_once_until_it_is_ended_and_a_record_that_changed_meanwhile_is_given_once_after(log: SqliteLog, ping: Protocol) -> None:
+    host = Host(log, [(ping, "a"), (ping, "b")])
+    dispatcher = Dispatcher(host, log, [(ping, "a", pinger)], policy=QUICK)
+    opened(host, ping)
+    (first,) = await given_by(dispatcher, 1)
+    assert first["attempt"] == 1 and len(first["turn"]["record"]["cells"]) > 0
+
+    # While the lane is taken, the record of ``a`` changes three times.  Its turn is not given out a second time.
+    for n in (1, 2, 3):
+        pinged(host, ping, n)
+        assert await nothing_given(dispatcher, 0.1)
+    last = len(entries(log)) - 1
+
+    # The ask ends.  The turn is given once more, for the record as it is now, whatever the number of entries that changed it.
+    dispatcher.ended(first, None)
+    (again,) = await given_by(dispatcher, 1)
+    assert again["attempt"] == 1 and again["cause"] is not None and again["cause"] <= last
+    assert len(again["turn"]["record"]["cells"]) > len(first["turn"]["record"]["cells"])
+    dispatcher.ended(again, None)
+    assert await given_by(dispatcher) == []
+
+    # The same after an ask that failed: the changed record is a new turn, asked as one that did not fail (DISP-21).
+    pinged(host, ping, 4)
+    (fourth,) = await given_by(dispatcher, 1)
+    pinged(host, ping, 5)
+    assert await nothing_given(dispatcher, 0.1)
+    await dispatcher.failed(fourth, Down("not reached"))
+    (fifth,) = await given_by(dispatcher, 1)
+    assert fifth["attempt"] == 1
+    dispatcher.ended(fifth, None)
+    assert await given_by(dispatcher) == []
+
+    # An ask that ends parked.  In the log the turn is parked after the change that came while the ask was open,
+    # so it is parked for that record too, and is not given.  A change that comes after it is a new turn (DISP-22).
+    pinged(host, ping, 6)
+    (sixth,) = await given_by(dispatcher, 1)
+    pinged(host, ping, 7)
+    assert await nothing_given(dispatcher, 0.1)
+    await dispatcher.failed(sixth, Refused("not this one"))
+    assert await given_by(dispatcher) == [] and len(host.parked()) == 1
+    pinged(host, ping, 8)
+    (eighth,) = await given_by(dispatcher, 1)
+    assert eighth["attempt"] == 1 and host.parked() == []
+
+
+async def test_disp_28_ended_and_failed_do_what_an_ask_did(tmp_path: Path, ping: Protocol) -> None:
+    log = SqliteLog.create(tmp_path / "lanes.sqlite")
+    host = Host(log, [(ping, "a"), (ping, "b")])
+    told: list[Parked] = []
+    faults: list[Exception] = []
+    dispatcher = Dispatcher(host, log, [(ping, "a", pinger)], policy=RetryPolicy(transient=(Down,), permanent=(Refused,), attempts=2, delay=0.01), escalate=told.append)
+    opened(host, ping)
+
+    def ping_of(due: Due, n: int) -> Any:
+        template = next(template for template in due["turn"]["templates"] if template["message"] == "Ping")
+        return Engine.fill(template, {"n": n, "note": "again"})
+
+    # ``failed``, by the policy: the turn waits and is given again.  ``ended`` submits with the cause and the number of the ask.
+    (first,) = await given_by(dispatcher, 1)
+    assert (await dispatcher.failed(first, Down("1")))["failed"] == {"error": "Down", "why": "1", "kind": "transient", "again": 0.01}
+    (second,) = await given_by(dispatcher, 1)
+    asked = dispatcher.ended(second, ping_of(second, 1))
+    assert asked["attempt"] == 2 and asked["submitted"] is not None and asked["submitted"]["offset"] is not None
+    assert entries(log)[asked["submitted"]["offset"]]["envelope"] == {"cause": second["cause"], "attempt": 2}
+
+    # An ask that gives nothing writes nothing, and its lane is free: the next change of the record is given out.
+    (third,) = await given_by(dispatcher, 1)
+    written = len(entries(log))
+    assert dispatcher.ended(third, None)["submitted"] is None and len(entries(log)) == written
+
+    # ``failed`` at the last ask of the policy, or with an error that it names as permanent: parked, and the operator is told.
+    pinged(host, ping, 2)
+    (fourth,) = await given_by(dispatcher, 1)
+    parked = await dispatcher.failed(fourth, Refused("not this one"))
+    assert parked["failed"] is not None and (parked["failed"]["kind"], parked["failed"]["again"]) == ("permanent", None)
+    assert len(told) == 1 and [turn["role"] for turn in host.parked()] == ["a"]
+
+    # ``failed`` with an error that the policy does not name: whoever gave the actor with a fault is told, and the actor is withdrawn.
+    assert dispatcher.release(ping.content_hash, "a", {"id": "p-1"})
+    (fifth,) = await given_by(dispatcher, 1)
+    dispatcher.unassign(ping, "a")
+    dispatcher.assign(ping, "a", pinger, fault=faults.append)
+    fault = await dispatcher.failed(fifth, RuntimeError("a fault"))
+    assert fault["failed"] == {"error": "RuntimeError", "why": "a fault", "kind": "fault", "again": None} and [str(error) for error in faults] == ["a fault"]
+    # With nobody to take it, the error is raised again, and the lane is free all the same.
+    dispatcher.assign(ping, "a", pinger)
+    (sixth,) = await given_by(dispatcher, 1)
+    with pytest.raises(RuntimeError, match="nobody takes this"):
+        await dispatcher.failed(sixth, RuntimeError("nobody takes this"))
+    pinged(host, ping, 3)
+    assert len(await given_by(dispatcher, 1)) == 1
+
+
+async def test_disp_29_run_asks_one_turn_at_a_time(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
+    host = desk_host(log, refund)
+    actors = {role: actor for _, role, actor in desk.actors(refund)}
+    open_now: list[str] = []
+    most = 0
+
+    def slowly(role: str) -> Any:
+        async def actor(turn: Turn) -> Any:
+            nonlocal most
+            open_now.append(role)
+            most = max(most, len(open_now))
+            await asyncio.sleep(0.005)
+            open_now.remove(role)
+            return actors[role](turn)
+
+        return actor
+
+    desk.begin(host, refund, 3)
+    dispatcher = Dispatcher(host, log, [(refund, role, slowly(role)) for role in actors])
+    asks = await asked_by(dispatcher)
+    # Three returns side by side, and no two asks at the same time: each ask ended before the next turn was taken.
+    assert most == 1 and len(asks) >= 9
+    assert [sent(asked) for asked in asks[:3]] == [(None, "support", "Approve"), (None, "support", "Reject"), (None, "support", "Approve")]
+    assert sorted(name for name, record in desk.whole(refund, log).items() if Engine(refund).done(record)) == ["R-1", "R-2", "R-3"]
+
+
+async def test_disp_30_an_ask_that_is_cut_is_dropped_and_its_turn_is_given_out_again_with_the_same_number(log: SqliteLog, ping: Protocol) -> None:
+    host = Host(log, [(ping, "a"), (ping, "b")])
+    entered = asyncio.Event()
+    calls = 0
+
+    async def stuck(turn: Turn) -> Any:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await asyncio.Event().wait()
+
+    dispatcher = Dispatcher(host, log, [(ping, "a", stuck)], policy=QUICK)
+    opened(host, ping)
+    (first,) = await given_by(dispatcher, 1)
+    written = len(entries(log))
+
+    # ``answered`` is cancelled while the actor works.  Nothing is written, and the turn is given out again as it was.
+    task = asyncio.create_task(dispatcher.answered(first))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(entries(log)) == written
+    (again,) = await given_by(dispatcher, 1)
+    assert (again["cause"], again["attempt"]) == (first["cause"], 1) and calls == 1
+
+    # The second ask of a turn that is cut is its second ask when it is given again.
+    await dispatcher.failed(again, Down("1"))
+    (second,) = await given_by(dispatcher, 1)
+    assert second["attempt"] == 2
+    dispatcher.dropped(second)
+    (third,) = await given_by(dispatcher, 1)
+    assert (third["cause"], third["attempt"]) == (first["cause"], 2)
+
+    # A turn whose role has lost its actor is not asked: ``answered`` gives nothing, and the turn is owed until an actor comes.
+    dispatcher.unassign(ping, "a")
+    assert await dispatcher.answered(third) is None and await given_by(dispatcher) == []
+    dispatcher.assign(ping, "a", lambda turn: None)
+    assert len(await given_by(dispatcher, 1)) == 1

@@ -185,9 +185,10 @@ async def test_role_5_a_deployment_runs_the_desk_to_its_end_and_goes_on_from_the
     with caplog.at_level(logging.WARNING, logger="firebox.kernel"):
         async with Kernel(plugins(stuck), root=tmp_path, grace=0.2) as kernel:
             log = kernel.get(Log)
-            await until(lambda: len(runtime_data.STUCK) == 1)
+            # The carrier is asked for two returns, and both asks are open: one that is stuck holds no other enactment.
+            await until(lambda: sorted(runtime_data.STUCK) == ["R-1", "R-3"])
             # The second return is of a worn item, which support rejects.
-            assert done(kernel.get(Runtime).role("Refund/carrier")[0], log) == ["R-2"]
+            await until(lambda: done(kernel.get(Runtime).role("Refund/carrier")[0], log) == ["R-2"])
             before = sent(log)
     assert [record.getMessage() for record in caplog.records] == ["the task of 'runtime' did not end within 0.2 seconds of being asked to: it is cancelled"]
     # The run had ended when the first plugin was unmounted: no actor is asked on what a plugin has taken away.
