@@ -25,7 +25,7 @@ Decision-model-backed roles (discrete choice only)::
 dispatcher retry policies.
 
 Layer boundary:
-    Standalone piece. Imports ``flint-lang``, Pydantic AI, Jinja2, and AG-UI
+    Standalone component. Imports ``flint-lang``, Pydantic AI, Jinja2, and AG-UI
     events. Does not import the host because a ``Turn`` is plain data.
 
 See ``docs/actors.md`` for the ``Turn`` schema, rules, and limits.

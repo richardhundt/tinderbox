@@ -7,7 +7,7 @@ Tinderbox turns pure `flint-lang` protocol definitions into working applications
 - **Durable log-driven execution:** An append-only SQLite log (Kafka-ready via a minimal port) is the single source of truth; per-role enactment state is projected beside it and rebuilds from the log on crash or restart.
 - **Pluggable actors for any role:** Drive protocol roles with Python functions, HTML forms for humans, LLM agents (Pydantic AI two-stage work/decide loop with constrained JSON Schema output), or `/v1/systemone` decision models.
 - **Scoped knowledge & auth:** A fixed-schema, ontology-validated knowledge base with PostgREST query syntax and trigram search, protected by role-scoped RBAC (`Gate`), Argon2/JWT authentication (`Identity`), and a FastAPI HTTP/SSE surface.
-- **Composable YAML deployments:** Assemble only the pieces you need via [Firebox](https://github.com/richardhundt/firebox) plugins, with hot-reloaded config patches, MCP tool servers, concurrency caps, and AG-UI trajectory recording.
+- **Composable YAML deployments:** Assemble only the components you need via [Firebox](https://github.com/richardhundt/firebox) plugins, with hot-reloaded config patches, MCP tool servers, concurrency caps, and AG-UI trajectory recording.
 
 ## Quickstart
 
@@ -54,9 +54,9 @@ python -m firebox run tinderbox.yml --strict --patch person.yml
 
 ## Architecture
 
-Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/test_pieces.py](tests/test_pieces.py)). Nothing imports upward, and **pieces** never import each other—they couple only through small, documented data structures.
+Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/test_components.py](tests/test_components.py)). Nothing imports upward, and **components** never import each other—they couple only through small, documented data structures.
 
-### Pieces (standalone, each owns at most one store)
+### Components (standalone, each owns at most one store)
 
 | Package | Responsibility |
 |---|---|
@@ -68,7 +68,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | `tinderbox.identity` | Principals, Argon2 key hashes, role bindings, and stateless JWT tokens (`Identity`, `Tokens`, `PrincipalStore`, `SqlitePrincipalStore`). |
 | `tinderbox.trajectory` | Sidecar store for per-turn AG-UI agent execution traces (`Trajectories`, `SqliteTrajectories`, `StoredEvent`). |
 
-### Services (compose pieces; own no store, know no HTTP)
+### Services (compose components; own no store, know no HTTP)
 
 | Package | Responsibility |
 |---|---|
@@ -96,11 +96,11 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | Area | Paths |
 |---|---|
 | Contributor guide & ADRs | [docs/contributing/index.md](docs/contributing/index.md), [docs/contributing/architecture.md](docs/contributing/architecture.md), [docs/contributing/code-style.md](docs/contributing/code-style.md), [docs/contributing/decisions/](docs/contributing/decisions/index.md), [PRINCIPLES.md](PRINCIPLES.md) |
-| Piece references | [log](docs/log.md), [host](docs/host.md), [actors](docs/actors.md), [knowledge](docs/knowledge.md), [gate](docs/gate.md), [identity](docs/identity.md), [trajectory](docs/trajectory.md) |
+| Component references | [log](docs/log.md), [host](docs/host.md), [actors](docs/actors.md), [knowledge](docs/knowledge.md), [gate](docs/gate.md), [identity](docs/identity.md), [trajectory](docs/trajectory.md) |
 | Service & surface references | [runtime](docs/runtime.md), [server](docs/server.md), [plugins](docs/plugins.md), [tools](docs/tools.md), [mcp](docs/mcp.md), [bridge](docs/bridge.md), [limits](docs/limits.md) |
 | Design notes | [founding](docs/founding.md), [dispatch-concurrency](docs/dispatch-concurrency.md), `docs/firebox-*.md` |
 | Examples & reference app | `examples/returns-desk/`, `examples/knowledge-server/`, `examples/triage/`, `apps/kindling/` |
-| Tests | `tests/` (mirroring `src/tinderbox/` plus `tests/test_pieces.py` and `tests/test_primitives.py`) |
+| Tests | `tests/` (mirroring `src/tinderbox/` plus `tests/test_components.py` and `tests/test_primitives.py`) |
 
 ## License
 

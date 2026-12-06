@@ -2,7 +2,7 @@
 
 `Administration` executes operations directly for local operators who control
 the deployment files. `GatedAdministration` wraps the same API behind explicit
-owned-noun scopes prefixed by each piece's name:
+owned-noun scopes prefixed by each component's name:
 
     knowledge.ontology:write       replace the ontology
     gate.grants:read               list roles, grants, and stale grants
@@ -31,7 +31,7 @@ OWNED: dict[str, frozenset[str]] = {
     "gate": frozenset({"grants"}),
     "identity": frozenset({"principals"}),
 }
-"""Owned nouns registered with the service's gate, keyed by piece name.
+"""Owned nouns registered with the service's gate, keyed by component name.
 
 Covers administrative nouns and knowledge-base marks. Registering them ensures
 that granting an unknown noun under any of these prefixes raises `UnknownNounError`.

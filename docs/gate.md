@@ -1,6 +1,6 @@
 # Gate
 
-Maps protocol roles and deployment-defined roles to `noun:verb` scopes. Standalone piece: it has no concept of principals and knows nothing about the resources its scopes protect.
+Maps protocol roles and deployment-defined roles to `noun:verb` scopes. Standalone component: it has no concept of principals and knows nothing about the resources its scopes protect.
 
 ## Scope and design principles
 
@@ -9,7 +9,7 @@ Maps protocol roles and deployment-defined roles to `noun:verb` scopes. Standalo
 - **Non-protocol scopes are a convenience.** Unqualified roles and `noun:verb` scopes outside protocols are supported so deployments do not have to run a separate authorization system for operational or service roles.
 - **No principals inside the gate.** Principal authentication and role bindings live in a separate outer layer ([identity](identity.md)).
 - **Replaceable storage.** The grant store is isolated behind a storage protocol so it can be replaced independently of the log and knowledge base stores.
-- **Knowledge enforcement lives in a separate layer.** Combining `Gate` and `Knowledge` belongs to `tinderbox.service` (`GatedKnowledge`, [server.md](server.md)) so neither piece depends on the other.
+- **Knowledge enforcement lives in a separate layer.** Combining `Gate` and `Knowledge` belongs to `tinderbox.service` (`GatedKnowledge`, [server.md](server.md)) so neither component depends on the other.
 - **Own-data (row-level) access is deferred.** Restricting callers to their own records introduces row-level access control and relationship-traversal semantics that are intentionally out of scope here.
 
 ## Components
@@ -102,11 +102,11 @@ A verb is `read`, `write`, or `*`. Scopes are strictly additive with no deny rul
 | `effective_scopes(role)` returns an empty `Scopes()` for unknown protocol roles. | The runtime allows roles from its protocols to act even if the gate has not loaded that protocol; checking permissions returns no scopes rather than raising `UnknownRoleError`. |
 | Unqualified role names (no `/`) are not validated against a registry. | Supports deployment-defined non-protocol roles without maintaining a separate role table. Trade-off: a misspelled deployment role receives no scopes and is denied safely rather than rejected at check time. |
 | `write` does not imply `read`. | Write-only services such as data loaders do not need read access. |
-| `stale()` returns diagnostic data and `revoke` skips validation. | Follows Principle 11: cross-piece checks return data rather than blocking. Stale grants authorize nothing active and must remain revocable. |
+| `stale()` returns diagnostic data and `revoke` skips validation. | Follows Principle 11: cross-component checks return data rather than blocking. Stale grants authorize nothing active and must remain revocable. |
 | Subclass hooks `check_role` and `validate_scope` encapsulate validation. | Keeps default validation straightforward while allowing subclasses to customize role or scope rules. |
 | No per-property scopes and no deny rules. | Omitted from the initial scope grammar. Per-property rules such as `Customer.email:read` can be added later without breaking the syntax. |
 
-**Corrected, 2026-12-02.** The first build included a `Gated` wrapper inside `tinderbox.gate` typed with `Any` to wrap a knowledge base. That preserved "no piece imports another" in letter only: the gate still depended on the shape of entities, links, and changes, and its tests required `tinderbox.knowledge`. That wrapper is now `GatedKnowledge` in `tinderbox.service` with concrete types, and `tinderbox.gate` and its tests have zero references to `tinderbox.knowledge`.
+**Corrected, 2026-12-02.** The first build included a `Gated` wrapper inside `tinderbox.gate` typed with `Any` to wrap a knowledge base. That preserved "no component imports another" in letter only: the gate still depended on the shape of entities, links, and changes, and its tests required `tinderbox.knowledge`. That wrapper is now `GatedKnowledge` in `tinderbox.service` with concrete types, and `tinderbox.gate` and its tests have zero references to `tinderbox.knowledge`.
 
 ## Known limits
 

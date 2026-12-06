@@ -318,7 +318,7 @@ primitives:
     group: storage
     name: Store ports and SQLite stores
     summary: >-
-      Every stateful piece defines a storage port (`typing.Protocol`) and
+      Every stateful component defines a storage port (`typing.Protocol`) and
       ships a dedicated single-file SQLite backend (`SqliteStore`,
       `SqliteGrantStore`, `SqlitePrincipalStore`, `SqliteState`). Swapping
       databases requires implementing the port.
@@ -356,13 +356,13 @@ primitives:
 
   - id: package-kinds
     group: storage
-    name: Pieces, services, and surfaces
+    name: Components, services, and surfaces
     summary: >-
-      Three-tier package architecture enforced by `tests/test_pieces.py`: no
-      upward imports, no cross-piece imports, and no database access in
+      Three-tier package architecture enforced by `tests/test_components.py`: no
+      upward imports, no cross-component imports, and no database access in
       services or surfaces.
     code:
-      - tests/test_pieces.py
+      - tests/test_components.py
     docs:
       - docs/contributing/architecture.md
       - PRINCIPLES.md

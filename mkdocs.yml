@@ -70,7 +70,7 @@ nav:
       - index.md
       - Principles: principles.md
   - Reference:
-      - Pieces:
+      - Components:
           - Log: log.md
           - Host: host.md
           - Actors: actors.md

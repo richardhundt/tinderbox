@@ -1,26 +1,26 @@
 # The knowledge server
 
-A knowledge base for agents: entities and relationships validated against an ontology, enforced behind role scopes, authenticated by bearer tokens or session cookies, and exposed over REST. Built as two layers over three independent pieces.
+A knowledge base for agents: entities and relationships validated against an ontology, enforced behind role scopes, authenticated by bearer tokens or session cookies, and exposed over REST. Built as two layers over three independent components.
 
 ## Design goals
 
 - **Persistent, schema-validated knowledge store behind auth and REST.** The ontology is loaded into the knowledge base and persisted, protected by an authentication and authorization layer, and exposed over a self-documenting REST API.
-- **Loosely coupled pieces with swappable storage.** `KnowledgeBase`, `Gate`, and `Identity` remain independent pieces whose storage backends can be swapped independently.
-- **Two-layer separation between service and HTTP transport.** `tinderbox.service` composes the three pieces (`GatedKnowledge` combining `Gate` and `KnowledgeBase`) with no HTTP dependency. `tinderbox.rest` is a thin FastAPI layer using dependency injection, Pydantic request/response models, OAuth2 password/JWT auth, and `lifespan` wiring—keeping HTTP out of `tinderbox.knowledge`.
+- **Loosely coupled components with swappable storage.** `KnowledgeBase`, `Gate`, and `Identity` remain independent components whose storage backends can be swapped independently.
+- **Two-layer separation between service and HTTP transport.** `tinderbox.service` composes the three components (`GatedKnowledge` combining `Gate` and `KnowledgeBase`) with no HTTP dependency. `tinderbox.rest` is a thin FastAPI layer using dependency injection, Pydantic request/response models, OAuth2 password/JWT auth, and `lifespan` wiring—keeping HTTP out of `tinderbox.knowledge`.
 
 ## Architecture layers
 
 | Layer | Package | Responsibility | Imports | Owns storage |
 |---|---|---|---|---|
-| Piece | `tinderbox.knowledge` | Entities and links validated against an ontology | No other Tinderbox package | Yes |
-| Piece | `tinderbox.gate` | Role definitions and scope grants | No other Tinderbox package | Yes |
-| Piece | `tinderbox.identity` | Principals, keys, role bindings, and JWT tokens | No other Tinderbox package | Yes |
-| Service | `tinderbox.service` | Combines the three pieces: scope-checked reads, writes, and administration | The three pieces | No |
-| Surface | `tinderbox.rest` | Thin HTTP/JSON transport over FastAPI | Services; piece models and exceptions | No |
+| Component | `tinderbox.knowledge` | Entities and links validated against an ontology | No other Tinderbox package | Yes |
+| Component | `tinderbox.gate` | Role definitions and scope grants | No other Tinderbox package | Yes |
+| Component | `tinderbox.identity` | Principals, keys, role bindings, and JWT tokens | No other Tinderbox package | Yes |
+| Service | `tinderbox.service` | Combines the three components: scope-checked reads, writes, and administration | The three components | No |
+| Surface | `tinderbox.rest` | Thin HTTP/JSON transport over FastAPI | Services; component models and exceptions | No |
 
 Both the service and the HTTP surface provide Firebox plugins so deployments can compose them from YAML and attach additional plugins ([plugins.md](plugins.md)).
 
-Dependencies flow strictly downward; `tests/test_pieces.py` enforces each boundary.
+Dependencies flow strictly downward; `tests/test_components.py` enforces each boundary.
 
 Request flow:
 
@@ -44,7 +44,7 @@ with KnowledgeService.open("deployment") as service:
 
 | Member of `KnowledgeService` | Purpose |
 |---|---|
-| `KnowledgeService(knowledge, gate, identity, *, closing=None)` | Composes the three pieces over any backing stores, synchronizes `gate.nouns` with `knowledge.ontology`, and registers service-owned nouns. |
+| `KnowledgeService(knowledge, gate, identity, *, closing=None)` | Composes the three components over any backing stores, synchronizes `gate.nouns` with `knowledge.ontology`, and registers service-owned nouns. |
 | `create(directory, ontology)`, `open(directory)` | Creates or opens a standard directory-backed deployment with one SQLite file per store and a signing secret. This is the only place coupled to SQLite. |
 | `token(name, key, role=None)`, `claims(token)` | Authenticates a principal and verifies tokens via `Identity`. |
 | `scopes(role)` | Returns the `Scopes` currently held by `role`, raising `RoleRemovedError` if the role's protocol was forgotten. |
@@ -52,7 +52,7 @@ with KnowledgeService.open("deployment") as service:
 | `administer(role)` | Returns a `GatedAdministration` facade enforcing `role`'s current scopes. |
 | `administration` | Unauthenticated `Administration` facade for local operators who control the deployment files. |
 
-**Swapping storage backends** requires only passing alternative stores to the three pieces:
+**Swapping storage backends** requires only passing alternative stores to the three components:
 
 ```python
 KnowledgeService(
@@ -104,7 +104,7 @@ Subclasses can override `require(verb, noun)` to customize denial handling, `aut
 
 ### Administration
 
-Administrative operations are protected by piece-owned nouns prefixed with the owning piece's name and a dot. Because ontology entity-type labels cannot contain dots, piece-owned nouns never collide with entity types.
+Administrative operations are protected by component-owned nouns prefixed with the owning component's name and a dot. Because ontology entity-type labels cannot contain dots, component-owned nouns never collide with entity types.
 
 | Scope | Grants permission to |
 |---|---|
@@ -127,7 +127,7 @@ Loading a protocol uses flint-lang's `flint.document.load`, which rejects docume
 | SERVICE-4 | Wildcard `*` scopes cover all entity types and no service-owned nouns; service-owned nouns grant no access to entity data. |
 | SERVICE-5 | Replacing the ontology succeeds only if all existing data conforms to the new schema, and updates `gate.nouns` to match. |
 | SERVICE-6 | Protocol loading requires a passing safety verdict. Principals can only be bound to roles known to the gate. A token whose role was later forgotten still decodes, but resolving its scopes raises `RoleRemovedError`. |
-| SERVICE-7 | `KnowledgeService` accepts pieces backed by any store implementation and does not close caller-owned stores. |
+| SERVICE-7 | `KnowledgeService` accepts components backed by any store implementation and does not close caller-owned stores. |
 | SERVICE-8 | The operator CLI exposes the same administrative operations from the shell. |
 
 ### Operator CLI
@@ -276,7 +276,7 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 - **CORS (`Cors`).** Installs Starlette's `CORSMiddleware` for the configured `origins`, permitting credentials, all methods, and all headers. Wildcards (`*`), paths, queries, or fragments are rejected with `InvalidOriginError` at config validation.
 - **Middleware registration.** `RestApp.wrap(middleware)` wraps the application in Starlette middleware until unmount.
 
-**One refusal belongs to the HTTP surface.** Every other authorization refusal comes from a service or piece ([PRINCIPLES.md](../PRINCIPLES.md), tripwire 2). `CrossSiteRequestError` inspects HTTP headers (`Origin`, `Sec-Fetch-Site`, `Host`) that backend services never see—just like the 401 returned when no token is provided.
+**One refusal belongs to the HTTP surface.** Every other authorization refusal comes from a service or component ([PRINCIPLES.md](../PRINCIPLES.md), tripwire 2). `CrossSiteRequestError` inspects HTTP headers (`Origin`, `Sec-Fetch-Site`, `Host`) that backend services never see—just like the 401 returned when no token is provided.
 
 | Rule | Guarantee |
 |---|---|
@@ -343,7 +343,7 @@ With this configuration, `acme`'s `/turns` is served at `/acme/turns`, its token
 | **Mirror `Administration` with a separate `GatedAdministration` class (like `GatedKnowledge`).** | Keeps all authorization enforcement in the service layer so alternative surfaces inherit identical rules. Trade-off: each administrative method is wrapped explicitly. |
 | **Return 403 (`RoleRemovedError`) for tokens whose role was forgotten while still decoding the token.** | Token verification confirms caller identity; the gate reflects that the role no longer exists. |
 | **Carry the target role in OAuth2's `scope` form field.** | Matches FastAPI's `OAuth2PasswordBearer` and OpenAPI UI expectations. Trade-off: reuses OAuth2's `scope` field for a role name rather than a list of permissions. |
-| **Map unhandled `ValueError` subclasses to HTTP 422.** | Piece-level validation failures all inherit from `ValueError`. Trade-off: an internal bug raising `ValueError` returns 422 rather than 500. |
+| **Map unhandled `ValueError` subclasses to HTTP 422.** | Component-level validation failures all inherit from `ValueError`. Trade-off: an internal bug raising `ValueError` returns 422 rather than 500. |
 | **Enforce CSRF via `Sec-Fetch-Site` / `Origin` checks rather than CSRF tokens.** | Modern browsers send `Sec-Fetch-Site` automatically, avoiding extra client-side token plumbing. Trade-off: legacy browsers fall back to comparing `Origin` against `Host`, which proxies rewriting `Host` can break. |
 | **Accept the session cookie on writes as well as reads.** | After a page reload, a browser client holds only the `HttpOnly` cookie; restricting cookies to reads would force re-authentication before every write. |
 | **Separate cookie login (`POST /session`) from bearer token login (`POST /token`).** | `POST /token` follows OAuth2 and returns the raw token in JSON; browser clients that want the token hidden from JavaScript use `POST /session`. |

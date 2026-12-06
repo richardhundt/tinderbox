@@ -1,5 +1,5 @@
 """The store of trajectories (``docs/trajectory.md``, TRAJ-1 to TRAJ-6).
-The piece runs alone: a file in, and what it kept out."""
+The component runs alone: a file in, and what it kept out."""
 
 from __future__ import annotations
 

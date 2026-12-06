@@ -26,8 +26,8 @@ knowledge service:
     python -m tinderbox.identity add who alice              # prints the key once
     python -m tinderbox.identity bind who alice Refund/support
 
-Layer boundary: standalone piece. Imports PyJWT and pwdlib and no other
-`tinderbox` piece.
+Layer boundary: standalone component. Imports PyJWT and pwdlib and no other
+`tinderbox` component.
 """
 
 from tinderbox.identity.identity import (

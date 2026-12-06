@@ -73,8 +73,8 @@ These boundaries apply to the core; extensions may still introduce these capabil
 
 The architecture enforces this intent directly ([engineering-principles.md](engineering-principles.md)):
 
-- **Single-concern pieces with no cross-piece imports:** loosely coupled packages with a clear separation of concerns.
-- **Storage behind ports:** each storage layer is independently replaceable without affecting other pieces.
+- **Single-concern components with no cross-component imports:** loosely coupled packages with a clear separation of concerns.
+- **Storage behind ports:** each storage layer is independently replaceable without affecting other components.
 - **Transport-agnostic services behind thin surfaces.**
 - **Familiar libraries:** built on standard Python tooling (FastAPI, Pydantic, Pydantic AI) rather than custom wrappers.
 - **Deployment-level customization without source edits.**

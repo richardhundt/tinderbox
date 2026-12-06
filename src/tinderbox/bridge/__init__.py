@@ -17,7 +17,7 @@ Architecture:
     Surface package (alongside tools). Connects the runtime log to the knowledge
     service without making policy decisions itself: the deployment declares which
     facts a message produces, and the knowledge service enforces schema and access
-    control. Imports the two services, the kernel, and piece data models; no other
+    control. Imports the two services, the kernel, and component data models; no other
     package imports it.
 
 See ``docs/bridge.md`` for rules, design decisions, and limits.

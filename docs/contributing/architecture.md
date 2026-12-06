@@ -6,15 +6,15 @@ The packages of Tinderbox, their import boundaries, where state lives, and how t
 
 ## Three package tiers
 
-Tinderbox is structured into loosely coupled packages with a clear separation of concerns across three tiers: domain pieces, transport-agnostic services, and thin surfaces.
+Tinderbox is structured into loosely coupled packages with a clear separation of concerns across three tiers: domain components, transport-agnostic services, and thin surfaces.
 
 | Tier | Responsibility | Allowed `tinderbox` imports | Owns persistent store |
 |---|---|---|---|
-| **Piece** | Single concern behind a storage port if stateful | None | Yes (its own) |
-| **Service** | Composes pieces; enforces all cross-piece authorization and validation | Pieces | No |
-| **Surface** | Exposes a service to callers; makes no domain policy decisions | Services and pieces | No |
+| **Component** | Single concern behind a storage port if stateful | None | Yes (its own) |
+| **Service** | Composes components; enforces all cross-component authorization and validation | Components | No |
+| **Surface** | Exposes a service to callers; makes no domain policy decisions | Services and components | No |
 
-Imports never point upward. `tests/test_pieces.py` enforces every row of this table and verifies that no service or surface opens a database directly.
+Imports never point upward. `tests/test_components.py` enforces every row of this table and verifies that no service or surface opens a database directly.
 
 ```text
  surfaces      rest                     tools                         bridge                       limits / mcp
@@ -28,13 +28,13 @@ Imports never point upward. `tests/test_pieces.py` enforces every row of this ta
              Administration
                 │         │        │                         │        │        │         │
                 ▼         ▼        ▼                         ▼        ▼        ▼         ▼
- pieces      knowledge   gate   identity                    log      host    actors  trajectory
+ components  knowledge   gate   identity                    log      host    actors  trajectory
                 │         │        │                         │        │                  │
  stores      knowledge. grants. principals.              log.sqlite  desk.state     trajectories.
              sqlite     sqlite  sqlite                               (host read     sqlite
              (plus bridge mark)                                       model)        (telemetry)
 
- firebox (external PyPI kernel package) is imported by services and surfaces for plugins, never by pieces.
+ firebox (external PyPI kernel package) is imported by services and surfaces for plugins, never by components.
 ```
 
 The two services are independent and do not import each other. `tinderbox.service` covers the knowledge domain (knowledge base, gate, and identity). `tinderbox.runtime` covers protocol execution (the host over a log, role actors, and the dispatcher that invokes them; see [runtime.md](../runtime.md)). The surfaces connect them:
@@ -51,7 +51,7 @@ Features outside the minimal core are added through plugins (modeled after Cordi
 
 `firebox` mounts plugins declared in a YAML deployment file (a list of plugin entries with ID-keyed overlays). Each plugin declares the services it `needs` and `provides`, and every resource it registers through `Context` is torn down automatically on unmount ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)).
 
-- **`firebox` is an external package** with no knowledge of Tinderbox. **No piece imports `firebox`:** a piece is made mountable by a plugin in a service or surface package, keeping `knowledge`, `gate`, `identity`, `log`, `host`, `actors`, and `trajectory` independent of the kernel.
+- **`firebox` is an external package** with no knowledge of Tinderbox. **No component imports `firebox`:** a component is made mountable by a plugin in a service or surface package, keeping `knowledge`, `gate`, `identity`, `log`, `host`, `actors`, and `trajectory` independent of the kernel.
 - **Extensions are external plugins** referenced in the deployment file. An extension requests a service (`KnowledgeService`, `RestApp`, `Runtime`, `Toolsets`) and extends it through that service's public API—adding routes, assigning role actors, registering toolsets, or listening on runtime events.
 - **Startup runs in three phases:** all plugins mount in dependency order, `ready` notifications fire once mounting finishes, and background tasks start. Shutdown stops background tasks first, then unmounts plugins in reverse order.
 
@@ -78,13 +78,13 @@ For deployments without a knowledge service, standalone `identity` and `gate` pl
 
 | Package | Tier | Concern | Port and built-in store | Third-party imports (besides stdlib) |
 |---|---|---|---|---|
-| `tinderbox.log` | Piece | Append-only durable log of JSON entries: append, read from offset, wait | `Log`, `SqliteLog` | None |
-| `tinderbox.host` | Piece | Per-role enactment records folded from the log via `flint-lang`; log-driven dispatch, retries, and parked turns | Uses `Log` port; `StateStore`, `MemoryState`, `SqliteState` | `flint-lang` |
-| `tinderbox.actors` | Piece | Protocol role implementations: HTML forms, LLM agent harness, discrete decision actor, Jinja prompts | None | `flint-lang`, Pydantic AI, Jinja2, AG-UI |
-| `tinderbox.knowledge` | Piece | Ontology-validated entities and relationships, PostgREST query syntax, trigram full-text search | `Store`, `SqliteStore` | Pydantic |
-| `tinderbox.gate` | Piece | Role-to-scope (`noun:verb`) authorization for loaded protocols and deployment roles | `GrantStore`, `SqliteGrantStore` | `flint-lang` |
-| `tinderbox.identity` | Piece | Principals, Argon2-hashed keys, role bindings, stateless JWT tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, `pwdlib` |
-| `tinderbox.trajectory` | Piece | Per-turn agent activity stored as AG-UI `StoredEvent` records; telemetry only, never read for protocol decisions | `Trajectories`, `SqliteTrajectories` | AG-UI |
+| `tinderbox.log` | Component | Append-only durable log of JSON entries: append, read from offset, wait | `Log`, `SqliteLog` | None |
+| `tinderbox.host` | Component | Per-role enactment records folded from the log via `flint-lang`; log-driven dispatch, retries, and parked turns | Uses `Log` port; `StateStore`, `MemoryState`, `SqliteState` | `flint-lang` |
+| `tinderbox.actors` | Component | Protocol role implementations: HTML forms, LLM agent harness, discrete decision actor, Jinja prompts | None | `flint-lang`, Pydantic AI, Jinja2, AG-UI |
+| `tinderbox.knowledge` | Component | Ontology-validated entities and relationships, PostgREST query syntax, trigram full-text search | `Store`, `SqliteStore` | Pydantic |
+| `tinderbox.gate` | Component | Role-to-scope (`noun:verb`) authorization for loaded protocols and deployment roles | `GrantStore`, `SqliteGrantStore` | `flint-lang` |
+| `tinderbox.identity` | Component | Principals, Argon2-hashed keys, role bindings, stateless JWT tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, `pwdlib` |
+| `tinderbox.trajectory` | Component | Per-turn agent activity stored as AG-UI `StoredEvent` records; telemetry only, never read for protocol decisions | `Trajectories`, `SqliteTrajectories` | AG-UI |
 | `firebox` | External package (PyPI) | Plugin kernel: dependency-ordered mounting, isolated groups, typed events, live updates, supervision, YAML deployment files | None | Pydantic, PyYAML, Typer |
 | `tinderbox.service` | Service | Composes `KnowledgeBase`, `Gate`, and `Identity`; `KnowledgeServer` plugin | None | `flint-lang`, Pydantic, `firebox` |
 | `tinderbox.runtime` | Service | Composes `Log`, `Host`, `Actors`, `Gate`, and `Trajectories`; runs protocols, manages `Recorder`, exposes runtime plugins | None | `flint-lang`, Pydantic AI, `firebox` |
@@ -102,7 +102,7 @@ Package CLI entry points live in `__main__.py` and use Typer (adopted 2026-12-03
 
 ## Where state lives
 
-All persistent state resides in piece-owned stores. Each store is a dedicated file that no other piece opens; there are no cross-store joins or multi-store transactions.
+All persistent state resides in component-owned stores. Each store is a dedicated file that no other component opens; there are no cross-store joins or multi-store transactions.
 
 | Store | Contents | File marker |
 |---|---|---|
@@ -117,17 +117,17 @@ A directory-backed knowledge service deployment contains `knowledge.sqlite`, `gr
 
 **The log is the source of truth; the host's state and the bridge's projections are read models derived from it.** The host updates its state after each log entry, records its offset, and can rebuild the state file from the log if it is deleted; each consumer store keeps its own offset and the log remains unaware of any reader. Any downstream consumer tracks its cursor the same way—for example, the bridge persists its offset as a mark inside the knowledge store in the same transaction as the projected facts. The knowledge base as a whole is not purely derived from the log because operators may also write to it directly. The dispatcher does not wait for the bridge; [ADR 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md) defines the consistency guarantees.
 
-**Swapping a database** requires writing a new class that implements the piece's storage port. Each port's contract rules are parameterized by an empty-store factory so the full rule suite verifies any backend.
+**Swapping a database** requires writing a new class that implements the component's storage port. Each port's contract rules are parameterized by an empty-store factory so the full rule suite verifies any backend.
 
 ## Shared data contracts
 
-Pieces decouple through shared data shapes rather than cross-piece imports.
+Components decouple through shared data shapes rather than cross-component imports.
 
 | Data shape | Owner | Shared between |
 |---|---|---|
 | Protocol document, record, transaction, outcome, template, sent message | `flint-lang` | Host, actors, and gate (role names) |
 | Log entries `host.entry/1` (`FORM`) and `host.turn/1` (`TURN_FORM`) | `tinderbox.host` | Host, log, and log consumers |
-| `Turn` (role templates and current record) | Produced by `tinderbox.host` | Dispatcher and actors (each piece declares the schema without importing the other) |
+| `Turn` (role templates and current record) | Produced by `tinderbox.host` | Dispatcher and actors (each component declares the schema without importing the other) |
 | Ontology, entity, link, change, `ParsedQuery` | `tinderbox.knowledge` | Knowledge service and surfaces |
 | Scope `noun:verb`, role `Protocol/role` | `tinderbox.gate` | Services; identity treats roles as opaque strings |
 | `Claims` (principal, role, expiry) | `tinderbox.identity` | Services and surfaces |

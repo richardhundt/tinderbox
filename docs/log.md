@@ -1,6 +1,6 @@
 # The log
 
-A log is an append-only, durable sequence of JSON values. It is the first piece of Tinderbox and has no internal dependencies: it imports neither `flint-lang` nor any other Tinderbox package (only the CLI entry point `tinderbox.log.__main__` imports Typer).
+A log is an append-only, durable sequence of JSON values. It is the first component of Tinderbox and has no internal dependencies: it imports neither `flint-lang` nor any other Tinderbox package (only the CLI entry point `tinderbox.log.__main__` imports Typer).
 
 ## The port
 

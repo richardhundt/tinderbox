@@ -42,7 +42,7 @@ python -m firebox run tinderbox.yml --strict
 
 ## Service layer
 
-`tinderbox.runtime` is the second service layer in Tinderbox. It composes three underlying pieces—the log, the host, and the actors—without modifying any of them. It owns no private store: every message and every parked turn lives in the log owned by the log piece. It has no HTTP dependency.
+`tinderbox.runtime` is the second service layer in Tinderbox. It composes three underlying components—the log, the host, and the actors—without modifying any of them. It owns no private store: every message and every parked turn lives in the log owned by the log component. It has no HTTP dependency.
 
 ```python
 runtime = Runtime(log, [refund])
@@ -370,7 +370,7 @@ with runtime.attach("bridge", bridge): ...               # BridgePlugin attaches
 | Retry | Re-attempts every set-aside entry immediately while the deployment runs. Startup also retries set-aside entries. |
 | Rewind | Moves the consumer back to `offset` and replays every entry from there onward. Rewinding does not delete previously written data: facts no longer emitted by an updated mapping remain in the store. |
 
-**Why `Consumer` lives in `tinderbox.runtime`.** HTTP routes live in `tinderbox.rest` and the bridge lives in `tinderbox.bridge`. Both are surfaces, and surfaces cannot import one another (`tests/test_pieces.py`). Because `BridgePlugin` already depends on `Runtime`, it attaches itself there, and `RuntimeRoutes` queries `Runtime`—just as it does for parked turns—without coupling `Runtime` to `KnowledgeService`.
+**Why `Consumer` lives in `tinderbox.runtime`.** HTTP routes live in `tinderbox.rest` and the bridge lives in `tinderbox.bridge`. Both are surfaces, and surfaces cannot import one another (`tests/test_components.py`). Because `BridgePlugin` already depends on `Runtime`, it attaches itself there, and `RuntimeRoutes` queries `Runtime`—just as it does for parked turns—without coupling `Runtime` to `KnowledgeService`.
 
 **The dispatcher never waits for a consumer** ([decision 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). If future requirements demand delaying dispatch until a consumer reaches an offset, that gate would live here; it is not implemented.
 

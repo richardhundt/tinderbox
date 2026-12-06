@@ -20,7 +20,7 @@ No component makes protocol decisions from this store (decision 0002); it
 behaves like an application log rather than the host log. Runs can be pruned,
 and the backing file can be deleted while the deployment is stopped.
 
-This package sits at the piece layer, importing only the standard library and
+This package sits at the component layer, importing only the standard library and
 AG-UI event models. `Trajectories` is the storage port and `SqliteTrajectories`
 is its SQLite implementation. See `docs/trajectory.md` for storage rules.
 """

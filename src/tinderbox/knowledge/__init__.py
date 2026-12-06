@@ -20,8 +20,8 @@ as a JSON document. ``Store`` defines the persistence port and ``SqliteStore`` i
 the built-in SQLite implementation.
 
 Architecture:
-    Standalone piece; depends only on Pydantic and imports no other Tinderbox
-    piece. Has no knowledge of logs, principals, protocols, or HTTP.
+    Standalone component; depends only on Pydantic and imports no other Tinderbox
+    component. Has no knowledge of logs, principals, protocols, or HTTP.
 
 See ``docs/knowledge.md`` for rules, design decisions, and limits.
 """

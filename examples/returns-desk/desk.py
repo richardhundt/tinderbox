@@ -10,8 +10,8 @@ line for each return that says whether it is done.
 Stop the process at any moment and start it again with the same file: it
 goes on from the log.  It keeps nothing else.
 
-This file puts two pieces together, the log and the host, with flint-lang.
-The pieces do not know each other.
+This file puts two components together, the log and the host, with flint-lang.
+The components do not know each other.
 """
 
 from __future__ import annotations

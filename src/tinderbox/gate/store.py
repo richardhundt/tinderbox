@@ -4,7 +4,7 @@ Persists `(role, scope)` grant pairs and `(protocol, role)` declarations as
 opaque strings; role and scope semantics belong to `Gate`. All methods are
 synchronous and invoked by `Gate` off the event loop in a worker thread
 (`asyncio.to_thread`). Each store owns an exclusive database file that no other
-piece opens.
+component opens.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # Identity
 
-Authenticates principals, manages their role bindings, and issues and verifies JWT bearer tokens. Standalone piece: it imports neither the knowledge base nor the gate.
+Authenticates principals, manages their role bindings, and issues and verifies JWT bearer tokens. Standalone component: it imports neither the knowledge base nor the gate.
 
 ## Design scope
 

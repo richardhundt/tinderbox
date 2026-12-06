@@ -1,5 +1,5 @@
 """What the tests of the gate share: a protocol in two versions, and a
-gate.  Nothing of another piece is here."""
+gate.  Nothing of another component is here."""
 
 from __future__ import annotations
 

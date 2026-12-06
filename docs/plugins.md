@@ -46,7 +46,7 @@ class About(Plugin[AboutConfig]):
         await ctx.enter(ctx.get(RestApp).include(router))      # removed automatically on unmount
 ```
 
-**No core piece imports the kernel.** Each mountable package exposes its Firebox adapter at the service or surface layer—for example `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, and `tinderbox.runtime.ProtocolRuntime`. The underlying pieces (knowledge base, gate, identity, log, host, and actors) have no dependency on Firebox (`tests/test_pieces.py`).
+**No core component imports the kernel.** Each mountable package exposes its Firebox adapter at the service or surface layer—for example `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, and `tinderbox.runtime.ProtocolRuntime`. The underlying components (knowledge base, gate, identity, log, host, and actors) have no dependency on Firebox (`tests/test_components.py`).
 
 ## Registered plugin entry points
 
@@ -154,7 +154,7 @@ Kernel-level choices are documented in [kernel.md](https://github.com/richardhun
 
 | Choice | Rationale and trade-off |
 |---|---|
-| **Keep pieces free of kernel imports; place plugins at the service and surface layers.** | Each piece stays focused on one concern and remains usable standalone without Firebox. Trade-off: each mountable component needs a thin adapter plugin. |
+| **Keep components free of kernel imports; place plugins at the service and surface layers.** | Each component stays focused on one concern and remains usable standalone without Firebox. Trade-off: each mountable component needs a thin adapter plugin. |
 | **Build a custom kernel (`firebox`) with Python entry points instead of `pluggy`.** | `pluggy` offers hooks but lacks service dependency injection, mount ordering, and teardown lifecycles. Trade-off: maintaining the kernel package ourselves. |
 | **Treat Tinderbox plugins as static start-to-stop deployments in practice.** | Firebox 0.2.0+ supports hot-adding, removing, and replacing plugins with dependent remounting (as in Cordis; [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"), but most Tinderbox plugins predate hot reload. Trade-off: editing a deployment file still usually means restarting ("Known limits"). |
 | **Stop all tasks before unmounting any plugin** (2026-12-03; previously each task stopped when its own plugin unmounted). | Actor plugins mount after `runtime` and therefore unmounted while the dispatcher was still active, risking spurious dispatch failures and parked turns during shutdown. |

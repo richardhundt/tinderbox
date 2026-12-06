@@ -1,6 +1,6 @@
 """Core `KnowledgeService` composing `KnowledgeBase`, `Gate`, and `Identity`.
 
-Combines the three independent pieces without owning a store of its own or
+Combines the three independent components without owning a store of its own or
 depending on HTTP; transport surfaces such as `tinderbox.rest` forward caller
 inputs to this service and serialize its responses.
 
@@ -40,7 +40,7 @@ class RoleRemovedError(PermissionError):
 class KnowledgeService:
     """Composed knowledge base, gate, and identity service.
 
-    Works with any backing store implementations passed to the three pieces;
+    Works with any backing store implementations passed to the three components;
     `create` and `open` handle the standard directory layout with one SQLite
     file per store.
 
@@ -73,7 +73,7 @@ class KnowledgeService:
         """Create a new deployment in `directory` with `ontology`.
 
         Creates `directory` if it does not exist; otherwise it must be empty.
-        Initializes SQLite stores for all three pieces, loads `ontology` into
+        Initializes SQLite stores for all three components, loads `ontology` into
         the knowledge store, and writes a fresh signing secret to an owner-only
         file (`0600`).
 

@@ -26,15 +26,15 @@ class GatedKnowledge:
 
 ## Storage ports, backends, and contract tests
 
-Every stateful piece defines three components:
+Every stateful component defines three parts:
 
-| Component | Purpose | Example |
+| Part | Purpose | Example |
 |---|---|---|
 | Storage port | A `typing.Protocol` specifying store methods and their contracts | `GrantStore` in `gate/store.py` |
 | Built-in store | Single-file SQLite implementation with `create` and `open` classmethods | `SqliteGrantStore` in `gate/sqlite.py` |
 | Contract rules | Test functions taking an empty-store factory and asserting one rule each | `tests/gate/grant_rules.py` |
 
-- **Store methods are synchronous.** The owning piece runs store calls off the event loop via `asyncio.to_thread(store.method, ...)`.
+- **Store methods are synchronous.** The owning component runs store calls off the event loop via `asyncio.to_thread(store.method, ...)`.
 - **Stores do not interpret domain semantics.** They persist and query text, numbers, and JSON verbatim; validation and meaning belong above the store.
 - **SQLite stores stamp their files** with `APPLICATION_ID` (`PRAGMA application_id`) and `FORM` (`PRAGMA user_version`), rejecting files that do not match. Schema changes increment `FORM` with no backward-compatibility code for older formats.
 - **Each write is atomic:** one transaction, all or nothing.
@@ -59,7 +59,7 @@ class DecisionActor(ModelActor):
 ## Errors
 
 - **Custom exceptions use the `*Error` suffix:** `PermissionDeniedError`, `NotFoundError`, `SchemaViolationError`, `UnknownRoleError`, `InvalidTokenError`. Callers, retry policies, and HTTP error handlers match exception classes, never message strings.
-- **Subclass the matching built-in exception** so upper layers can handle categories without importing piece-specific classes: `PermissionError` for authorization failures, `LookupError` for missing resources, `ValueError` for invalid inputs or schema violations.
+- **Subclass the matching built-in exception** so upper layers can handle categories without importing component-specific classes: `PermissionError` for authorization failures, `LookupError` for missing resources, `ValueError` for invalid inputs or schema violations.
 - **Error messages state both what failed and what is required:** `no scope lets a caller read Order: it takes Order:read`.
 - **Raise at the point of detection and catch only where a layer can handle it.** Never swallow exceptions into `None` or a silent fallback.
 - **Do not type required parameters as optional.** Accept `X`, not `X | None` with runtime null checks later. Reserve `None` for genuine absence (for example, no role specified) or standard defaults (`settings=None`).
@@ -68,7 +68,7 @@ class DecisionActor(ModelActor):
 
 - Boundary payloads use Pydantic models with `extra="forbid"` so unknown fields are rejected rather than silently dropped.
 - Identifiers and value objects (`Ref`, `Link`) are frozen.
-- Internal piece records use lightweight `@dataclass(frozen=True)` types (such as `TurnName`, `StoredEvent`, and `TurnKey` tuples).
+- Internal component records use lightweight `@dataclass(frozen=True)` types (such as `TurnName`, `StoredEvent`, and `TurnKey` tuples).
 - Secrets never appear in `repr`, logs, or error messages (for example, `text: str = field(repr=False)` on `Token`). Stores persist only password/key hashes.
 
 ## Imports and typing
@@ -107,7 +107,7 @@ class WebServer(Plugin[WebServerConfig]):
 - Define a dedicated `PluginConfig` subclass for plugin settings. Never place secrets directly in config values; configure paths or environment variable names instead.
 - Register every resource with an undo hook via `ctx.enter`, `ctx.defer`, `ctx.provide`, or `ctx.spawn`.
 - Services that accept dynamic registrations expose context managers (`RestApp.include`, `Runtime.assign`, `Runtime.attach`) so unregistration is automatic on unmount.
-- Never place a plugin inside a piece package.
+- Never place a plugin inside a component package.
 
 ## Routes
 
@@ -140,7 +140,7 @@ def read(path: Where, start: From = 0) -> None:
 
 - **`main(arguments)` returns the process exit code:** `0` on success; `1` with a single-line error on stderr (`FileNotFoundError: no log at x`) for expected domain errors listed in `ERRORS`; `2` (from Typer) for CLI usage errors. Commands raise package exceptions directly, and tests call `main([...])`.
 - **Always set `pretty_exceptions_show_locals=False`.** Unhandled exception tracebacks with local variables can leak keys or tokens.
-- **Only `__main__.py` imports Typer,** and no other module imports `__main__`. Library users of a package—especially a piece—never depend on Typer. `tests/test_pieces.py` enforces this rule.
+- **Only `__main__.py` imports Typer,** and no other module imports `__main__`. Library users of a package—especially a component—never depend on Typer. `tests/test_components.py` enforces this rule.
 - **Package CLIs operate on local deployment files without a token.** A remote operations CLI talking over HTTP is separate (see "Not settled" below).
 
 ## Tests
@@ -153,7 +153,7 @@ async def test_gate_3_a_role_that_no_loaded_protocol_has_is_refused(gate: Gate) 
 
 - **Name tests after their rules:** include the rule number from the package doc and a sentence describing the invariant.
 - **Test real behavior, never mocks.** Use real stores in `tmp_path`, real compiled protocols, and FastAPI's real test client—no mocks or canned stand-ins.
-- **Test pieces in isolation.** `knowledge`, `gate`, and `identity` tests import no other pieces; `host` tests run over a real `SqliteLog`; cross-piece interactions are tested in the owning service's test suite.
+- **Test components in isolation.** `knowledge`, `gate`, and `identity` tests import no other components; `host` tests run over a real `SqliteLog`; cross-component interactions are tested in the owning service's test suite.
 - **Put shared test fixtures/data in named modules** (`shop_data.py`), not imported directly from `conftest.py`.
 - **Stay offline and deterministic:** no live model endpoints, no network access, and injected clocks for time-sensitive behavior.
 - **Never expose secrets:** assert on keys and tokens without printing them.
@@ -163,4 +163,4 @@ async def test_gate_3_a_role_that_no_loaded_protocol_has_is_refused(gate: Gate) 
 
 - **Formatter and line length.** No formatter is configured yet; statements stay on one line when that reads more clearly.
 - **`from conftest import` in `tests/actors`.** `test_form.py` and `test_counter.py` still import helpers from `conftest`; newer test directories use dedicated `*_data.py` modules.
-- **`tb` operations CLI and SDK.** Planned but not yet built: an extensible `tb` operations CLI (`tb serve`, `tb auth login` with stored tokens, and related remote operations) talking to the REST surface as a control plane. Implementation order is to build an HTTP client SDK first and implement the CLI on top of it. `tinderbox.sdk` will live in its own installable distribution inside this repository so callers can install it without pulling in server dependencies; it will depend only on `httpx` and Pydantic and import no other `tinderbox` package (making it a piece under the import rules). Open questions: whether `tinderbox.sdk` maintains its own models verified against the server's OpenAPI schema or shares server models, and how the server distribution will register `tb serve` via an entry point since it requires `firebox`.
+- **`tb` operations CLI and SDK.** Planned but not yet built: an extensible `tb` operations CLI (`tb serve`, `tb auth login` with stored tokens, and related remote operations) talking to the REST surface as a control plane. Implementation order is to build an HTTP client SDK first and implement the CLI on top of it. `tinderbox.sdk` will live in its own installable distribution inside this repository so callers can install it without pulling in server dependencies; it will depend only on `httpx` and Pydantic and import no other `tinderbox` package (making it a component under the import rules). Open questions: whether `tinderbox.sdk` maintains its own models verified against the server's OpenAPI schema or shares server models, and how the server distribution will register `tb serve` via an entry point since it requires `firebox`.

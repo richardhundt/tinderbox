@@ -24,7 +24,7 @@ The storage port is ``Log`` (``append``, ``read``, ``end``, ``wait``).
 ``SqliteLog`` is the built-in SQLite implementation. Contract rules are
 specified in ``docs/log.md`` and verified by ``tests/log/log_rules.py``.
 
-Layer: piece. Imports only the standard library (except the CLI entrypoint
+Layer: component. Imports only the standard library (except the CLI entrypoint
 ``tinderbox.log.__main__``, which imports Typer).
 """
 

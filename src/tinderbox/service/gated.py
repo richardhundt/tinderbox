@@ -4,7 +4,7 @@
     await view.get("Order", "O-1")          # allowed with Order:read
     await view.put("Order", {...})          # raises PermissionDeniedError without Order:write
 
-Bridges `Gate` and `Knowledge` without coupling either piece to the other:
+Bridges `Gate` and `Knowledge` without coupling either component to the other:
 `Gate` evaluates `noun:verb` rules, `Knowledge` performs storage operations,
 and this module maps each read and write operation to its required scopes.
 """

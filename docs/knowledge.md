@@ -4,7 +4,7 @@ Reads and writes typed entities and relationships against a persisted `Ontology`
 
 ## Scope
 
-The knowledge base provides a focused interface for storing and querying ontology-typed entities and relationships without projecting the ontology into DDL or per-type tables. It is agnostic to where the system's source of truth lives and has no event log, no journal, and no version history. It has no awareness of principals, roles, protocols, or HTTP, and its storage layer is cleanly replaceable without affecting the log or grant stores. Authorization, syncing from the host log, and history belong to separate pieces; `tinderbox.service` places the gate in front of it ([server.md](server.md)).
+The knowledge base provides a focused interface for storing and querying ontology-typed entities and relationships without projecting the ontology into DDL or per-type tables. It is agnostic to where the system's source of truth lives and has no event log, no journal, and no version history. It has no awareness of principals, roles, protocols, or HTTP, and its storage layer is cleanly replaceable without affecting the log or grant stores. Authorization, syncing from the host log, and history belong to separate components; `tinderbox.service` places the gate in front of it ([server.md](server.md)).
 
 ```python
 ontology = Ontology.model_validate({...})                         # platform ontology shape
@@ -134,7 +134,7 @@ An exact substring match scores `1.0`, while a query with typos matches with a l
 
 `SqliteStore` is the built-in SQLite backend. Regardless of the ontology, it uses a fixed schema of six tables: `entities`, `attributes`, `links`, an FTS5 virtual table `search` using the trigram tokenizer, a single-row `ontology` table, and a `marks` table. Each row in `attributes` stores the canonical JSON value alongside typed `text` and `number` comparison columns. Other database backends can implement the same `Store` protocol with their own storage layout.
 
-**Each store owns its database file exclusively.** Giving each store its own database file enforces clean storage isolation: no other piece opens the file, joins against its tables, or shares transactions with it.
+**Each store owns its database file exclusively.** Giving each store its own database file enforces clean storage isolation: no other component opens the file, joins against its tables, or shares transactions with it.
 
 `tests/knowledge/store_rules.py` defines the contract suite that every `Store` implementation must pass; `tests/knowledge/test_sqlite_store.py` runs it against `SqliteStore`.
 

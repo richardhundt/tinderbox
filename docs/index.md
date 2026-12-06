@@ -6,7 +6,7 @@ Tinderbox turns pure protocol definitions into working applications without heav
 
 <div class="tb-grid">
   <a class="tb-card" href="host/">
-    <span class="tb-card__label">Pieces · 7 Packages</span>
+    <span class="tb-card__label">Components · 7 Packages</span>
     <span class="tb-card__title">Core Primitives</span>
     <span class="tb-card__body">Durable log, enactment host, human &amp; LLM actors, knowledge base, gate RBAC, Argon2/JWT identity, and AG-UI trajectories.</span>
   </a>
@@ -72,9 +72,9 @@ python -m firebox run tinderbox.yml --strict --patch person.yml
 
 ## Architecture
 
-Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/test_pieces.py](../tests/test_pieces.py)). Nothing imports upward, and **pieces** never import each other—they couple only through small, documented data structures.
+Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/test_components.py](../tests/test_components.py)). Nothing imports upward, and **components** never import each other—they couple only through small, documented data structures.
 
-### Pieces (standalone, each owns at most one store)
+### Components (standalone, each owns at most one store)
 
 | Package | Responsibility | Reference |
 |---|---|---|
@@ -86,7 +86,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | <span class="tb-dot"></span>`tinderbox.identity` | Principals, Argon2 key hashes, role bindings, and stateless JWT tokens (`Identity`, `Tokens`, `PrincipalStore`, `SqlitePrincipalStore`). | [identity.md](identity.md) |
 | <span class="tb-dot"></span>`tinderbox.trajectory` | Sidecar store for per-turn AG-UI agent execution traces (`Trajectories`, `SqliteTrajectories`, `StoredEvent`). | [trajectory.md](trajectory.md) |
 
-### Services (compose pieces; own no store, know no HTTP)
+### Services (compose components; own no store, know no HTTP)
 
 | Package | Responsibility | Reference |
 |---|---|---|

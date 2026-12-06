@@ -1,6 +1,6 @@
 # The host
 
-`flint-lang`'s engine is pure: it evaluates a record and returns an outcome. The host persists those records over an append-only log. It is the second piece of Tinderbox, importing only `flint-lang` and the Python standard library; it accepts any log implementing `append` and `read` (matching its `Log` protocol) without importing `tinderbox.log`.
+`flint-lang`'s engine is pure: it evaluates a record and returns an outcome. The host persists those records over an append-only log. It is the second component of Tinderbox, importing only `flint-lang` and the Python standard library; it accepts any log implementing `append` and `read` (matching its `Log` protocol) without importing `tinderbox.log`.
 
 ## Overview
 
@@ -312,9 +312,9 @@ Each failed dispatch is also reported in `DispatchResult["failed"]` as a `Dispat
 | **The dispatcher tails the log rather than receiving callbacks from `Host`.** | Preserves "Everything runs by the log": the dispatcher is an ordinary log consumer and restarts cleanly. *Trade-off:* requires `read`, `end`, and `wait` (`FollowableLog`). |
 | **`run()` dispatches sequentially in log order.** | Keeps standalone host execution simple and deterministic. *Trade-off:* under `run()`, a slow actor blocks other roles; concurrent deployments use `pending()` with one task per dispatch (see "Single-flight dispatch"). |
 | **Single-flight granularity is one role in one enactment (`TurnKey`).** | Matches the dispatcher's existing turn key and allows two roles in the same enactment to work concurrently. *Alternative:* locking the entire enactment, which is simpler to reason about but slower. |
-| **`pending()` is pull-based rather than spawning callbacks/tasks.** | The host is a piece layer with no kernel dependency, so it cannot spawn tasks on the kernel's event bus. Letting the caller pull turns also gives the caller backpressure control. |
+| **`pending()` is pull-based rather than spawning callbacks/tasks.** | The host is a component layer with no kernel dependency, so it cannot spawn tasks on the kernel's event bus. Letting the caller pull turns also gives the caller backpressure control. |
 | **Engine-rejected transactions are reported and not retried.** | Retrying a malformed or refused transaction is an actor or operator decision. *Trade-off:* a role whose actor returns an invalid transaction waits until its record next changes. |
-| **Unclassified actor exceptions abort `run()` unless a `Fault` callback is registered.** | Fails loudly on bugs. When `fault` is provided (as the runtime does per actor plugin, `DISP-25`), the error isolates to that actor's plugin without crashing the runtime. Transient/permanent model errors are configured by the deployment so pieces stay decoupled. |
+| **Unclassified actor exceptions abort `run()` unless a `Fault` callback is registered.** | Fails loudly on bugs. When `fault` is provided (as the runtime does per actor plugin, `DISP-25`), the error isolates to that actor's plugin without crashing the runtime. Transient/permanent model errors are configured by the deployment so components stay decoupled. |
 | **Dispatcher-submitted messages carry `{"cause": n}` in `envelope`.** | Lets log readers trace which entry triggered each emitted message. |
 | **Scheduled retries live in dispatcher memory, not in the log.** | Only turns requiring operator intervention (parked turns) are persisted. *Trade-off:* retry attempt counts do not survive process restarts; a restarted dispatcher treats an unparked retry as attempt 1. |
 | **`Host` writes turn entries on behalf of `Dispatcher`.** | Preserves the single-writer invariant on the log (`HOST-12`). |

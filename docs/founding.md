@@ -131,9 +131,9 @@ Principles retained from platform experience: the log is primary and every other
 
 ## Open questions (in blocking order)
 
-1. **Package name and layout.** flint-lang uses distribution `flint` as a namespace package with no top-level module. Initially built on 2026-12-02 as `flint-lite` with one subpackage per piece under `flint_lite` (enforced by `tests/test_pieces.py`), then renamed the same day to distribution `tinderbox` with subpackages under `tinderbox` and no top-level module. Entry schemas use `host.entry/1` (without the project name) so renames never invalidate logs.
+1. **Package name and layout.** flint-lang uses distribution `flint` as a namespace package with no top-level module. Initially built on 2026-12-02 as `flint-lite` with one subpackage per component under `flint_lite` (enforced by `tests/test_components.py`), then renamed the same day to distribution `tinderbox` with subpackages under `tinderbox` and no top-level module. Entry schemas use `host.entry/1` (without the project name) so renames never invalidate logs.
 2. **One log or two.** Host entries and knowledge-base writes could be two independent streams connected by the bridge, or one combined log. **Settled 2026-12-02:** the knowledge base has no internal log—where source-of-truth lives is a broader system design question that the knowledge base does not own.
-3. **Schemas for entries, envelopes, and receipts.** These data contracts are the only coupling between pieces. Built on 2026-12-02 ([host.md](host.md)): `host.entry/1` contains `kind`, `role`, `seed`, and a flint-lang sent message; `envelope` is an opaque object stored unread by the host; receipts remain undesigned. A second schema, `host.turn/1`, records parked and released turns in the log (2026-12-02).
+3. **Schemas for entries, envelopes, and receipts.** These data contracts are the only coupling between components. Built on 2026-12-02 ([host.md](host.md)): `host.entry/1` contains `kind`, `role`, `seed`, and a flint-lang sent message; `envelope` is an opaque object stored unread by the host; receipts remain undesigned. A second schema, `host.turn/1`, records parked and released turns in the log (2026-12-02).
 4. **What an actor receives besides templates.** flint-lang's driver revealed that templates alone hide what a role previously sent. **Settled 2026-12-02:** an actor receives its role's record alongside enabled templates (chosen over templates-only and record-plus-ordered-messages). Because the host maintains per-role records containing only sent and received messages, the record exposes nothing the role has not seen. Implemented the same day as a `Turn` ([actors.md](actors.md)).
 5. **Declaring message-to-fact projections.** The platform used `project` blocks in charters, which flint-lang omitted.
 6. **Gate policy format** and whether the host shares it. **Design settled 2026-12-02:** protocol roles double as gate roles; grants pair `noun:verb` scopes with ontology types; the gate knows no principals (handled by an outer identity layer); it is purposefully scoped to working with protocols rather than acting as a general-purpose IAM system, with non-protocol scopes as a convenience. Own-data access was deferred because it leads toward row-level access control. **Built 2026-12-02** for the knowledge base; see "The gate, built" below and [gate.md](gate.md). Still open: sharing the format for host submit permissions, and own-data access. **The outer principal layer was also built 2026-12-02:** [identity.md](identity.md), behind the knowledge server ([server.md](server.md)).
@@ -200,7 +200,7 @@ Rules, entry schema, choices, and limits live in [host.md](host.md).
 
 **Proposed flint-lang improvement (not made there).** The host computes a message's enactment key by combining three unspecified reference functions. Adding a single function there ("the enactment of this message") would provide a cleaner seam (raised rather than changed per tripwire 7).
 
-**Lines.** 518 source (`host`), 178 example, 568 tests, 119 `host.md`, +1 line in `tests/test_pieces.py`. Nothing removed.
+**Lines.** 518 source (`host`), 178 example, 568 tests, 119 `host.md`, +1 line in `tests/test_components.py`. Nothing removed.
 
 ## The actors, in part (2026-12-02)
 
@@ -345,7 +345,7 @@ Design decisions live in [gate.md](gate.md): protocol roles double as gate roles
 
 **What was built.** Package `tinderbox.gate`: `Scopes` (checks whether an action is permitted on a noun); `Gate` (tracks active protocol roles and their granted scopes); `GrantStore` port and `SqliteGrantStore` (one table in its own file); and `Gated` (wraps a knowledge base behind scope checks with the same methods).
 
-**Tripwire 2 check (no violation).** `Gated` wraps another piece without importing it, relying only on the knowledge base's data shape (`KnowledgeBase` and `Gated` satisfy the same interface without importing each other). The trade-off (documented in [gate.md](gate.md)) is `Any` typing on pass-through values.
+**Tripwire 2 check (no violation).** `Gated` wraps another component without importing it, relying only on the knowledge base's data shape (`KnowledgeBase` and `Gated` satisfy the same interface without importing each other). The trade-off (documented in [gate.md](gate.md)) is `Any` typing on pass-through values.
 
 **Verification.** 190 tests total (~11 s); pyright clean. 25 new tests covering SCOPE-1–3, GATE-1–7, GRANT-1–5, and VIEW-1–9. Of 26 mutation checks, 24 failed tests immediately, one was a no-op (re-writing an identical grant), and one uncovered a missing assertion (now added). No model or network calls.
 
@@ -366,15 +366,15 @@ Built a standalone knowledge database with persistent ontology storage, an authe
 | `tinderbox.knowledge`'s own FastAPI app taking a `view` | Removed as insufficient and insecure as a standalone HTTP layer; all routes live in the HTTP surface behind bearer tokens. |
 | Random opaque tokens in a store and JSON login (avoiding a JWT dependency) | Rebuilt on FastAPI's standard OAuth2 + JWT building blocks (`OAuth2PasswordBearer`, `OAuth2PasswordRequestForm`, PyJWT, and pwdlib). |
 
-**Tripwire 2 restated.** Three package tiers: *pieces* import no other Tinderbox package and own their stores; *services* compose pieces without owning stores or knowing HTTP; *surfaces* expose services to callers without business logic. No upward imports (`PRINCIPLES.md` and `tests/test_pieces.py` enforce this).
+**Tripwire 2 restated.** Three package tiers: *components* import no other Tinderbox package and own their stores; *services* compose components without owning stores or knowing HTTP; *surfaces* expose services to callers without business logic. No upward imports (`PRINCIPLES.md` and `tests/test_components.py` enforce this).
 
 **What was built.**
 
 | Package | Tier | Summary |
 |---|---|---|
-| `tinderbox.knowledge` | Piece | Updated: stores ontology persistently, loads it via `KnowledgeBase(store)`, supports safe `replace`, HTTP module removed. |
-| `tinderbox.gate` | Piece | Updated: persists loaded protocol roles; `Gated` view removed. |
-| `tinderbox.identity` | Piece (new) | Principals with Argon2-hashed keys, role assignments, and per-role JWT tokens. |
+| `tinderbox.knowledge` | Component | Updated: stores ontology persistently, loads it via `KnowledgeBase(store)`, supports safe `replace`, HTTP module removed. |
+| `tinderbox.gate` | Component | Updated: persists loaded protocol roles; `Gated` view removed. |
+| `tinderbox.identity` | Component (new) | Principals with Argon2-hashed keys, role assignments, and per-role JWT tokens. |
 | `tinderbox.service` | Service (new) | `KnowledgeService`, `GatedKnowledge`, admin actions behind three reserved nouns, single-directory deployment helper, and operator CLI. |
 | `tinderbox.rest` | Surface (new) | FastAPI dependencies, three routers, error handlers, lifespan-wired app, and `python -m tinderbox.rest`. |
 
@@ -392,7 +392,7 @@ Built a Cordis-inspired plugin kernel with YAML configuration modeled on Cordis'
 
 **What was built.** Package `tinderbox.kernel`: `Plugin` (`needs`, `provides`, typed config, `mount`); `Context` (`get`, `provide`, `enter`, `defer`, `spawn`, all reverted on unmount); `Kernel` (resolves mount order upfront and unmounts in reverse); YAML deployment loader with ID-keyed patches; `python -m tinderbox.kernel plan` and `run`. Added plugins `knowledge-server`, `rest`, and `webserver` registered via entry points, `RestApp` for plugin route registration, and `examples/knowledge-server/` demonstrating a custom plugin.
 
-**Key design points.** Pieces never import the kernel; Tinderbox builds its own kernel using entry points rather than `pluggy` (verified `pluggy` 1.7.0 lacks service injection, dependency ordering, teardown undo, and async support). Pre-send/pre-receive hooks in the host for signing/verification remained unbuilt.
+**Key design points.** Components never import the kernel; Tinderbox builds its own kernel using entry points rather than `pluggy` (verified `pluggy` 1.7.0 lacks service injection, dependency ordering, teardown undo, and async support). Pre-send/pre-receive hooks in the host for signing/verification remained unbuilt.
 
 **Verification.** 238 tests total (~16 s); pyright clean. 19 new tests covering KERNEL-1–8, CONFIG-1–7, and PLUGIN-1–4 (two serving over a local port). Of 35 mutation checks, 33 failed immediately and two received new assertions; two others initially hung because they deleted shutdown calls.
 
@@ -418,7 +418,7 @@ Bridged the protocol and knowledge halves with a read-only agent toolset.
 
 Wired log, host, and actors into the plugin kernel via a dedicated runtime service.
 
-**What was built.** `tinderbox.runtime`, Tinderbox's second service: `Runtime` creates a `Host` over a log for all configured protocol roles, registers role actors (`assign`), and runs `Dispatcher` until stopped; `Toolsets` manages tools offered to roles. Leaves the three underlying pieces untouched and owns no store. Added plugins `sqlite-log`, `runtime`, `RoleActor` plugins (`function`, `agent`, `decision`), and `knowledge-tools` (in `tinderbox.tools`). Added offline operator CLI commands `python -m tinderbox.runtime parked` and `release`. Added `examples/returns-desk/tinderbox.yml` and `deployment.py`. Rules live in [runtime.md](runtime.md).
+**What was built.** `tinderbox.runtime`, Tinderbox's second service: `Runtime` creates a `Host` over a log for all configured protocol roles, registers role actors (`assign`), and runs `Dispatcher` until stopped; `Toolsets` manages tools offered to roles. Leaves the three underlying components untouched and owns no store. Added plugins `sqlite-log`, `runtime`, `RoleActor` plugins (`function`, `agent`, `decision`), and `knowledge-tools` (in `tinderbox.tools`). Added offline operator CLI commands `python -m tinderbox.runtime parked` and `release`. Added `examples/returns-desk/tinderbox.yml` and `deployment.py`. Rules live in [runtime.md](runtime.md).
 
 **Kernel improvements.** Stopping now terminates all plugin tasks before unmounting any plugin (previously tasks stopped per-plugin, unmounting actor plugins while the dispatcher was still running). Also added `ctx.ready` (invoked after all plugins mount and before tasks start), base-class config type inference, `member("module:name")` config resolution, and plugin log output in `run` (documented under "Changed on 2026-12-03" in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)).
 
@@ -480,7 +480,7 @@ Migrated all six executable packages (`log`, `kernel`, `identity`, `service`, `r
 
 **Caller-visible changes.** Help output and usage errors (exit code 2) now come from Typer; business-logic refusals remain a single stderr line with exit code 1.
 
-**Safeguards.** Set `pretty_exceptions_show_locals=False` on every Typer app so unhandled tracebacks never leak keys or secrets. Restricted Typer imports strictly to `__main__.py` so library packages keep their minimal dependency sets (enforced by `tests/test_pieces.py`).
+**Safeguards.** Set `pretty_exceptions_show_locals=False` on every Typer app so unhandled tracebacks never leak keys or secrets. Restricted Typer imports strictly to `__main__.py` so library packages keep their minimal dependency sets (enforced by `tests/test_components.py`).
 
 **Implementation note.** Typer 0.29 bundles its own Click exception types, so `main` lets Typer exit naturally and captures the exit code.
 
@@ -488,7 +488,7 @@ Migrated all six executable packages (`log`, `kernel`, `identity`, `service`, `r
 
 **Dependencies added.** `typer` (MIT), bringing `rich` (MIT) and `shellingham` (ISC).
 
-**Future direction (not yet built).** Build a standalone client SDK (`tinderbox.sdk`, structured as an independently installable piece under the `tinderbox` namespace) wrapping the HTTP surface, then build an extensible `tb` control-plane CLI (`tb serve`, `tb auth login`, etc.) on top of the SDK. Current CLIs operate offline on local files; `tb` will talk to running servers.
+**Future direction (not yet built).** Build a standalone client SDK (`tinderbox.sdk`, structured as an independently installable component under the `tinderbox` namespace) wrapping the HTTP surface, then build an extensible `tb` control-plane CLI (`tb serve`, `tb auth login`, etc.) on top of the SDK. Current CLIs operate offline on local files; `tb` will talk to running servers.
 
 ## The bridge, shaped (2026-12-03)
 
@@ -521,7 +521,7 @@ Completed step 6 of the order of work and the final component of the initial arc
 
 Exposed the bridge's `position()`, `retry()`, and `rewind()` operations over HTTP.
 
-**Architectural boundary.** `tinderbox.rest` and `tinderbox.bridge` are both surfaces, and surfaces cannot import each other (`tests/test_pieces.py`). To preserve the layer rule, defined a `Consumer` port in `tinderbox.runtime` (matching Kafka's terminology for a reader managing its own offset) that the bridge attaches to and the REST surface queries.
+**Architectural boundary.** `tinderbox.rest` and `tinderbox.bridge` are both surfaces, and surfaces cannot import each other (`tests/test_components.py`). To preserve the layer rule, defined a `Consumer` port in `tinderbox.runtime` (matching Kafka's terminology for a reader managing its own offset) that the bridge attaches to and the REST surface queries.
 
 **What was built.** In `tinderbox.runtime`: `Consumer` port (`position`, `retry`, `rewind`), `Runtime.attach(name, consumer)`, and operator methods `Operating.consumers()`, `retry(name)`, and `rewind(name, offset)`. In `tinderbox.rest` (under `runtime-routes`): `GET /consumers`, `POST /consumers/{name}/retry`, and `POST /consumers/{name}/rewind`. The `bridge` plugin attaches its `Bridge` under its entry ID without changing `Bridge` itself. Rules CONSUMER-1–4 live in [runtime.md](runtime.md), "The consumers of the log".
 
@@ -644,7 +644,7 @@ Resolved the seven non-decision notes:
 
 **Two open notes deferred:** 009 (entity IDs containing `/` fail `GET /entities/{type}/{id}` — either accept `{id:path}` or document querying via list) and 012/003 (single-enactment UI reads the whole log from offset 0 because SSE has no filter and `GET /record` only returns one role's record).
 
-**Verification.** 25 tests (`tests/kernel`, `tests/test_primitives.py`, `tests/test_pieces.py`); pyright clean; verified batch doc example against Pydantic models. Zero source lines changed; +8 lines in CONFIG-2 test and +47 lines in `test_primitives.py`.
+**Verification.** 25 tests (`tests/kernel`, `tests/test_primitives.py`, `tests/test_components.py`); pyright clean; verified batch doc example against Pydantic models. Zero source lines changed; +8 lines in CONFIG-2 test and +47 lines in `test_primitives.py`.
 
 ## Entity IDs as path parameters (2026-12-04)
 
@@ -670,7 +670,7 @@ Following Kindling notes 012 and 003, task history has two distinct halves—the
 - **Storage boundary.** Trajectories live beside the log in a plugin keyed by turn rather than inside the log, treating them as telemetry/logging rather than event sourcing. Recorded in [ADR 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md) alongside the trade-off that this store cannot be rebuilt from the log.
 - **Retention.** Configurable retention setting, defaulting to indefinite retention so trajectories can serve as episodic memory unless pruned.
 
-**What was built ([trajectory.md](trajectory.md)).** New piece `tinderbox.trajectory`: turn identifiers, per-dispatch runs, and a SQLite store of AG-UI events. `AgentActor` notifies an observer on every model request, response, and tool call (AGENT-15); `Runtime.observe` broadcasts dispatch outcomes; `Recorder` persists runs tagged with `cause`, `attempt`, and resulting log `offset` for exact correlation with the log. Added plugins `trajectory` and `trajectory-routes` behind scope `trajectory.events:read`. Rules TRAJ-1–13.
+**What was built ([trajectory.md](trajectory.md)).** New component `tinderbox.trajectory`: turn identifiers, per-dispatch runs, and a SQLite store of AG-UI events. `AgentActor` notifies an observer on every model request, response, and tool call (AGENT-15); `Runtime.observe` broadcasts dispatch outcomes; `Recorder` persists runs tagged with `cause`, `attempt`, and resulting log `offset` for exact correlation with the log. Added plugins `trajectory` and `trajectory-routes` behind scope `trajectory.events:read`. Rules TRAJ-1–13.
 
 | Design choice | Rationale and trade-off |
 |---|---|
@@ -689,7 +689,7 @@ Following Kindling notes 012 and 003, task history has two distinct halves—the
 
 Surveying Cordis's signaling primitives (broadcast events, bail events, `next()` middleware waterfalls, service replacement, and scopes) highlighted that Tinderbox's kernel lacked them: services were registered strictly by type (`Clash` on duplicates), individual services exposed custom registration methods (`Runtime.tell`, `attach`, `observe`, `Toolsets.offer`, `RestApp.include`, `Gate.own`), and nothing swapped at runtime.
 
-Rather than restricting kernel capabilities out of concern that middleware could alter protocol dispatch behaviour, the architecture separates kernel flexibility from Tinderbox's own discipline: the kernel exposes general interception mechanisms for downstream applications that need them (leaving operators accountable for plugins they install), while Tinderbox's own components abstain from interception. Added principle 13 ("the kernel offers; Tinderbox's own pieces abstain"), scoped tripwires 2 and 3 specifically to Tinderbox's own code, and added tripwire 9 (checking whether any Tinderbox component relies on interception to work). Passive listening (bridge, trajectory recorder) is not interception; Tinderbox's only remaining tripwire-2 exception is the `session` plugin's cross-site cookie check.
+Rather than restricting kernel capabilities out of concern that middleware could alter protocol dispatch behaviour, the architecture separates kernel flexibility from Tinderbox's own discipline: the kernel exposes general interception mechanisms for downstream applications that need them (leaving operators accountable for plugins they install), while Tinderbox's own components abstain from interception. Added principle 13 ("the kernel offers; Tinderbox's own components abstain"), scoped tripwires 2 and 3 specifically to Tinderbox's own code, and added tripwire 9 (checking whether any Tinderbox component relies on interception to work). Passive listening (bridge, trajectory recorder) is not interception; Tinderbox's only remaining tripwire-2 exception is the `session` plugin's cross-site cookie check.
 
 ## Kernel events and consolidated signaling (2026-12-04)
 
@@ -748,9 +748,9 @@ Addressed two gaps in the event system: lack of startup visibility into register
 
 ## Target audience and plugin groups in the kernel (2026-12-04)
 
-**Target audience and mechanism vs. policy.** Omitting built-in multi-tenancy keeps Tinderbox's core pieces simple, but should not prevent downstream deployments from building multi-tenancy via plugins. Tinderbox targets teams assembling bespoke agentic business-process systems (e.g., e-commerce, finance, or insurance) from composable Cordis-style building blocks with minimal engineering overhead. Kindling validates this experience, but is not the only target use case.
+**Target audience and mechanism vs. policy.** Omitting built-in multi-tenancy keeps Tinderbox's core components simple, but should not prevent downstream deployments from building multi-tenancy via plugins. Tinderbox targets teams assembling bespoke agentic business-process systems (e.g., e-commerce, finance, or insurance) from composable Cordis-style building blocks with minimal engineering overhead. Kindling validates this experience, but is not the only target use case.
 
-Kernel features are therefore judged by whether downstream deployments can build capabilities without modifying Tinderbox, not solely by whether Tinderbox itself uses them. Updated principles 9 and 10 to "no tenants of Tinderbox's own" and "lite pieces, a general kernel".
+Kernel features are therefore judged by whether downstream deployments can build capabilities without modifying Tinderbox, not solely by whether Tinderbox itself uses them. Updated principles 9 and 10 to "no tenants of Tinderbox's own" and "lite components, a general kernel".
 
 **What was built ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"; KERNEL-17–21, ROLE-12).** Plugins mount child plugin trees via `ctx.group(plugins)`, with `Kernel` as the root group. Services resolve in the current group or ancestors (with logged shadowing), sibling groups stay isolated, and events travel both up and down the tree. Added the `group` plugin mounting inline or included YAML entry lists.
 
@@ -795,7 +795,7 @@ Because the plugin kernel is general-purpose beyond Tinderbox, hoisted it into i
 | Single `firebox.plugins` entry-point group | Plugin authors target one group; trade-off is shared short-name namespace across apps in the same venv. |
 | Unchanged deployment filenames | Loader derives patch filenames from the root filename, so Tinderbox keeps `tinderbox.yml` while firebox examples use `firebox.yml`. |
 | Preserved rule IDs (KERNEL-1–21, CONFIG-1–7) | Keeps existing cross-references valid; firebox's doc temporarily still mentions Tinderbox plugins (noted at its top). |
-| Firebox is external; pieces never import it | `tests/test_pieces.py` restricts firebox imports to services/surfaces; firebox tests assert zero Tinderbox imports. |
+| Firebox is external; components never import it | `tests/test_components.py` restricts firebox imports to services/surfaces; firebox tests assert zero Tinderbox imports. |
 
 **Remaining work:** PyPI publishing (installed via `--no-deps` until published) and splitting Tinderbox-specific docs out of `firebox/docs/kernel.md`.
 

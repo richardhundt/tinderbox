@@ -13,8 +13,8 @@
     view = await service.for_role(claims.role)                    # role-scoped Knowledge view
     await view.find("Order")
 
-Layer boundary: service (not a piece). A piece owns a single concern and its
-own store without importing other pieces; a service composes pieces without
+Layer boundary: service (not a component). A component owns a single concern and its
+own store without importing other components; a service composes components without
 adding a store of its own, contributing only the integration glue
 (`GatedKnowledge` maps knowledge-base operations to gate scopes).
 

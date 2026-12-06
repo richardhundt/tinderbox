@@ -4,7 +4,7 @@
     with runtime.assign("Refund/support", support):
         await runtime.run()  # dispatches due turns from the log until stop()
 
-This package sits at the service layer. It composes three underlying pieces—the
+This package sits at the service layer. It composes three underlying components—the
 log, the host, and the actors—without modifying any of them. It mounts the host
 on the log, binds roles to actors, and drives actor dispatch. It owns no
 private store and has no HTTP dependency.

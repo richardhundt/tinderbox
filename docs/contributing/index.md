@@ -49,7 +49,7 @@ pyright --pythonpath _venv/bin/python src tests examples       # must report zer
 
 1. **Check scope and placement.** [project-intent.md](project-intent.md) defines what belongs in the core versus an extension. Reuse an existing primitive if one already covers the need.
 2. **Classify primitive impact.** Using the labels in [primitives.yaml](architecture/primitives.yaml), determine whether the change *composes* existing primitives without altering them, *extends* a primitive's behavior, shape, or contract, or *adds* a new primitive.
-3. **Identify the package tier.** Every package is a piece, a service, or a surface ([architecture.md](architecture.md)), which determines what it may import.
+3. **Identify the package tier.** Every package is a component, a service, or a surface ([architecture.md](architecture.md)), which determines what it may import.
 4. **Check the tripwires.** Review the tripwire questions at the end of [PRINCIPLES.md](../../PRINCIPLES.md). If any answer is "yes", resolve the architectural question with maintainers before implementing.
 5. **Separate decisions from implementation.** Resolve open design questions explicitly rather than deciding them implicitly in code. Record architectural rejections as ADRs in [decisions/](decisions/index.md).
 
@@ -60,7 +60,7 @@ pyright --pythonpath _venv/bin/python src tests examples       # must report zer
 | Package behavior | A numbered rule in the package's doc and a test containing that rule number in its name. Modified rules keep their numbers; removed rules are deleted from both doc and tests. |
 | Storage port | A contract test in the port's rules module (`log_rules.py`, `store_rules.py`, `grant_rules.py`, `principal_rules.py`, `state_rules.py`) so every backend is verified against it. |
 | Store schema | Bump `FORM` in the store. Do not add migration or backward-compatibility branches: rebuild the store from scratch. |
-| Package imports | Update the corresponding allowlist entry in `tests/test_pieces.py` intentionally. |
+| Package imports | Update the corresponding allowlist entry in `tests/test_components.py` intentionally. |
 | New or reshaped primitive | Update [architecture/primitives.yaml](architecture/primitives.yaml) in the same change. Routine feature work does not edit this file. |
 | Dependencies | Add the dependency to `pyproject.toml`, verify it is not GPL-licensed, and record the license in the change notes. |
 | Open design choice | Record the rationale and trade-offs in the package's doc. |
@@ -72,10 +72,10 @@ Verify test coverage by mutation-checking your change: revert each new behavior 
 
 **Another database backend.** Implement the target storage port (`Log`, `Store`, `GrantStore`, `PrincipalStore`, `StateStore`, or `Trajectories`). Add a test module that runs the port's contract rules against the new backend (following `test_sqlite_store.py`). Services compose over ports, so no service code needs to change.
 
-**A piece.** Create a package under `src/tinderbox/` with a single concern, a storage port if it persists state, and a specification under `docs/`. A piece imports no other `tinderbox` package. Register it in `PIECES` in `tests/test_pieces.py`.
+**A component.** Create a package under `src/tinderbox/` with a single concern, a storage port if it persists state, and a specification under `docs/`. A component imports no other `tinderbox` package. Register it in `COMPONENTS` in `tests/test_components.py`.
 
 **An HTTP route.** Add the route in `tinderbox.rest` using an authentication dependency from `tinderbox.rest.deps` (`ScopedKnowledge`, `Admin`, `Caller`, `RoleDep`, `OperatorDep`, or `Watcher`). Routes forward request data and return the service's result. Authorization and validation failures are raised in the service; add any new exception class to `STATUS` in `tinderbox.rest.errors`.
 
-**A plugin.** Subclass `Plugin` with `needs`, `provides`, a `PluginConfig`, and `mount` inside a service, a surface, or an external package. Reference it in a deployment YAML file via a `firebox.plugins` entry point or `module:Class`. Register all resources through `Context` so they are torn down cleanly on unmount ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)). Never put a plugin inside a piece; mountable packages define their plugins in an adjacent service or surface.
+**A plugin.** Subclass `Plugin` with `needs`, `provides`, a `PluginConfig`, and `mount` inside a service, a surface, or an external package. Reference it in a deployment YAML file via a `firebox.plugins` entry point or `module:Class`. Register all resources through `Context` so they are torn down cleanly on unmount ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)). Never put a plugin inside a component; mountable packages define their plugins in an adjacent service or surface.
 
 **A scope or authorization rule.** Enforce scopes in the service layer only: `GatedKnowledge` and `GatedAdministration` for the knowledge service, and `OperatorClient` for runtime operations.

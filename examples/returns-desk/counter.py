@@ -8,7 +8,7 @@ the person posts is a transaction; the engine decides, and the page shows
 its answer when it is not ``accepted``.  After an accepted message the
 other roles are asked as the log says.
 
-It is an example and not a piece: it has no sign-in, and whoever opens the
+It is an example and not a component: it has no sign-in, and whoever opens the
 page is the role.  It puts the log, the host and the actors together.
 """
 

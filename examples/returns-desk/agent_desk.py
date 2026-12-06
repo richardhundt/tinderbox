@@ -26,9 +26,9 @@ That is in the log: start again with the same file and the turn is still
 parked.  ``--release`` has each parked turn asked again.
 
 The model is Pydantic AI's, for an endpoint that speaks OpenAI's chat
-completions.  This file puts three pieces together: the log, the host and
+completions.  This file puts three components together: the log, the host and
 the actors; with ``--knowledge``, the knowledge service and its tools as
-well.  The pieces do not know each other.
+well.  The components do not know each other.
 """
 
 from __future__ import annotations

@@ -35,7 +35,7 @@ and re-enable one with ``dispatcher.release(...)``.
 Full API contracts, entry schemas, and invariants are documented in
 ``docs/host.md``.
 
-Layer: piece. Imports ``flint-lang`` and the standard library only. Does not
+Layer: component. Imports ``flint-lang`` and the standard library only. Does not
 import ``tinderbox.log``; accepts any log implementing ``append`` and ``read``.
 """
 

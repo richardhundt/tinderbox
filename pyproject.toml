@@ -67,7 +67,7 @@ mcp = [
 ]
 
 # jsonschema is for the tests only: they hold the schema of a model's answer
-# to what the reader of the answer takes.  No piece runs a schema.  httpx is
+# to what the reader of the answer takes.  No component runs a schema.  httpx is
 # what FastAPI's test client speaks through.
 test = [
   "httpx>=0.27",
@@ -84,8 +84,8 @@ test = [
 Repository = "https://github.com/richardhundt/tinderbox"
 Documentation = "https://richardhundt.github.io/tinderbox/"
 
-# `tinderbox` has no module at the top.  Each package under it is a piece,
-# a service or a surface, and none imports upward (tests/test_pieces.py).
+# `tinderbox` has no module at the top.  Each package under it is a component,
+# a service or a surface, and none imports upward (tests/test_components.py).
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = true

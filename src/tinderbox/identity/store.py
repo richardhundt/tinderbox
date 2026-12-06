@@ -4,7 +4,7 @@ Persists principal key hashes and role bindings as strings. The store never
 sees plaintext keys, stores no tokens, and treats roles as opaque strings. All
 methods are synchronous and invoked by `Identity` off the event loop in a
 worker thread (`asyncio.to_thread`). Each store owns an exclusive database file
-that no other piece opens.
+that no other component opens.
 """
 
 from __future__ import annotations

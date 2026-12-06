@@ -33,21 +33,21 @@ async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_
     with KnowledgeService.open(where) as again:
         # Nothing is handed over: the ontology is the store's, and the secret is the directory's.
         assert again.knowledge.ontology == ontology and (await again.claims(token.text)).principal == "loader"
-        # The gate has the entity types as its nouns, and is told of the nouns that are the three pieces' own.
+        # The gate has the entity types as its nouns, and is told of the nouns that are the three components' own.
         assert again.gate.nouns == {"Customer", "Order", "Ticket"} and again.gate.owned == OWNED
         assert OWNED == {"knowledge": {"ontology", "marks"}, "gate": {"grants"}, "identity": {"principals"}}
     with pytest.raises(FileExistsError, match="is not empty"):
         KnowledgeService.create(where, ontology)
     with pytest.raises(FileNotFoundError, match="is no deployment"):
         KnowledgeService.open(tmp_path)
-    # An entity type can have any name: a piece's own noun has its piece before a dot, and the label of a type has no dot.
+    # An entity type can have any name: a component's own noun has its component before a dot, and the label of a type has no dot.
     same = {"entity_types": [{"label": "grants", "properties": [{"name": "id", "identity": True}]}]}
     with KnowledgeService.create(tmp_path / "other", Ontology.model_validate(same)) as other:
         await other.administration.grant("loader", "grants:read")
         assert (await other.scopes("loader")).allows("read", "grants") and not (await other.scopes("loader")).allows("read", "gate.grants")
         await other.administration.grant("loader", "gate.grants:read")
         assert (await other.scopes("loader")).allows("read", "gate.grants")
-        # A noun of a piece that the gate was told of is one that the piece has; of another owner it is not checked.
+        # A noun of a component that the gate was told of is one that the component has; of another owner it is not checked.
         with pytest.raises(UnknownNounError, match="'gate.grant' of 'gate.grant:read' is not a noun of 'gate': it has grants"):
             await other.administration.grant("loader", "gate.grant:read")
         with pytest.raises(UnknownNounError, match="'knowledge.mark' of 'knowledge.mark:write' is not a noun of 'knowledge': it has marks, ontology"):
@@ -182,7 +182,7 @@ async def test_service_6_a_protocol_is_loaded_with_its_verdict_and_a_role_is_one
         assert isinstance(gone.value, PermissionError)
 
 
-async def test_service_7_a_service_is_made_from_the_pieces_whatever_their_stores_are(tmp_path: Path) -> None:
+async def test_service_7_a_service_is_made_from_the_components_whatever_their_stores_are(tmp_path: Path) -> None:
     with SqliteStore.create(tmp_path / "a.db") as knowledge, SqliteGrantStore.create(tmp_path / "b.db") as grants, SqlitePrincipalStore.create(tmp_path / "c.db") as principals:
         made = KnowledgeService(
             KnowledgeBase.create(knowledge, Ontology.model_validate(SHOP)),
