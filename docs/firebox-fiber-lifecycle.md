@@ -1,57 +1,59 @@
-# Shape: firebox's lifecycle as a state machine for each plugin (G1 with G2)
+# Design note: per-plugin fiber state machine (G1 with G2)
 
-**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("start with G1 and G2"), and built the same day on his "Yes, build it". It is released as firebox 0.4.0 (commit `bde69bc`, on PyPI), and Tinderbox requires `firebox>=0.4`. Firebox's rules KERNEL-40 to KERNEL-43 and CONFIG-10 are new, and KERNEL-2, KERNEL-5 and KERNEL-9 changed.
+**Status, 2026-12-05:** designed and implemented for G1 and G2, and released in firebox 0.4.0 (commit `bde69bc`, on PyPI); Tinderbox now requires `firebox>=0.4`. Firebox added rules KERNEL-40 through KERNEL-43 and CONFIG-10, and updated KERNEL-2, KERNEL-5, and KERNEL-9.
 
-What was built differs from the shape below in seven places:
+The final implementation differs from the design below in seven places:
 
-- **A stop unmounts one plugin after another,** in the reverse of the order of mounting, and not side by side. It is one of the orders that the calculus allows, and it keeps a stop's order the same from run to run.
-- **A change returns when every plugin that was at rest when the call was made is at rest again.** The shape said "when the kernel is quiet", which would have made a call wait for an unrelated slow `mount`. `Kernel.quiet()` is the wait for the whole kernel.
-- **`Kernel.start(strict=True)` exists,** beside `run(strict=True)`, and strictness is checked before any task starts: a strict start that fails has run nothing. Its error's cause is the first plugin's own error.
-- **`add` and `apply` no longer raise `Cycle`.** Plugins that need each other in a circle are added and stay inactive, as at a start.
-- **`PluginChanged` is fired for `loading` and `unloading` too,** so a listener sees each state.
-- **Which group a service is read from follows the declarations.** A group whose plugin declares a service never reads the one above while its own provider is not mounted. With plugins mounted side by side, the older rule ("whichever is mounted") would have made a plugin mount against the service above and again against its own.
-- **The log line "provides X for its group, in place of the one above"** follows the declarations as well, for the same reason.
+- **Shutdown unmounts plugins sequentially,** in reverse mount order, rather than concurrently. The calculus allows any valid topological order, and sequential teardown keeps shutdown ordering deterministic across runs.
+- **Mutations return once every plugin that was idle when the call began is idle again.** The original design said "when the kernel is quiet", which would have forced unrelated calls to wait for a slow `mount`. `Kernel.quiet()` remains available to wait for the entire kernel.
+- **`Kernel.start(strict=True)` exists alongside `run(strict=True)`,** and strictness is checked before any task starts so a failing strict start runs nothing. Its raised error chains the first failing plugin's exception as its cause.
+- **`add` and `apply` no longer raise `Cycle`.** Mutually dependent plugins are added and stay inactive, matching startup behaviour.
+- **`PluginChanged` fires for `loading` and `unloading` as well,** so listeners observe every state transition.
+- **Group service resolution follows `provides` declarations.** A group with a plugin declaring a service never falls back to a parent group's provider while its own provider is unmounted. Under concurrent mounting, the older rule ("whichever is mounted") would have mounted a plugin against the parent's service and immediately remounted it against the group's own.
+- **The log line `"provides X for its group, in place of the one above"`** likewise follows declarations, for the same reason.
 
-Tinderbox runs on it: 15 of its tests expected a wrong deployment to refuse to start, and they now make a strict start. Kindling shows the two new states.
+Tinderbox runs on 0.4.0: 15 of its tests expected invalid deployments to fail startup and were updated to use a strict start. Kindling displays the two new states.
 
-The shape as it was shown:
+---
 
-Written before anything was built. It follows [the gap analysis](firebox-cordis-gaps.md), G1 and G2. The paper is the authority: arXiv 2608.25512, sections 4.1, 4.2, 4.4 and 5.1.3, read again for this. Where the paper does not reach, because the matter is the host's, the choice is marked as firebox's own.
+*The design note as originally presented before implementation:*
 
-## One correction to the gap analysis
+Follows [firebox-cordis-gaps.md](firebox-cordis-gaps.md), G1 and G2. The Cordis paper is the authority: arXiv 2608.25512, sections 4.1, 4.2, 4.4, and 5.1.3, re-read for this design. Where the paper does not specify host-level details, those choices are marked as firebox's own.
 
-The gap analysis says that firebox's lifecycle "does not match" Cordis because it makes one change at a time. That is too strong. The calculus is nondeterministic: "the steps are any sequence of rule applications, so a theorem proved over all such sequences holds for every scheduling policy a runtime might adopt" (section 4.2.2). One change at a time is such a policy. Firebox 0.3.0 therefore reaches the states that the calculus allows.
+## Correction to the gap analysis
 
-What differs is the implementation of section 5.1.3, and it is observable:
+The gap analysis stated that firebox's lifecycle "does not match" Cordis because it processes one change at a time. That wording was too strong. The calculus is nondeterministic: "the steps are any sequence of rule applications, so a theorem proved over all such sequences holds for every scheduling policy a runtime might adopt" (section 4.2.2). Serializing changes is a valid scheduling policy, so firebox 0.3.0 reaches only states the calculus permits.
+
+The observable difference is with the concurrent implementation in section 5.1.3:
 
 | | Cordis (Algorithm 5) | Firebox 0.3.0 |
 |---|---|---|
-| Who runs a transition | Each fiber, as a task of its own | One loop for the whole kernel, under a lock |
-| A slow `mount` | Delays its own dependents | Delays every change, a supervisor's restart included |
-| A `mount` that waits for another change | Works | Deadlocks: the reference lists it as a limitation |
-| A start | Entries load concurrently, in no arranged order | One plugin after another, in dependency order |
-| States that an operator sees | `INACTIVE`, `LOADING`, `ACTIVE`, `UNLOADING`, `FAILED` | `pending`, `active`, `failed` |
+| Who executes transitions | Each fiber, in its own task | One kernel-wide loop under a lock |
+| A slow `mount` | Delays only its own dependents | Delays every change, including supervisor restarts |
+| A `mount` awaiting another mutation | Succeeds | Deadlocks (documented limitation in the reference) |
+| Startup | Entries load concurrently in no fixed order | Sequential, in dependency order |
+| States visible to operators | `INACTIVE`, `LOADING`, `ACTIVE`, `UNLOADING`, `FAILED` | `pending`, `active`, `failed` |
 
-So G1 buys liveness and concurrency, and states that say what is happening. It does not change where a system settles.
+G1 therefore buys liveness, concurrency, and finer-grained observable states; it does not change where a system settles.
 
-## The paper's machine
+## The paper's state machine
 
-Four states and six lifecycle rules (section 4.2.2, Figure 1), with the failure extension of section 4.4:
+Four states and six lifecycle rules (section 4.2.2, Figure 1), plus the failure extension from section 4.4:
 
-| Rule | From, to | When |
+| Rule | Transition | Condition |
 |---|---|---|
-| L-Begin | Inactive to Reloading | The target view is not empty: every declared key has an active provider, and the fiber is not retired |
-| L-Iter, L-Finish | Reloading to Active | The effect function ran to its end, and the target view did not change meanwhile |
-| L-Divert | Reloading to Unloading | The target view changed during the activation. An asynchronous host lets the step in flight land first (section 4.4, "Asynchrony"). |
-| L-Leave | Active to Unloading | The target view differs from the committed view. The fiber stops providing at once. |
-| L-Unload | Unloading to Inactive | No other installed fiber has committed to this one (the guard). Then the inverses run, last first. |
-| Failure | Reloading to Unloading to Inactive, with an error | The effect function raised. The fiber is not tried again until it is revised. |
+| L-Begin | Inactive → Reloading | The target view is non-empty: every declared key has an active provider and the fiber is not retired |
+| L-Iter, L-Finish | Reloading → Active | The effect function finished and the target view did not change in the meantime |
+| L-Divert | Reloading → Unloading | The target view changed during activation. An asynchronous host lets the in-flight step complete first (section 4.4, "Asynchrony"). |
+| L-Leave | Active → Unloading | The target view differs from the committed view. The fiber immediately stops providing its keys. |
+| L-Unload | Unloading → Inactive | No other installed fiber holds a committed reference to this one (the guard). Inverses then run in LIFO order. |
+| Failure | Reloading → Unloading → Inactive (with error) | The effect function raised. The fiber is not retried until revised. |
 
-The orchestrator only inserts and retires (O-Insert, O-Retire, O-Remove). O-Insert refuses a second component that declares a key which another provides.
+The orchestrator only inserts and retires fibers (O-Insert, O-Retire, O-Remove). O-Insert rejects a second component declaring a key already provided by another.
 
-## The shape in firebox
+## Design in firebox
 
-`_Slot` becomes `_Fiber`. It gains what Algorithm 5 keeps on a fiber, and the kernel-wide loop and lock go.
+`_Slot` becomes `_Fiber`, holding the per-fiber fields of Algorithm 5. The kernel-wide loop and lock are removed.
 
 ```python
 class State(StrEnum):
@@ -67,59 +69,59 @@ class _Fiber:
     plugin: Plugin[Any]
     state: State
     retired: bool                        # O-Retire
-    error: BaseException | None          # the failure outcome; cleared by a revision
+    error: BaseException | None          # failure outcome; cleared by revision
     target: dict[type, Provider] | None  # recomputed by refresh; None is the paper's ⊥
-    committed: dict[type, Provider]      # the view that this mount reads, until its last inverse has run
-    inertia: asyncio.Task[None] | None   # the transition in flight
+    committed: dict[type, Provider]      # view read by this mount until its last inverse completes
+    inertia: asyncio.Task[None] | None   # in-flight transition task
     ctx: Context | None
 
     def refresh(self) -> None: ...       # Algorithm 5, lines 1 to 11
-    async def reload(self) -> None: ...  # lines 12 to 23: commit the view, run mount, then compare the target again
-    async def unload(self) -> None: ...  # lines 24 to 34: wait for the dependents, run the inverses, then compare again
-    async def settled(self) -> None: ... # wait until no transition of this fiber is in flight
+    async def reload(self) -> None: ...  # lines 12 to 23: commit view, run mount, then re-check target
+    async def unload(self) -> None: ...  # lines 24 to 34: wait for dependents, run inverses, then re-check
+    async def settled(self) -> None: ... # wait until no transition is in flight for this fiber
 ```
 
 | Paper | Firebox |
 |---|---|
-| `notify(ctx, keys)` | `Group._notify(services)`: calls `refresh` on each fiber that needs one of the services in that scope, and returns those fibers |
-| `provided(fiber)` | The services that the fiber's mount installed |
-| A binding is available only while its provider is `ACTIVE` | As today: a provider that is loading or unloading is not a provider |
-| `ctx.use` and its inverse | `Group.add`, and `ctx.group` for children; the inverse retires |
-| quiet (Definition 53) | `Kernel.quiet()`: waits until no fiber has a transition in flight |
+| `notify(ctx, keys)` | `Group._notify(services)`: calls `refresh` on every fiber needing any of those services in scope and returns those fibers |
+| `provided(fiber)` | The services installed by the fiber's `mount` |
+| A binding is available only while its provider is `ACTIVE` | Unchanged: a loading or unloading provider does not expose bindings |
+| `ctx.use` and its inverse | `Group.add`, and `ctx.group` for child groups; the inverse retires |
+| quiet (Definition 53) | `Kernel.quiet()`: waits until no fiber has an in-flight transition |
 
-`mount` is one coroutine, so firebox is an inertial host in the paper's sense: a `mount` that has begun runs to its end, and the fiber then compares its target again.
+Because `mount` is a single coroutine, firebox is an inertial host in the paper's sense: a started `mount` runs to completion before the fiber re-compares its target view.
 
-## What a caller sees
+## Caller-visible changes
 
-| | 0.3.0 | With G1 and G2 |
+| | Firebox 0.3.0 | With G1 and G2 |
 |---|---|---|
 | `State` | `pending`, `active`, `failed` | `inactive`, `loading`, `active`, `unloading`, `failed` |
-| `await group.add(...)`, `remove`, `replace`, `apply` | Return when the change is done | The same: they return when the kernel is quiet again. A second change no longer waits for the first. |
-| A start, with a need that no plugin provides | Raises `Unmet` | The plugin is `inactive`. The start's log names it and what it waits for. |
-| A start, with a `mount` that raises | The start stops and raises | The plugin is `failed`, and the others run |
-| A plugin that declares a service and does not provide it | Raises `NotProvided`, unless it called `ctx.later` | Its dependents wait |
-| A dependency cycle | Raises `Cycle` | The plugins stay `inactive`, and the log and `plan` report the cycle |
-| Two plugins that provide one service | Raises `Clash` | The same. This is O-Insert's premise. |
-| `python -m firebox run --strict` | | New, opt-in: after the start, any plugin that is not `active` ends the run with an error that lists them. This is the old behaviour as an option. |
+| `await group.add(...)`, `remove`, `replace`, `apply` | Return when the mutation completes | Same: return when the kernel is quiet again, without blocking concurrent mutations |
+| Startup with an unsatisfied dependency | Raises `Unmet` | Plugin stays `inactive`; startup logs name the plugin and its missing services |
+| Startup with a raising `mount` | Aborts startup and raises | Plugin becomes `failed`; all other plugins continue running |
+| Plugin declaring a service without providing it | Raises `NotProvided` unless `ctx.later` was called | Dependents simply wait |
+| Dependency cycle | Raises `Cycle` | Involved plugins stay `inactive`; startup logs and `plan` report the cycle |
+| Two plugins providing the same service | Raises `Clash` | Unchanged (O-Insert premise) |
+| `python -m firebox run --strict` | — | New opt-in flag: if any plugin is not `active` after startup, aborts with an error listing them (preserves the old behaviour as an option) |
 
-## Choices that are firebox's own, because the paper does not reach them
+## Firebox-specific choices (outside the paper)
 
-1. **`ctx.ready` and tasks.** At a start, the kernel calls the `ready` callbacks and starts the tasks when the start is quiet for the first time. After that, at once, as Koishi does and as 0.3.0 does.
-2. **`Status.waits`.** A status still names the services that an inactive plugin waits for.
-3. **The order at a stop.** The kernel ends every task first, as today (KERNEL-6). It then retires every plugin, and the guard orders the unloading: a provider after its dependents. Plugins that do not depend on each other unload concurrently.
-4. **`ctx.later` stays** as a convenience that returns a `Provision`. It is no longer needed to avoid an error.
-5. **Names.** `inactive` replaces `pending`, after the paper.
+1. **`ctx.ready` and tasks.** During startup, the kernel invokes `ready` callbacks and starts tasks once the kernel first reaches quiet. Afterwards, both run immediately on activation, matching Koishi and firebox 0.3.0.
+2. **`Status.waits`.** Status reports continue to list the services an inactive plugin is waiting for.
+3. **Shutdown order.** The kernel stops all tasks first (KERNEL-6), then retires all plugins. The unload guard orders teardown so providers unload after their dependents, while independent plugins unload concurrently.
+4. **`ctx.later` remains** as a convenience returning a `Provision`, though it is no longer needed to prevent an error.
+5. **State naming.** `inactive` replaces `pending`, matching the paper.
 
-## What it breaks
+## Breaking changes
 
-- **Firebox's own rules.** KERNEL-2 and KERNEL-5 change (G2). The limitation "a `mount` must not wait for another task that changes the mounted plugins" goes. Tests that expect `Unmet`, `Cycle`, `NotProvided` or a stopped start change to the new rule or move under `--strict`.
-- **Tinderbox.** Its rules say of several wrong deployments that they "start nothing". Under the paper's default they start, with the wrong plugin failed. Each such rule either changes or names `--strict`.
-- **Kindling.** Its page shows a part's state as text, so it shows the two new states without a change. Its test names `pending` in one place.
+- **Firebox rules.** KERNEL-2 and KERNEL-5 change (G2). The limitation "a `mount` must not wait for another task that changes the mounted plugins" is removed. Tests expecting `Unmet`, `Cycle`, `NotProvided`, or startup failure are updated to the new rules or moved under `--strict`.
+- **Tinderbox.** Several rules state that invalid deployments "start nothing". Under the Cordis default, they start with the bad plugin marked `failed`. Each affected rule either updates or specifies `--strict`.
+- **Kindling.** The UI displays plugin state as text, so the two new states appear automatically. One test references `pending` and needs updating.
 
-## The order of building
+## Build plan
 
-1. `_Fiber` with `refresh`, `reload`, `unload`, and `Kernel.quiet`; the lock and the loop removed. The rules KERNEL-22 to KERNEL-39 must pass as they are, apart from the names of the states.
-2. G2: the start as insert-all and wait; `Unmet`, `Cycle` and `NotProvided` become reports; `run --strict`; `plan` reports.
-3. New rules with tests: two changes at once; a `mount` that waits for another change; a start that mounts independent plugins concurrently; the states `loading` and `unloading` as seen from outside.
-4. The reference, the changelog, and a release, 0.4.0, because `State` and the start change.
-5. Tinderbox and Kindling on the new release.
+1. Implement `_Fiber` (`refresh`, `reload`, `unload`) and `Kernel.quiet`; remove the lock and serialized loop. Verify KERNEL-22 through KERNEL-39 pass apart from renamed states.
+2. Implement G2: insert-all-and-wait startup; turn `Unmet`, `Cycle`, and `NotProvided` into reports; add `run --strict` and `plan` reporting.
+3. Add rules and tests for concurrent mutations, a `mount` awaiting another mutation, concurrent startup of independent plugins, and external observation of `loading` and `unloading`.
+4. Update the reference and changelog, and release 0.4.0 (breaking changes to `State` and startup).
+5. Update Tinderbox and Kindling to 0.4.0.

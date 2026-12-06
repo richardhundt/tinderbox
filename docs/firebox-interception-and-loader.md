@@ -1,65 +1,66 @@
-# Shape: interception at each use, and the loader (G4 with G5)
+# Design note: live interception metadata and loader reconciliation (G4 with G5)
 
-**Status, 2026-12-05:** the shape, written by Claude on Richard's word ("Continue with G4 and G5"), and built the same day on his "Yes, build it". It is released as firebox 0.5.0 (commit `bcfc487`, on PyPI), which closed issue 10. Tinderbox's and Kindling's tests pass on it with no change. Firebox's rules KERNEL-44, KERNEL-45, CONFIG-11 and CONFIG-12 are new, and KERNEL-31 and KERNEL-38 changed.
+**Status, 2026-12-05:** designed and implemented for G4 and G5, and released in firebox 0.5.0 (commit `bcfc487`, on PyPI), closing issue 10. Tinderbox's and Kindling's test suites pass unchanged. Firebox added rules KERNEL-44, KERNEL-45, CONFIG-11, and CONFIG-12, and updated KERNEL-31 and KERNEL-38.
 
-What was built differs from the shape below in four places:
+The final implementation differs from the design below in four places:
 
-- **`Plugin.reconfigure` can return an `Applied`.** A plugin that mounts a group returns what changed inside its group this way, and the kernel adds it to its own result under the group's id. The shape gave `GroupOf.reconfigure` a plain `bool`.
-- **`Applied` is defined in `firebox.plugin`,** because `Plugin.reconfigure` names it. `from firebox import Applied` is unchanged.
-- **`PluginRevised` carries the plugin's name as a path,** `acme/store`, and the write-back puts a plugin of a group under the group's `config.entries` in the patch file.
+- **`Plugin.reconfigure` can return an `Applied` result.** A plugin that mounts a group reports nested changes via `Applied`, and the kernel merges them into its own result under the group's ID. The original design had `GroupOf.reconfigure` return a plain `bool`.
+- **`Applied` is defined in `firebox.plugin`,** because `Plugin.reconfigure` references it. `from firebox import Applied` is unchanged.
+- **`PluginRevised` carries the plugin's full path** (e.g., `acme/store`), and write-back places nested plugin revisions under the parent group's `config.entries` in the patch file.
+- **Patches merge group entries by ID.** Previously, an `entries` list in a patch replaced the group's entire entry list, so writing back a single plugin inside a group would have dropped its siblings.
 
-- **A patch changes the entries of a group by their ids.** Before, the list under `entries` in a patch replaced the group's whole list, so a write-back for a plugin inside a group would have removed the group's other plugins.
+---
 
-The shape as it was shown:
+*The design note as originally presented before implementation:*
 
-Written before anything was built. It follows [the gap analysis](firebox-cordis-gaps.md), G4 and G5. The paper is the authority: arXiv 2608.25512, sections 3.2.3, 5.1.2, 5.2.1 and 6.3, read again for this. A choice that the paper does not reach is marked as firebox's own.
+Follows [firebox-cordis-gaps.md](firebox-cordis-gaps.md), G4 and G5. The Cordis paper is the authority: arXiv 2608.25512, sections 3.2.3, 5.1.2, 5.2.1, and 6.3, re-read for this design. Host-level choices outside the paper are marked as firebox's own.
 
-## What the paper has
+## What the paper specifies
 
-**Interception (Definitions 26 and 27).** A provider is a function from metadata to a value. A read by a component evaluates it:
+**Interception (Definitions 26 and 27).** A provider is a function from metadata to a value. Accessing a binding evaluates:
 
     value = provider(declared ⊕ carried)
 
-- *Declared* metadata comes from the component: its specification assigns metadata to each key that it needs.
-- *Carried* metadata comes from the context: `ctx.intercept(key, metadata)` derives a context that merges the new metadata onto what it inherited, and the new metadata takes priority.
-- The merge is right-biased, "so [the carried metadata] takes priority and can override the component's declaration, letting an enclosing context constrain how a component uses a coeffect without modifying that component".
-- The metadata "is consulted only when a binding is accessed". The loader therefore updates an entry's `intercept` "in place", and it "can be installed, reconfigured, or removed at runtime without triggering any reload".
+- *Declared* metadata comes from the consuming component: its specification attaches metadata to each key it needs.
+- *Carried* metadata comes from the context: `ctx.intercept(key, metadata)` derives a child context that merges the new metadata over inherited metadata, with the new metadata taking precedence.
+- Merging is right-biased, "so [the carried metadata] takes priority and can override the component's declaration, letting an enclosing context constrain how a component uses a coeffect without modifying that component".
+- Metadata "is consulted only when a binding is accessed". The loader therefore updates an entry's `intercept` "in place", and it "can be installed, reconfigured, or removed at runtime without triggering any reload".
 
-**The loader (section 5.2.1).** An entry records `id`, `url`, `isolate`, `intercept`, `config` and `disabled`. The binding between an entry and its fiber "runs in both directions":
+**The loader (section 5.2.1).** Each entry records `id`, `url`, `isolate`, `intercept`, `config`, and `disabled`. The binding between an entry and its fiber "runs in both directions":
 
-| A change to | What the loader does |
+| Change | Loader action |
 |---|---|
 | `id`, `url` | Rebuilds the entry |
 | `isolate` | Reassigns the entry's realms |
-| `intercept` | Updates it in place, with no reload |
-| `config` | Hands it to the component, which decides how to apply it. A group applies it "as a keyed diff over child ids", and this recurses down the tree. |
-| `disabled` | Unloads the fiber when set, and reloads it when cleared |
-| The component itself revises its configuration, or disables itself | "has the change written back to its entry" |
+| `intercept` | Updates metadata in place without reloading |
+| `config` | Passes the new config to the component to apply. A group applies entry changes "as a keyed diff over child ids", recursing down the tree. |
+| `disabled` | Unloads the fiber when set; reloads it when cleared |
+| Component revises its own config or disables itself | "has the change written back to its entry" |
 
 ## Where firebox 0.4.0 stands
 
 | Paper | Firebox 0.4.0 |
 |---|---|
-| A provider is a function of metadata | `ctx.provide(Service, factory=make)`; the factory receives `consumer.settings` |
-| Metadata is consulted at each access | `consumer.settings` is a dict that the kernel computes once, when it mounts the consumer |
-| Carried metadata, for an entry and what is under it | `ctx.intercept(Service, settings)`, for the calling plugin's group and the groups below. An entry cannot carry metadata for itself. |
-| Declared metadata | Not there |
-| The entry's `intercept` field | Not there |
-| A group applies a changed list of entries as a diff | `apply` replaces the whole group ([issue 10](https://github.com/richardhundt/firebox/issues/10)) |
-| Write-back | Not there. A plugin has no way to revise its own entry. |
-| `isolate` | Not there. It is G3. |
+| Provider is a function of metadata | `ctx.provide(Service, factory=make)`; factory receives `consumer.settings` |
+| Metadata consulted on every access | `consumer.settings` is a static `dict` computed once when the consumer mounts |
+| Carried metadata for an entry and its descendants | `ctx.intercept(Service, settings)` applies to the calling plugin's group and subgroups; an entry cannot carry metadata for itself |
+| Declared metadata | Not supported |
+| Entry `intercept` field | Not supported |
+| Group reconciles changed entry lists as a diff | `apply` replaces the entire group ([issue 10](https://github.com/richardhundt/firebox/issues/10)) |
+| Write-back | Not supported; plugins cannot revise their own entries |
+| `isolate` | Not supported (covered by G3) |
 
-## The shape of G4
+## Design for G4
 
 ```python
 class Plugin[C]:
     needs: ClassVar[tuple[type, ...]] = ()
     provides: ClassVar[tuple[type, ...]] = ()
     declares: ClassVar[Mapping[type, Mapping[str, Any]]] = {}
-    """Declared metadata: how this plugin means to use a service that it needs."""
+    """Declared metadata: how this plugin intends to use a service it needs."""
 
     intercept: dict[type, Mapping[str, Any]]
-    """Carried metadata of this plugin's entry: set from the entry, or by whoever makes the plugin."""
+    """Carried metadata for this plugin's entry, set from config or by the caller constructing the plugin."""
 
 class Consumer:
     name: str
@@ -67,37 +68,37 @@ class Consumer:
 
     @property
     def settings(self) -> Mapping[str, Any]:
-        """The metadata for this consumer as it is now: computed at each read."""
+        """Current merged metadata for this consumer, evaluated on every read."""
 ```
 
-| Piece | What it does |
+| Component | Behaviour |
 |---|---|
-| `consumer.settings` | A property. Each read merges, lowest priority first: the consumer's `declares`, then what `ctx.intercept` attached in each group from the top down, then the `intercept` of the consumer's own entry. A provider that reads it when it is called sees a change at once. |
-| `ctx.intercept(Service, settings)` | As today, for the group and the groups below. A change now reaches plugins that are already mounted. |
-| An entry's `intercept` | `intercept: {"shop.stores:Store": {readonly: true}}` in the deployment file. The service is named as a plugin is: `module:Class`. For a `group` entry it applies to the group; for any other entry, to that plugin alone. |
-| `apply` | An entry whose `intercept` alone changed is updated in place. `Applied` gains `intercepted`. No plugin is unmounted. |
+| `consumer.settings` | A property that merges metadata on each read, lowest priority first: the consumer's `declares`, `ctx.intercept` settings from each enclosing group top-down, and the consumer entry's own `intercept`. A provider reading it per call sees changes immediately. |
+| `ctx.intercept(Service, settings)` | Applies to the group and its descendants as before, but updates now take effect immediately for already-mounted plugins. |
+| Entry `intercept` field | `intercept: {"shop.stores:Store": {readonly: true}}` in YAML. Services use `module:Class` syntax like plugins. On a `group` entry it applies to the group; on any other entry it applies to that plugin alone. |
+| `apply` | If only an entry's `intercept` changed, it is updated in place without unmounting any plugin. `Applied` gains an `intercepted` field. |
 
-**A service that is one shared object cannot be intercepted for each caller,** because the object does not know who calls it. Interception therefore needs a factory, which is the paper's "provider function". The reference will say so.
+**A single shared service instance cannot be intercepted per caller,** because it has no caller identity. Per-consumer interception therefore requires a factory (the paper's "provider function"). The reference documentation will state this explicitly.
 
-## The shape of G5
+## Design for G5
 
 ```python
 class GroupOf[C]:
     async def reconfigure(self, config: C) -> bool:
-        """Apply the new entries to the mounted group, and return True.
-        Return False, so that the kernel replaces the group, when a setting other than the entries changed."""
+        """Apply updated child entries to the mounted group and return True.
+        Return False to replace the entire group when a non-entry setting changed."""
 
 @dataclass(frozen=True)
 class Applied:
-    added: tuple[str, ...]        # ids are paths from here on: "acme/store"
+    added: tuple[str, ...]        # IDs are paths from here on: "acme/store"
     removed: tuple[str, ...]
     replaced: tuple[str, ...]
     updated: tuple[str, ...]
     intercepted: tuple[str, ...]
 
 class Context:
-    async def revise(self, config: PluginConfig) -> None: ...   # this plugin takes new settings
-    async def disable(self) -> None: ...                        # this plugin takes itself out
+    async def revise(self, config: PluginConfig) -> None: ...   # update this plugin's settings
+    async def disable(self) -> None: ...                        # remove this plugin
 
 @dataclass(frozen=True)
 class PluginRevised(Told):
@@ -106,35 +107,35 @@ class PluginRevised(Told):
     config: PluginConfig | None    # None when the plugin disabled itself
 ```
 
-| Piece | What it does |
+| Component | Behaviour |
 |---|---|
-| Reconciling inside a group | `apply` asks a group plugin to take a new list of entries in place. The group plugin applies it to its own group by the same rules, so the change recurses. Only the plugins that changed are unmounted. A changed included file is found as today. This closes issue 10. |
-| `ctx.revise(config)` | The kernel hands the plugin its new settings as `apply` would: `reconfigure`, or else a replacement. It then fires `PluginRevised`. |
-| `ctx.disable()` | The kernel removes the plugin, and fires `PluginRevised` with no settings. |
-| Write-back | `python -m firebox run` listens to `PluginRevised` and writes the entry's new `config`, or `disabled: true`, to the deployment. A program that runs a kernel itself listens to the event and persists as it sees fit. |
+| In-place group reconciliation | `apply` asks a group plugin to accept an updated entry list in place. The group plugin recursively applies the diff to its children, unmounting only changed plugins. Modified included files are detected as before. Closes issue 10. |
+| `ctx.revise(config)` | Applies new settings using the same path as `apply` (`reconfigure`, falling back to replacement), then emits `PluginRevised`. |
+| `ctx.disable()` | Removes the plugin and emits `PluginRevised` with `config=None`. |
+| Write-back | `python -m firebox run` listens to `PluginRevised` and persists the updated `config` or `disabled: true` to the deployment. Embedded kernels listen to the event and persist as needed. |
 
-## Choices that are firebox's own, because the paper does not reach them
+## Firebox-specific choices (outside the paper)
 
-1. **Where a write-back goes.** A firebox deployment is a root file with patches over it, and the paper's loader has one tree. My choice: the patch beside the root (`firebox.patch.yml` for `firebox.yml`), which the loader already reads unnamed and which holds what is this machine's own. The root file and a named patch are never written. The file is created when it is not there.
-2. **How an entry names a service.** `module:Class`, as an entry names a plugin.
-3. **The merge.** `laid_over`, which firebox uses for patches: a mapping is merged key by key, and any other value is overwritten. The paper leaves the merge to each key.
-4. **The names** `declares`, `revise`, `disable`, `PluginRevised` and `Applied.intercepted`.
+1. **Write-back destination.** Unlike Cordis's single loader tree, a firebox deployment layers patches over a root file. Write-back targets the unnamed companion patch file beside the root (`firebox.patch.yml` for `firebox.yml`), which the loader already reads automatically for machine-local overrides. The root file and named patch files are never modified; the companion patch file is created if absent.
+2. **Service naming in YAML.** Entries reference services as `module:Class`, matching plugin names.
+3. **Metadata merge semantics.** Uses `laid_over` (recursive dict merge, overwriting non-mapping values), matching firebox's patch semantics. The paper leaves merge semantics to each key.
+4. **API names:** `declares`, `revise`, `disable`, `PluginRevised`, and `Applied.intercepted`.
 
-## What is out
+## Out of scope
 
-- **`isolate`,** and an entry that moves between groups. Both are G3.
-- **Loading modules concurrently.** A Python import is not asynchronous.
+- **`isolate`** and moving entries between groups (both belong to G3).
+- **Concurrent module loading.** Python's import machinery is synchronous.
 
-## What it breaks
+## Breaking changes
 
-- **`consumer.settings` is no longer a plain dict.** A factory that copied it at mount keeps working, and sees no later change.
-- **`Applied` names paths.** At the top level a path is the id, so a caller that reads ids of top-level plugins is not affected.
-- **`apply` on a changed group** returns the plugins that changed inside it, where it returned the group's id under `replaced`.
+- **`consumer.settings` is no longer a plain `dict`.** A factory that copied it at mount time still works but will not see subsequent updates.
+- **`Applied` reports paths instead of flat IDs.** Top-level paths equal bare IDs, so callers inspecting only top-level plugins are unaffected.
+- **`apply` on a modified group** now reports the individual child plugins that changed rather than listing the group ID under `replaced`.
 
-## The order of building
+## Build plan
 
-1. G4: `consumer.settings` as a live read, `Plugin.declares`, `Plugin.intercept`, the entry's field, `apply` updating it in place. Rules with tests.
-2. G5: `GroupOf.reconfigure` and the nested `Applied`. Issue 10 closes.
-3. G5: `ctx.revise`, `ctx.disable`, `PluginRevised`, and the write-back in `run`.
-4. The reference, the changelog, and a release, 0.5.0.
-5. Tinderbox and Kindling on the new release.
+1. G4: make `consumer.settings` live, add `Plugin.declares`, `Plugin.intercept`, YAML `intercept`, and in-place `apply` updates, with rules and tests.
+2. G5: implement `GroupOf.reconfigure` and nested `Applied` results, closing issue 10.
+3. G5: implement `ctx.revise`, `ctx.disable`, `PluginRevised`, and write-back in `run`.
+4. Update the reference and changelog, and release 0.5.0.
+5. Verify Tinderbox and Kindling against 0.5.0.

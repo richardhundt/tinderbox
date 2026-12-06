@@ -1,15 +1,13 @@
 # The runtime
 
-The protocols of a deployment, running: the host on a log, an actor for each role, and the dispatcher that asks them. It makes the protocol side of Tinderbox mountable, so that one deployment file runs a protocol with its agents.
+The runtime executes a deployment's protocols by combining a host on a durable log, an actor for each role, and a dispatcher that invokes those actors. It makes the protocol side of Tinderbox mountable as Firebox plugins so that a single deployment file runs protocols alongside their agents.
 
-**Status, 2026-12-03:** built on Richard's word ("Build it"), after the shape was shown to him. Richard has not reviewed the rules. What was built differs from the shape that he saw in the places listed under "What differs from the shape that was shown". Later the same day the host's records moved to a state store, which is a plugin too: `sqlite-state` ([host.md](host.md), "The state").
+## Purpose
 
-## What it is for
-
-Until this, a protocol with its actors was put together by hand in a script, as `examples/returns-desk/agent_desk.py` does: open the log, make the host, make each actor, make the dispatcher, run it. The kernel could mount the knowledge server and nothing of the protocol side. Now:
+Previously, running a protocol with its actors required wiring everything manually in a script (as in `examples/returns-desk/agent_desk.py`): opening the log, constructing the host, instantiating each actor, creating the dispatcher, and running it. The kernel could mount the knowledge server, but nothing on the protocol side. With `tinderbox.runtime`, a deployment file declares the entire stack:
 
 ```yaml
-# examples/returns-desk/tinderbox.yml, in short
+# examples/returns-desk/tinderbox.yml (abbreviated)
 - id: log
   name: sqlite-log
   config: {file: desk.sqlite}
@@ -42,250 +40,255 @@ Until this, a protocol with its actors was put together by hand in a script, as 
 python -m firebox run tinderbox.yml --strict
 ```
 
-## It is a service
+## Service layer
 
-`tinderbox.runtime` is the second service. It puts three pieces together, the log, the host and the actors, and changes none of them. It keeps no store: every message and every parked turn is in the log, which is the log piece's. It knows no HTTP.
+`tinderbox.runtime` is the second service layer in Tinderbox. It composes three underlying pieces—the log, the host, and the actors—without modifying any of them. It owns no private store: every message and every parked turn lives in the log owned by the log piece. It has no HTTP dependency.
 
 ```python
 runtime = Runtime(log, [refund])
 with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier", carrier):
-    await runtime.run()                # asks as the log says, until ``stop``
+    await runtime.run()                # dispatches due turns from the log until stop()
 ```
 
-| Member of `Runtime` | What |
+| Member of `Runtime` | Purpose |
 |---|---|
-| `Runtime(log, protocols, state=None, policy=None)` | Makes the host on the log, with every role of each protocol, and with its records in the state. With no state they are kept in the process, and the host reads its log from the start. Two protocols of one name are `SameName`. With no policy, the actors' `TRANSIENT` and `PERMANENT` under the defaults of `RetryPolicy`. |
-| `host` | The host. It is there from the start: it begins an enactment, submits for a role that a person acts as, and receives. |
-| `roles()`, `role(name)` | A role is named by its protocol, `Refund/support`, as the gate names it. One that is not there is `UnknownRole`. |
-| `assign(role, actor)` | A context manager: the role has the actor until the block is left. A second actor for a role is `TwoActors`. |
-| `tell(escalate)` | A context manager: the function is called for each parked turn. |
-| `await run()` | Makes the dispatcher with the actors that are there, and asks until `stop`. Each ask is a task of its own ("Asks at the same time"). |
-| `open()` | The asks that are open now: the role, the enactment's keys, which ask of the turn it is, since when, and whether the actor has begun. |
-| `stop()` | Ends the run. See below. |
-| `asked(asked)`, `told(parked)` | The two steps that a subclass changes: what is done with each ask, and with each parked turn. Both write a line by default. |
-| `parked()`, `release(role, keys)` | The operator's: the parked turns, and having one asked again. |
+| `Runtime(log, protocols, *, state=None, policy=None, idle=IDLE, events=None)` | Constructs the host on `log` registering every role of each protocol, with enactment records in `state`. If `state` is `None`, records are held in memory and the host replays the log from the start. Duplicate protocol names raise `DuplicateProtocolError`. If `policy` is `None`, `TRANSIENT` and `PERMANENT` are classified under `RetryPolicy` defaults. If `events` is `None`, a private `firebox.Events` bus is created. |
+| `host` | The underlying `Host`, available immediately after construction for starting enactments, submitting messages for human roles, and receiving external messages. |
+| `roles()`, `role(name)`, `name(protocol, role)` | Roles are qualified by protocol name (for example, `Refund/support`), matching the gate. Looking up an unknown role raises `UnknownRoleError`. `name()` formats a `(protocol_hash, role)` pair into its protocol-qualified name. |
+| `assign(role, actor, *, fault=None)`, `assigned()` | Context manager binding `actor` to `role` until exit. Assigning a second actor to the same role raises `DuplicateActorError`. Passing `fault` isolates unclassified exceptions to that actor rather than terminating `run()`. `assigned()` lists roles with an assigned actor. |
+| `await run()` | Starts a `Dispatcher` with the currently assigned actors and dispatches due turns until `stop()` is called. Each dispatch runs in its own `asyncio` task ("Concurrent dispatches"). Calling `run()` while already running raises `AlreadyRunningError`. |
+| `active_dispatches()` | Lists currently active dispatches (`ActiveDispatch`): role, enactment keys, attempt number, start timestamp, and whether the actor has begun executing. |
+| `stop()` | Requests graceful shutdown of `run()`. See "Stopping" below. |
+| `emit_agent_event(turn, event)` | Emits an `AgentEvent` on `runtime.events` for activity during `turn`; passed as the agent actor's `observe` callback. |
+| `on_dispatch(result)`, `on_parked(parked)` | Subclass hooks invoked for each completed dispatch and each parked turn. By default, `on_dispatch` logs outcomes and `on_parked` logs an error line and emits `TurnParked`. |
+| `parked()`, `release(role, keys)` | Operator methods returning parked turns and releasing a parked turn for re-dispatch. |
+| `events` | The `firebox.Events` bus on which the runtime emits `TurnParked`, `AgentEvent`, `DispatchFinished`, and the `Dispatching` waterfall. Under the kernel, this is shared with `ctx.events`. |
 
-**A role with no actor is not asked.** What somebody else submits for it through `host` is an entry like any other.
+**A role without an actor is never dispatched.** Messages submitted for that role externally through `host` (or `RoleClient`) are still appended to the log like any other entry.
 
-## When each thing happens
+## Lifecycle
 
-| Moment | What happens |
+| Phase | Behavior |
 |---|---|
-| The runtime is mounted | The host reads from the log what it has got since its state was written; on a new state, the whole log. Any later plugin can use `runtime.host`. A state that is not of this log and these protocols is refused here. |
-| An actor plugin is mounted | The actor is made and given to its role. A role that the runtime does not have is refused, and so is a second actor for a role. What fails here fails the actor's plugin, and under a strict start it starts nothing. |
-| The tasks start | The dispatcher is made with the actors that are there. It first asks each role that has a message enabled, then goes on entry by entry. |
-| An actor plugin is mounted while the runtime runs | The runtime gives the dispatcher the actor. The actor is asked each turn that its role is owed then. |
-| An actor plugin is unmounted while the runtime runs | The runtime takes the actor away. The role is not asked, and its turns are owed until it has an actor again. |
-| An agent's turn begins | The agent has the tools that are offered to its role at that moment, whatever the order of the entries and whenever the offer was made. |
-| The kernel stops | The run ends before any plugin is unmounted. |
+| `runtime` mounts | The host replays any log entries written since `state` was last updated (or the entire log for a fresh state). Downstream plugins can use `runtime.host` immediately. A state store that does not match this log and protocol set fails mount with `StateMismatchError`. |
+| An actor plugin mounts | The plugin builds its actor and binds it to its role. An unknown role or a second actor for the same role fails the actor plugin's mount; under `--strict`, nothing starts. |
+| Tasks start | The dispatcher starts with the actors currently assigned. It first dispatches every role that already has an enabled message, then processes subsequent log entries as they arrive. |
+| An actor plugin mounts while running | The runtime registers the actor with the live dispatcher. The actor is immediately dispatched for every pending turn of its role. |
+| An actor plugin unmounts while running | The runtime unassigns the actor from the dispatcher. The role stops being dispatched, and its turns remain pending until another actor is assigned. |
+| An agent turn begins | The agent receives whatever toolsets are offered to its role at that moment, regardless of plugin ordering or when the offer was registered. |
+| The kernel stops | `Runtime.run()` completes before any plugin is unmounted. |
 
-## Asks at the same time
+## Concurrent dispatches
 
-The runtime runs each ask as an `asyncio` task of its own. The host's dispatcher says which turn is due, and the runtime starts a task for it ([host.md](host.md), "Lanes").
+The runtime runs each actor dispatch in its own `asyncio` task. The host's dispatcher identifies due turns, and the runtime spawns a task for each ([host.md](host.md), "Single-flight dispatch").
 
-A **lane** is one role in one enactment: `Refund/support` in the return R-1.
+A **single-flight `TurnKey`** identifies one role in one enactment: `(protocol_hash, role, canonical_entry_keys_json)`, such as `Refund/support` in return `R-1`.
 
-| Subject | What holds |
+| Aspect | Guarantee |
 |---|---|
-| Asks of different lanes | They are open at the same time. This covers two enactments of one role, and two roles of one enactment. |
-| Asks of one lane | A lane has one ask at a time. When its record changes while its ask is open, the role is asked once more after that ask. |
-| A limit | The runtime has none. A limit is a plugin that holds an ask in a listener of `Asking`; Tinderbox ships one, `ask-limits` ([limits.md](limits.md)). |
-| A listener of `Asking` that waits | It holds its own ask. Every other ask goes on. |
-| An actor that is a plain function | It holds the event loop while it runs. Only an actor that awaits lets other asks run meanwhile. |
-| An error that nobody takes | It ends the run and is raised (RUNTIME-8). The runtime first cancels each other ask that has not ended. Nothing was written for those asks, so their turns are owed. |
-| The order of the log | The log has the messages in the order in which the asks ended. |
+| Different `TurnKey`s | Dispatches run concurrently. This includes two enactments of the same role and two different roles in the same enactment. |
+| Same `TurnKey` | At most one dispatch is in flight per `TurnKey`. If the role's record changes while its dispatch is active, the role is dispatched again once the active dispatch finishes. |
+| Concurrency limits | The runtime imposes no cap of its own. Concurrency caps are enforced by a plugin subscribing to `Dispatching`; Tinderbox ships `concurrency-limits` (`max_concurrent` and per-role limits; [limits.md](limits.md)). |
+| Waiting `Dispatching` listener | A listener that awaits inside `Dispatching` delays only its own dispatch; all other dispatches proceed. |
+| Synchronous function actors | A non-async callable blocks the event loop while it executes. Only coroutine actors yield control so other dispatches can run concurrently. |
+| Unhandled errors | An unclassified exception not captured by an actor's `fault` callback ends `run()` and propagates (RUNTIME-8). The runtime cancels all other incomplete dispatches first; because cancelled dispatches wrote nothing, their turns remain pending. |
+| Log ordering | Messages appear in the log in the order their dispatches complete. |
 
-`runtime.open()` lists the asks that are open now, in the order in which they began:
+`runtime.active_dispatches()` returns a list of `ActiveDispatch` dictionaries for all currently active dispatches, ordered by when each dispatch started:
 
-| Key of an `Open` | Meaning |
+| Key of `ActiveDispatch` | Meaning |
 |---|---|
-| `role` | The role, by the name of its protocol: `Refund/support`. |
-| `keys` | The entry keys of the enactment: `{"returnId": "R-1"}`. |
-| `attempt` | Which ask of the turn this is. It is 2 or more for a turn that failed and is asked again. |
-| `since` | When the ask began, in seconds since the epoch. |
-| `begun` | Whether the actor has begun. Until then the ask waits in a listener of `Asking`. |
+| `role` | Protocol-qualified role name (for example, `Refund/support`). |
+| `keys` | Entry keys identifying the enactment (for example, `{"returnId": "R-1"}`). |
+| `attempt` | 1-based attempt number for this turn (2 or higher on retries). |
+| `since` | Dispatch start time in seconds since the epoch. |
+| `begun` | `True` once the actor itself has started executing; `False` while waiting inside a `Dispatching` listener. |
 
 ## Stopping
 
-| State of an ask when `stop` is called | What happens |
+| State of a dispatch when `stop()` is called | Behavior |
 |---|---|
-| Its actor works | The run ends when that ask is done. Its message is in the log, or nothing is. Nobody is asked after the stop. |
-| Its actor has not begun: the ask waits in a listener of `Asking` | The runtime cancels the ask at once. Nothing was written for it, and its turn is owed. |
-| It failed, and the operator is being told of the parked turn | The run ends when the telling is done. The turn is in the log as parked already. |
-| No ask is open: the run waits for an entry, or for the time of a turn that failed | The run ends at once. |
+| Actor is executing (`begun=True`) | `run()` waits for the dispatch to finish. Either its message is committed to the log or nothing is written. No new turns are dispatched after `stop()`. |
+| Waiting in a `Dispatching` listener (`begun=False`) | The runtime cancels the dispatch immediately. Nothing is written and the turn remains pending. |
+| Failed and notifying `on_parked` | `run()` waits for `on_parked` to finish. The parked turn is already committed to the log. |
+| No active dispatches (waiting on log growth or a retry timer) | `run()` exits immediately. |
 
-Under the kernel the open asks have the kernel's grace, ten seconds, and are then cancelled. **A cancelled ask wrote nothing.** The turn is still owed, and the next start asks it again, with `attempt` 1. So a deployment can be stopped at any moment, and no message is lost or sent twice.
+Under the kernel, in-flight dispatches receive the kernel's grace period (ten seconds) before cancellation. **A cancelled dispatch writes nothing.** Its turn remains pending and is dispatched again on the next startup with `attempt=1`. A deployment can therefore be stopped at any point without losing or duplicating messages.
 
-## From a charter to a protocol document
+## Compiling charters to protocol documents
 
-A deployment names protocol documents under `protocols`, and flint-lang's loader refuses one unless a verdict in it shows the protocol safe. A document is made from its charter:
+Deployments list protocol JSON documents under `protocols`, and flint-lang's loader (`load_protocol`) rejects any document that lacks a verifier verdict proving the protocol safe. Generate a verified document from a charter with:
 
 ```bash
 python -m tinderbox.runtime compile refund.charter       # writes refund.protocol.json beside it
 ```
 
-flint-lang compiles the charter and its verifier gives the verdict; the command puts the two together. `--protocol` names the protocol of a charter that has several, `--out` the file, and `--budget` how many states each search of the verifier may try (3000). In Python it is `document_of(text, name=None, budget=3000)`. A protocol that is not shown safe within the budget is `NotShownSafe`, with what the verifier found, and nothing is written.
+The command compiles the charter with flint-lang, runs the verifier to obtain a verdict, and writes the combined document. Options: `--protocol` selects one protocol from a multi-protocol charter, `--out` sets the output file path, and `--budget` sets the maximum states per verifier search (default `3000`). In Python, use `compile_protocol(charter, name=None, *, budget=3000)` and `load_protocol(path)`. If a charter lacks the requested protocol or defines multiple protocols without naming one, `compile_protocol` raises `ProtocolNotFoundError`. If the verifier cannot prove safety within the budget, it raises `UnsafeProtocolError` with the verifier's findings and writes no file.
 
-## The plugins
+## Plugins
 
-| Name | Class | Needs | Provides | Settings |
+| Entry point | Class | Needs | Provides | Config fields |
 |---|---|---|---|---|
-| `sqlite-log` | `LogFile` | Nothing | `Log` | `file`: made when it is not there |
-| `sqlite-state` | `StateFile` | Nothing | `StateStore` | `file`: made when it is not there, and its rows are then made from the log |
-| `memory-state` | `StateInMemory` | Nothing | `StateStore` | None: the records are kept in the process |
-| `runtime` | `ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`: the documents; `retry`: `attempts`, `delay`, `factor`, `longest` |
-| `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | Nothing | None |
-| `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | Nothing | None: the log as a stream, `GET /events` |
-| `trajectory` | `TrajectoryFile` | `Runtime` | `Recorder` | `file`, `roles`, `longest`, `retention`: what the agents did in each turn, kept beside the log ([trajectory.md](trajectory.md)) |
-| `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | Nothing | None: `GET /trajectories`, `GET /trajectories/events` |
-| `function` | `FunctionRole` | `Runtime` | Nothing | `role`; `function`: `module:name` |
-| `agent` | `AgentRole` | `Runtime`, `Toolsets` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `limits`, `attempts`, `settings` |
-| `decision` | `DecisionRole` | `Runtime` | Nothing | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
-| `knowledge-tools` | `tinderbox.tools.KnowledgeToolsFor` | `KnowledgeService`, `Toolsets` | Nothing | `roles`, `prefix`, `descriptions`, `limit` |
+| `sqlite-log` | `LogFile` | — | `Log` | `file`: SQLite log path (created if absent) |
+| `sqlite-state` | `StateFile` | — | `StateStore` | `file`: SQLite state path (created if absent and populated from the log) |
+| `memory-state` | `StateInMemory` | — | `StateStore` | — (holds enactment records in memory) |
+| `runtime` | `ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`: protocol document paths; `retry` (`RetryConfig`): `attempts`, `delay`, `factor`, `max_delay` |
+| `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | — | — |
+| `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | — | — (exposes the log stream at `GET /events`) |
+| `trajectory` | `TrajectoryFile` | `Runtime` | `Recorder` | `TrajectoryConfig`: `file`, `roles`, `max_result_chars`, `retention` — records per-turn agent activity beside the log ([trajectory.md](trajectory.md)) |
+| `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | — | — (`GET /trajectories`, `GET /trajectories/events`) |
+| `function` | `FunctionRole` | `Runtime` | — | `role`; `function`: `module:name` |
+| `agent` | `AgentRole` | `Runtime`, `Toolsets` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `limits`, `attempts`, `settings` |
+| `decision` | `DecisionRole` | `Runtime` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
+| `knowledge-tools` | `tinderbox.tools.KnowledgeToolsPlugin` | `KnowledgeService`, `Toolsets` | — | `roles`, `prefix`, `descriptions`, `limit` |
+| `concurrency-limits` | `tinderbox.limits.ConcurrencyLimits` | `Runtime` | — | `max_concurrent`, `roles` ([limits.md](limits.md)) |
 
-**The model of an entry.** `model: {name, url, key_env}`. For an agent, `url` is an endpoint that speaks OpenAI's chat completions; with no `url`, `name` is Pydantic AI's own name for a model, `provider:model`. For a decision model, `url` is an endpoint that speaks `/v1/systemone`. `key_env` names the variable of the environment that has the key. The key is in no file and is printed nowhere; a variable that is named and not set is refused before anything starts. Only the key comes from the environment: `url` and `name` are settings of the entry, and `name` must be given. Where they are a machine's own, they go in a patch of that machine which the repository does not keep, as its port does ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Patches"); `examples/returns-desk/tinderbox.yml` does so with `local.yml`. Give such a patch by name: a file `tinderbox.patch.yml` beside the root is read without being named, by a test of the deployment too.
+**Model configuration (`ModelConfig`).** Each model-driven actor takes `model: {name, url, key_env}`. For an `agent`, `url` points to an OpenAI-compatible chat completions base URL; if `url` is omitted, `name` is passed directly to Pydantic AI as `provider:model`. For a `decision` actor, `url` targets a `/v1/systemone` endpoint. `key_env` names the environment variable holding the API key. Keys never appear in config files or logs; if `key_env` is configured but unset in the environment, mounting fails with `BadEntry` before anything starts. Only the API key comes from the environment—`name` is required in config, and machine-specific values such as `url` and `name` belong in an untracked patch file (for example, `local.yml` in `examples/returns-desk/tinderbox.yml`; see [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Patches"). Pass such machine-local patches explicitly by name, because an unnamed `tinderbox.patch.yml` beside the root file is loaded automatically, including during tests.
 
-**`limits` and `settings` are Pydantic AI's.** `limits` is its `UsageLimits` (`request_limit`, `tool_calls_limit`); a member that it does not have is refused. `settings` goes to the model as its settings (`temperature`, `timeout`) and is not checked here.
+**`limits` and `settings` come from Pydantic AI.** `limits` is Pydantic AI's `UsageLimits` (such as `request_limit` and `tool_calls_limit`), validated by Pydantic so unknown fields are rejected. `settings` is passed through to the model as `ModelSettings` (such as `temperature` and `timeout`) without additional schema validation.
 
-**A kind of actor of your own** is a subclass of `RoleActor` with one step:
+**Custom actor plugins** subclass `RoleActor` and implement `actor()`:
 
 ```python
-class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig is a RoleConfig with more
+class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig subclasses RoleConfig
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         return RuleSet(protocol, self.config.rules)
 ```
 
-`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the role's name within it, and the result is a `tinderbox.host.Actor`: a function from a turn to a transaction or nothing, plain or a coroutine.
+`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the unqualified role name within that protocol, and the return value is a `tinderbox.host.Actor`: a sync or async callable mapping a `Turn` to a transaction or `None`.
 
-**A kind of actor may need more than the runtime, and do more when it is mounted.** A subclass widens `needs`, calls `await super().mount(ctx)` first, which gives the role its actor, and then does its own: it listens to an event, or adds a route to the app. Kindling's `Workshop` needs `Runtime` and `RestApp`, puts a workspace back before each ask of another role (`Asking`), and serves a route (its note 031).
+**Custom actors can declare additional dependencies and mount behavior.** A subclass widens `needs`, calls `await super().mount(ctx)` first to bind its role's actor, and then registers listeners or HTTP routes. For example, Kindling's `Workshop` needs `Runtime` and `RestApp`, resets a workspace in a `Dispatching` listener before another role runs, and exposes an HTTP route (Kindling note 031).
 
-**A role type is a name for a reader of the charter.** A charter gives each role a role type, such as `User` or `Service`. Tinderbox reads none of them: every role is asked, asked again, parked and shown alike (flint-lang's specification, 5.2). What makes a role a service is its actor, and how it is written with its protocol. Richard, 2026-12-05: "We designed this from the start to have oracles and other deterministic roles participate. They just need to be written - along with the protocol - to either never fail, or when they do to communicate failure via a protocol message, so everything stays in band." So each way that a service role's work can fail in its domain is a message of the protocol, and only a bug raises (Kindling's note 030).
+**Role types are documentation for charter readers.** A charter may annotate roles with types such as `User` or `Service`, but Tinderbox does not inspect them: every role is dispatched, retried, parked, and displayed identically (flint-lang specification, section 5.2). Oracles and other deterministic service roles participate in protocols just like any other role: they and their protocols should either never fail or communicate domain failures in-band via protocol messages, reserving exceptions for program bugs (Kindling note 030).
 
-`AgentRole` and `DecisionRole` have two more steps, `model` and `prompts`, and `kind`, the class of the actor: a deployment that wants its own subclass of `AgentActor` sets it.
+`AgentRole` and `DecisionRole` provide two additional subclass hooks, `model()` and `prompts()`, plus a `kind` class attribute to substitute a custom `AgentActor` or `DecisionActor` subclass.
 
-## Tools are offered to roles
+## Offering tools to roles
 
-`Toolsets` is a service that the runtime provides. Whatever has tools offers them to roles, and the agent of a role has, in each turn, what is offered to its role when the turn begins. A plugin can therefore offer tools, or withdraw them, while the agent is mounted:
+`ProtocolRuntime` provides the `Toolsets` service. Any plugin that supplies tools registers them against protocol-qualified role names, and each agent fetches the toolsets currently offered to its role at the start of every turn. Plugins can therefore offer or withdraw toolsets while an agent is already mounted:
 
 ```python
 await ctx.enter(ctx.get(Toolsets).offer(["Refund/support"], KnowledgeTools(service)))
 ```
 
-So an agent's entry names no tools, and a plugin that brings tools knows no agent. `knowledge-tools` does this for the knowledge tools ([tools.md](tools.md)); the plugin `mcp` does the same for the tools of an MCP server, with Pydantic AI's toolset for it ([mcp.md](mcp.md)).
+This keeps agent configuration free of tool lists and tool plugins decoupled from agents. `knowledge-tools` (`KnowledgeToolsPlugin`) uses `Toolsets` for knowledge-base tools ([tools.md](tools.md)), and `mcp` (`McpTools`) uses it to expose tools from an MCP server via Pydantic AI's `MCPToolset` ([mcp.md](mcp.md)).
 
-## Somebody from outside: a role, or an operator
+## External callers: roles and operators
 
-Richard, 2026-12-03, of a person in a browser: "in practical terms you'd expect the server to store the state for you and you'd just address it". And of two tabs that both send: "Is that possible to detect where the 2nd is a conflict? [...] so one of them gets a 409?" The runtime holds the record, so the engine refuses the second message at once.
+Browser and external clients address server-maintained role state directly rather than holding protocol records client-side. Because the runtime maintains each role's record, concurrent submissions (such as from two open browser tabs) are detected by the engine, which rejects the conflicting second submission with HTTP 409.
 
 ```python
-desk = runtime.acting("Refund/support")       # a caller whose token is for that role
-desk.turns()                                  # what the role can send now, in each enactment
-desk.submit(transaction, by="alice")          # the engine decides; the entry says who sent it
+desk = runtime.acting("Refund/support")       # caller authenticated as this role
+desk.turns()                                  # actionable turns across enactments
+desk.submit(transaction, by="alice")          # validated by the engine; envelope records sender
 
-held = await gate.held("operator")            # what the gate says the caller's role holds
-runtime.operating(held).release("Refund/support", {"returnId": "R-1"})     # takes runtime.parked:write
-await runtime.operating(held).consumers()     # how far each consumer of the log has come; takes runtime.consumers:read
+held = await gate.effective_scopes("operator")  # scopes granted to the caller's role by the gate
+runtime.operating(held).release("Refund/support", {"returnId": "R-1"})     # requires runtime.parked:write
+await runtime.operating(held).consumers()     # consumer progress; requires runtime.consumers:read
 ```
 
-**A role of a protocol is the right to act as it.** Whoever is let in as `Refund/support` reads that role's turns and records and sends its messages, and nothing of another role. No scope is asked. Who is let in as a role is identity's to say: a principal is bound to the role and has a token for it ([identity.md](identity.md)). This is Claude's answer to open point 6 of the founding note, "who may submit as a role", and Richard's to overrule.
+**Authenticating as a protocol role authorizes acting as that role.** A caller with a token for `Refund/support` can inspect that role's turns and records and submit its messages, and cannot access any other role. No additional scope is required. Authentication and role bindings belong to `Identity` ([identity.md](identity.md)).
 
-**To operate a deployment takes scopes** on the runtime's own nouns. Richard, 2026-12-04, of the operator: "Can it also be constrained with scopes against the API?", and of a person at a page: "I'd reached the same conclusion that we'd need both", a role of a protocol that also watches everything. So there is no list of operators: an operator is any role that holds some of these, and it can be a role of a protocol.
+**Operating a deployment requires scopes on runtime-owned nouns.** Rather than maintaining a separate list of operators, operational API actions are constrained by gate scopes. Any role—including a protocol role that also needs to observe or manage the whole deployment—can perform the actions for which it holds grants:
 
-| Scope | Lets a role |
+| Scope | Grants permission to |
 |---|---|
-| `runtime.log:read` | See every entry of the log on the stream, whatever role sent it |
-| `runtime.parked:read` | See the parked turns |
-| `runtime.parked:write` | Have a parked turn asked again |
-| `runtime.consumers:read` | See how far each consumer of the log has come, and what it set aside |
-| `runtime.consumers:write` | Have a consumer retry, and rewind |
+| `runtime.log:read` | Read every log entry on the event stream, regardless of role |
+| `runtime.parked:read` | List parked turns |
+| `runtime.parked:write` | Release a parked turn for re-dispatch |
+| `runtime.consumers:read` | Inspect attached log consumers and their set-aside entries |
+| `runtime.consumers:write` | Trigger consumer retries and rewinds |
 
-- **They are grants in the gate,** like every other: `python -m tinderbox.service grant DIR operator runtime.parked:read`, or `python -m tinderbox.gate grant` for a deployment with no knowledge service ([gate.md](gate.md)). What a role holds is asked at each request, so a grant that is taken is gone from the next.
-- **A noun with a dot is somebody's own,** and only a scope that names it allows it: `*:read` is every entity type and does not reach `runtime.log`.
-- **The runtime refuses, and the gate says what is held.** The surface asks the gate for the scopes of the caller's role and hands them to `runtime.operating(scopes)`. The two services still do not know each other.
-- **From a shell nothing is asked:** `python -m tinderbox.runtime parked` and `release` are for whoever has the files.
+- **Managed as standard gate grants.** Grant them via `python -m tinderbox.service grant DIR operator runtime.parked:read`, or `python -m tinderbox.gate grant` in deployments without a knowledge server ([gate.md](gate.md)). The HTTP surface queries the gate on every request, so revoking a grant takes effect on the next request.
+- **Dot-qualified nouns require explicit grants.** Wildcards such as `*:read` cover ontology entity types only and never match `runtime.*` nouns.
+- **Clean separation between runtime and gate.** The HTTP surface fetches the caller's scopes from the gate and passes them to `runtime.operating(scopes)`; `OperatorClient` enforces the checks without `Runtime` importing or calling `Gate`.
+- **No authentication for local CLI commands.** `python -m tinderbox.runtime parked` and `release` assume filesystem access to the deployment files.
 
-| Member | What |
+| Member | Purpose |
 |---|---|
-| `runtime.acting(role)` | The runtime as that role acts in it. A role that is no role of a protocol here is `MayNotAct`. |
-| `Acting.turns(limit=50)` | A turn for each enactment that the role can send in, the one that began first here first. |
-| `Acting.opening(seed=None)` | The turn by which the role can begin an enactment, or `None`. |
-| `Acting.record(keys)` | The role's record of one enactment, or `None`. |
-| `Acting.submit(transaction, by=, seed=None)` | Sends a filled template as the role. What the engine says comes back. The entry of an accepted message has `{"by": ...}` as its envelope. A transaction of another protocol is an error. |
-| `runtime.operating(scopes)` | The runtime as whoever holds those scopes operates it. Each method is the gate's `Refused` unless a scope allows it. |
-| `Operating.parked()`, `Operating.release(role, keys)` | The parked turns, each with its role by the name of its protocol; and the release of one. |
-| `runtime.watching(role, scopes)` | The runtime as that role watches its log: every entry with `runtime.log:read`, or else as a role of a protocol. What is neither is `MayNotAct`. |
-| `Operating.shows(entry)`, `Acting.shows(entry)` | Whether the watcher sees an entry of the log. With `runtime.log:read` each; a role the entries of the messages that it sent or received. |
-| `runtime.attach(name, consumer)` | Names a consumer of the log, until the block is left. A second one by a name is `TwoConsumers`. |
-| `runtime.events` | Where the runtime fires its events ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"): under the kernel they are the kernel's, so a plugin listens with `ctx.on`. `TurnParked`: a turn was parked. `AgentEvent` and `AskEnded`: what an agent does in a turn and what came of each ask; a listener that fails fails no turn ([trajectory.md](trajectory.md), TRAJ-9). Three waterfalls, with no listener of Tinderbox's own: `Asking` around each ask of an actor; `ModelRequesting` around each request of an agent to its model, with Pydantic AI's request; `ToolCalling` around each tool that an agent calls, with the tool's name, the id of the call and the arguments as the tool's schema took them. The plugin `agent` gives its actor `FiresEvents`, a capability of Pydantic AI that fires the last two. |
-| `Operating.consumers()`, `Operating.retry(name)`, `Operating.rewind(name, offset=0)` | How far each consumer has come and what it set aside; a retry of what one set aside; a rewind of one. A name that no consumer has is `UnknownConsumer`. |
+| `runtime.acting(role)` | Returns a `RoleClient` scoped to `role`. Raises `UnauthorizedRoleError` if `role` does not belong to any protocol registered on this runtime. |
+| `RoleClient.turns(limit=50)` | Returns up to `limit` actionable turns for this role, one per enactment where it can currently send, ordered oldest enactment first. |
+| `RoleClient.opening(seed=None)` | Returns the opening turn that starts a new enactment, or `None` if this role cannot initiate one. |
+| `RoleClient.record(keys)` | Returns this role's record for the enactment identified by `keys`, or `None` if absent. |
+| `RoleClient.keys(turn)` | Extracts the enactment-identifying entry keys present in `turn`'s record. |
+| `RoleClient.submit(transaction, *, by, seed=None)` | Submits a filled transaction template as this role and returns the engine's `SubmitResult`. Accepted entries carry `{"by": by}` in their envelope. Raises `ValueError` if `transaction` does not match this role's protocol. |
+| `runtime.operating(scopes)` | Returns an `OperatorClient` bound to `scopes`. Each operational method raises `PermissionDeniedError` unless `scopes` grants the required runtime scope. |
+| `OperatorClient.parked()`, `OperatorClient.format_parked(parked)`, `OperatorClient.release(role, keys)` | Lists parked turns as `ParkedTurn` dicts (formatted with protocol-qualified role names via `format_parked`), and releases a parked turn for re-dispatch. |
+| `runtime.watching(role, scopes)` | Returns an `OperatorClient` if `scopes` grants `runtime.log:read`, or a `RoleClient` if `role` is a protocol role. Raises `UnauthorizedRoleError` if neither condition holds. |
+| `OperatorClient.can_see(entry)`, `RoleClient.can_see(entry)` | Visibility predicate for log entries. `OperatorClient.can_see` admits every entry when `runtime.log:read` is held; `RoleClient.can_see` admits only entries for messages sent or received by that role in its protocol. |
+| `runtime.attach(name, consumer)` | Context manager attaching a named log `Consumer` until exit. Attaching a duplicate name raises `DuplicateConsumerError`. |
+| `runtime.events` | The `firebox.Events` bus ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"), shared with the kernel so plugins subscribe via `ctx.on`. Emits three `Told` notifications—`TurnParked`, `AgentEvent`, and `DispatchFinished` (carrying `result: DispatchResult`; listener failures in `AgentEvent` and `DispatchFinished` are logged and never fail a turn; [trajectory.md](trajectory.md), TRAJ-9)—and three `Around` waterfalls with no built-in Tinderbox listeners: `Dispatching` around each actor dispatch, `ModelRequesting` around each agent LLM request (carrying Pydantic AI's `ModelRequestContext`), and `ToolCalling` around each agent tool execution (carrying tool name, call ID, and schema-validated arguments). The `agent` plugin passes `RuntimeEventsCapability` to Pydantic AI to emit `ModelRequesting` and `ToolCalling`. |
+| `OperatorClient.consumers()`, `OperatorClient.retry(name)`, `OperatorClient.rewind(name, offset=0)` | Inspects attached consumers (`list[ConsumerStatus]`), retries set-aside entries (`RetryResult`), and rewinds a consumer to an offset. Unknown consumer names raise `UnknownConsumerError`. |
 
-A role that has an actor can be sent for from outside too. The engine takes the message that comes first and refuses the other, whoever sent it.
+An external caller can also submit for a role that has an assigned actor. The engine accepts whichever message arrives first and rejects the second.
 
 ### Over HTTP
 
-`runtime-routes` adds these to the app of the deployment ([server.md](server.md) has the app and the sign-in). Each is behind a bearer token for one role, from `POST /token`.
+`runtime-routes` attaches these endpoints to the deployment's `RestApp` ([server.md](server.md) documents the application and authentication). Every endpoint requires a bearer token (or session cookie) bound to a single role from `POST /token`.
 
-| Route | What | Answers |
+| Route | Purpose | Status codes |
 |---|---|---|
-| `GET /turns?limit=` | The turns of the caller's role | 200 |
-| `GET /opening?seed=` | The turn by which the role can begin an enactment | 200; 404 when it can begin none |
-| `GET /record?keys=` | The role's record of one enactment; `keys` is a JSON object | 200, 404 |
-| `POST /messages` | A filled template, sent as the caller's role: `{"transaction": {...}, "seed": null}` | See below |
-| `GET /parked` | The parked turns; takes `runtime.parked:read` | 200, 403 |
-| `POST /parked/release` | Have one asked again, at once: `{"role": ..., "keys": {...}}`; takes `runtime.parked:write` | 204, 404, 403 |
-| `GET /consumers` | Each consumer of the log: its name, the offset that it applies next, the end of the log, and what it set aside; takes `runtime.consumers:read` | 200, 403 |
-| `POST /consumers/{name}/retry` | Have one try what it set aside again, at once. The answer has the offsets that are applied now, and what stays; takes `runtime.consumers:write` | 200, 404, 403 |
-| `POST /consumers/{name}/rewind` | Have one apply the log again from an offset: `{"offset": 0}`; takes `runtime.consumers:write` | 204, 404, 422, 403 |
+| `GET /turns?limit=` | List actionable turns for the caller's role (`list[TurnResponse]`) | 200 |
+| `GET /opening?seed=` | Get the opening turn to start an enactment (`TurnResponse`) | 200, 404 if the role cannot start one |
+| `GET /record?keys=` | Get the caller's role record for an enactment (`keys` is a JSON object) | 200, 404 |
+| `POST /messages` | Submit a filled template as the caller's role: `{"transaction": {...}, "seed": null}` (`SendResponse`) | See status table below |
+| `GET /parked` | List parked turns (`list[ParkedTurnResponse]`). Requires `runtime.parked:read`. | 200, 403 |
+| `POST /parked/release` | Release a parked turn for immediate re-dispatch: `{"role": ..., "keys": {...}}`. Requires `runtime.parked:write`. | 204, 404, 403 |
+| `GET /consumers` | List attached log consumers, offsets, log end, and set-aside entries (`list[ConsumerResponse]`). Requires `runtime.consumers:read`. | 200, 403 |
+| `POST /consumers/{name}/retry` | Retry a consumer's set-aside entries immediately (`RetryResponse`). Requires `runtime.consumers:write`. | 200, 404, 403 |
+| `POST /consumers/{name}/rewind` | Rewind a consumer to replay from an offset: `{"offset": 0}`. Requires `runtime.consumers:write`. | 204, 404, 422, 403 |
 
-`event-routes` adds one more, which a deployment names apart:
+`event-routes` is a separate plugin adding one endpoint:
 
-| Route | What | Answers |
+| Route | Purpose | Status codes |
 |---|---|---|
-| `GET /events?from=` | The log as server-sent events, from an offset on ("The log as a stream" below) | 200 as a stream; 401, 403, 422 |
+| `GET /events?from=` | Stream log entries as Server-Sent Events from an offset ("Streaming the log") | 200 (SSE stream), 401, 403, 422 |
 
-| The engine says | Status |
+Engine outcomes on `POST /messages` map directly to HTTP status codes:
+
+| Engine outcome | HTTP status |
 |---|---|
-| `accepted` | 201, with the offset of the entry |
-| `duplicate` | 200: the same message again, a second click |
-| `refused`, `conflict` | 409, with the engine's reasons: the second tab |
+| `accepted` | 201, with the log offset of the recorded entry |
+| `duplicate` | 200 (idempotent replay, such as a double click) |
+| `refused`, `conflict` | 409, with the engine's diagnostic reasons (such as a concurrent second tab) |
 | `malformed` | 422 |
 
-**A filled template** is the template of a turn with a value for each name that it supplies. From a turn's template
+**A filled template** supplies a value for each field listed in a turn template's `supply` array. Given the turn template:
 
 ```json
 {"protocol": "sha256:8ad5…", "message": "Approve", "keys": {"returnId": "R-1"},
  "in": {"item": "Trail Runner shoes, size 44"}, "supply": ["decision", "label"]}
 ```
 
-a page sends
+a client submits:
 
 ```json
 {"transaction": {"protocol": "sha256:8ad5…", "message": "Approve", "keys": {"returnId": "R-1"},
                  "out": {"decision": "approved", "label": "RET-1"}}}
 ```
 
-`protocol`, `message` and `keys` are as the template has them, `out` has each name of `supply`, and `in` is left out. In Python, flint-lang's `Engine.fill(template, {...})` makes it.
+`protocol`, `message`, and `keys` are copied from the template, `out` contains each key from `supply`, and `in` is omitted. In Python, flint-lang's `Engine.fill(template, {...})` constructs the transaction.
 
-A token for a role that is no role of a protocol here is 403, in the runtime's words. A message that the role does not send, and one of another protocol, is 422. The routes hold no rule of their own: they take the role from the token, ask the runtime, and turn its answer into a status.
+A token for a role that does not belong to any protocol in this runtime receives 403 (`UnauthorizedRoleError`). A message belonging to another role or another protocol receives 422. The route handlers add no policy of their own: they extract the caller's role from the token, delegate to the runtime, and map the result to an HTTP status code.
 
-`examples/returns-desk/person.yml` is a patch over the example's deployment file that puts a person at support in place of the model. Tried by hand on 2026-12-03 under the real web server: the approval was 201, the same again 200, a rejection after it 409, and the functions carried the return on to support's next turn.
+`examples/returns-desk/person.yml` is a patch over the returns-desk deployment file that replaces the `support` agent with a human caller. Verified manually on 2026-12-03 against Uvicorn: approving a return yielded 201, resubmitting the same approval yielded 200, submitting a conflicting rejection yielded 409, and the remaining function actors progressed the return to `support`'s next turn.
 
-## The operator
+## Operator workflows
 
-A turn that failed is asked again under the retry policy, or parked ([host.md](host.md)). The runtime writes a line `PARKED Refund/support {...}` at the level of an error, and fires `TurnParked`.
+A turn that fails is retried according to the retry policy or parked in the log ([host.md](host.md)). When a turn is parked, the runtime logs `PARKED Refund/support {...}` at `ERROR` level and emits `TurnParked`.
 
 ```bash
 python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
 python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
 ```
 
-With `--state`, the state file of the deployment, a command reads the parked turns from there and writes a release to it too. Without, it reads the whole log, and a deployment with a state file catches its state up at its next start.
+If `--state` is passed, `parked` reads parked turns from the state file and `release` updates it in place. Without `--state`, the command scans the entire log, and a deployment using a state file catches up on its next startup.
 
-**These two are for a deployment that does not run;** while it runs, an operator uses `POST /parked/release`. A log has one host at a time: a release from a shell is a second writer, and a runtime that runs on the same log stops at its next message. The turn that was released is asked when the deployment next starts.
+**Use these CLI commands only on a stopped deployment;** while a deployment is running, use `POST /parked/release`. A log permits only one active host writer at a time: running `release` from the CLI while a runtime is active introduces a second writer and causes the running runtime to fail on its next write (`ConcurrentWriterError`). A turn released offline is dispatched when the deployment next starts.
 
-### The log as a stream
+### Streaming the log
 
-Richard, 2026-12-03, of the application he built on the platform: it "depends heavily on being able to register a consumer which exposes an SSE stream and treating the plane as an event source". Here the stream needs no consumer to be registered. `event-routes` adds one route:
+Applications that treat the runtime as an event source can subscribe to a Server-Sent Events (SSE) stream without registering a persistent consumer. `event-routes` exposes one endpoint:
 
 ```
 GET /events?from=latest            Authorization: Bearer ...
@@ -294,204 +297,220 @@ data: {"offset": 41, "entry": {"form": "host.entry/1", "kind": "sent", "role": "
 id: 41
 ```
 
-| | |
+| Aspect | Behavior |
 |---|---|
-| `from` | An offset of the log, `earliest`, or `latest`, which is what a stream with none starts at. |
-| On a reconnect | The `id` of each event is the offset of its entry. A browser that was cut off sends the last one as `Last-Event-ID`, and the stream goes on after it, whatever `from` says. |
-| What comes | The entries that the log has from there, and then each entry as it is added, until the deployment stops. |
-| Who sees what | A token for a role that holds `runtime.log:read` gets each entry. Otherwise a token for a role of a protocol gets the entries of the messages that the role sent or received, and no parked turn. Any other role is 403. |
-| What is wrong | A start that the log does not have is 422, as an error and before any stream. A browser's `EventSource` does not try again after it: the reader was reading another log. |
+| `from` | Starting cursor: a log offset, `earliest`, or `latest` (default if omitted). |
+| Reconnection | Each SSE event sets `id` to the entry's log offset. A reconnecting browser sends `Last-Event-ID`, and the stream resumes immediately after that offset regardless of `from`. |
+| Delivery | Replays existing entries from the starting offset, then streams new entries as they are appended until the deployment stops. |
+| Visibility | Roles holding `runtime.log:read` receive every entry. Other protocol roles receive only entries for messages they sent or received (no parked turns). Any other role receives 403. |
+| Invalid cursor | An offset outside the log returns 422 as a JSON error before opening the stream. A browser `EventSource` stops reconnecting on 422, preventing silent misalignment against a different log. |
 
-**The reader keeps its place; the server keeps none.** That is the model of the log: "each store keeps its own offset and the log knows nothing about it".
+**Clients track their own cursor; the server stores none.** This follows the log's design: "each store keeps its own offset and the log knows nothing about it".
 
-| A reader that | Gets each entry |
+| Client strategy | Delivery guarantee |
 |---|---|
-| applies an entry and then stores its offset, and comes back with it | At least once |
-| starts at `latest` each time | At most once: what was added while it was away is gone. That is enough for a nudge to a view that reads again anyway, and for nothing else. |
+| Apply each entry, persist its offset, and reconnect from that offset | At-least-once |
+| Reconnect from `latest` each time | At-most-once: entries appended while disconnected are missed. Suitable only as a refresh signal for a view that re-fetches full state. |
 
-A page that is loaded again has no last `id`: a reader that must miss nothing stores its offset itself.
+Reloading a browser page clears `EventSource`'s in-memory last `id`, so clients that must not miss entries should persist the offset themselves.
 
-**One task waits for every reader** (`tinderbox.runtime.Feed`). Reading does not block, so each stream reads the log from its own offset. Waiting for an entry that is not there does block, and every stream that waits is at the end of the log, whatever offset it began at: one task waits there, in one thread, and wakes them all. Nothing is kept for a stream between two reads, so a slow reader slows only itself.
+**One shared task tails the log for all readers (`tinderbox.runtime.Feed`).** Because log reads do not block, each stream reads directly from its own offset. Only waiting at the tail of the log blocks, and every caught-up reader waits at the same tail: one background task runs `log.wait()` in a worker thread and wakes all waiting readers on growth. No per-reader buffer is retained between reads, so a slow reader affects only itself.
 
 ```python
-feed = Feed(runtime)                                   # the plugin makes it, and runs it as its task
-feed.start("latest"); feed.after("41")                 # where a reader starts, and where one goes on
-async for kept in feed.follow(start, runtime.watching(role).shows): ...
+feed = Feed(runtime)                                   # EventRoutes creates and runs this task
+feed.start("latest"); feed.after("41")                 # resolve initial or reconnection offset
+async for entry in feed.follow(start, runtime.watching(role, scopes).can_see): ...
 ```
 
-Tried by hand on 2026-12-03 under the real web server, with a function at each role: one return, begun over HTTP, came to an operator's stream as twelve events, offsets 0 to 11, and to support's stream as the four entries of its own messages. A stream that came back with `Last-Event-ID: 11` got nothing more; `from=999` was 422 and no token 401.
+Verified manually on 2026-12-03 under Uvicorn with function actors for every role: one return initiated over HTTP delivered twelve events (offsets 0–11) to an operator stream and four events (its own messages) to `support`'s stream. Reconnecting with `Last-Event-ID: 11` yielded no duplicate events, `from=999` returned 422, and an unauthenticated request returned 401.
 
-**What a nudge does not promise.** An entry is sent as soon as it is in the log. The bridge writes its facts after that ([decision 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)), so a view that reads the knowledge base again at each event can read it before the facts of that event are there. A view that must be level with the event reads the runtime: `GET /turns`, `GET /record`. Holding an event back until a consumer has passed its entry is not built: the `Consumer` port has no way to wait for a position.
+**Event notifications do not imply consumer catch-up.** The feed emits each entry as soon as it lands in the log. The bridge writes derived facts to the knowledge base asynchronously afterward ([decision 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)), so a view that re-queries the knowledge base upon receiving an SSE event may observe stale data briefly. Views that require strict consistency with the event should read from the runtime (`GET /turns`, `GET /record`). Holding SSE events until a consumer passes an offset is not implemented: the `Consumer` protocol has no wait-for-offset operation.
 
-**A stream is not a `Consumer`.** The port below is the operator's view of something in the deployment that makes something from the log and keeps a place of its own. A stream lasts as long as its connection, and goes back by connecting again with another offset.
+**An SSE stream is not a `Consumer`.** The `Consumer` protocol below represents a long-lived component that projects the log into its own persistent store and maintains its own cursor. An SSE stream exists only for the lifetime of its HTTP connection and seeks by reconnecting with a different offset.
 
-### The consumers of the log
+### Log consumers
 
-A consumer reads the log by offset and makes something of it. The bridge, which writes the facts of each message to the knowledge base, is the one there is ([bridge.md](bridge.md)). Each keeps its own place, where it keeps what it makes. The log knows nothing of its consumers: there is no commit to it and no group. The word is Kafka's, for a reader that is assigned the log and seeks to an offset that it stored itself. Richard, 2026-12-03, of Claude's first word for it: "I'd rather call it 'subscriber' or 'consumer' since 'follower' isn't commonly used".
+A consumer tails the log by offset and derives downstream state from it. The bridge—which projects protocol message facts into the knowledge base—is the built-in consumer ([bridge.md](bridge.md)). Each consumer persists its own offset alongside its derived store; the log stores no consumer offsets and has no consumer groups. The terminology follows Kafka's manually assigned consumer model.
 
-The runtime knows a consumer by a name and by a port of three methods, and asks nothing of it by itself. The port is for the operator.
+The runtime registers consumers by name behind a three-method protocol strictly for operator visibility and control; the runtime never drives consumers itself.
 
 ```python
+class SetAsideEntry(Protocol):
+    @property
+    def offset(self) -> int: ...
+    @property
+    def error(self) -> str: ...
+    @property
+    def why(self) -> str: ...
+
+class ConsumerPosition(Protocol):
+    @property
+    def offset(self) -> int: ...
+    @property
+    def set_aside(self) -> Sequence[SetAsideEntry]: ...
+
 class Consumer(Protocol):
-    async def position(self) -> Place: ...               # .offset, and .set_aside: each with offset, error, why
-    async def retry(self) -> list[int]: ...              # the offsets that are applied now
-    async def rewind(self, offset: int = 0) -> None: ... # an offset that the log does not have is a ValueError
+    async def position(self) -> ConsumerPosition: ...
+    async def retry(self) -> list[int]: ...              # offsets successfully applied on retry
+    async def rewind(self, offset: int = 0) -> None: ... # raises ValueError if offset is out of range
 
-with runtime.attach("bridge", bridge): ...               # the bridge's plugin does this, by the id of its entry
+with runtime.attach("bridge", bridge): ...               # BridgePlugin attaches under its entry id
 ```
+
+`OperatorClient.consumers()` returns `list[ConsumerStatus]` (with `SetAsideRecord` items), and `OperatorClient.retry()` returns `RetryResult`:
 
 ```json
 [{"name": "bridge", "offset": 40, "end": 40,
-  "set_aside": [{"offset": 17, "error": "NotFound", "why": "there is no Order 'O-9'"}]}]
+  "set_aside": [{"offset": 17, "error": "NotFoundError", "why": "there is no Order 'O-9'"}]}]
 ```
 
-| | |
+| Field / action | Semantics |
 |---|---|
-| `offset`, `end` | The consumer has applied everything when the two are the same. An entry that is set aside counts as passed. |
-| A retry | Tries each entry that is set aside again, at once, while the deployment runs. A start does the same. |
-| A rewind | Puts the consumer at an offset of the log, and it applies each entry from there again. It takes nothing away: a fact that a changed mapping does not make any more stays. |
+| `offset`, `end` | The consumer is caught up when `offset == end`. Set-aside entries count as passed. |
+| Retry | Re-attempts every set-aside entry immediately while the deployment runs. Startup also retries set-aside entries. |
+| Rewind | Moves the consumer back to `offset` and replays every entry from there onward. Rewinding does not delete previously written data: facts no longer emitted by an updated mapping remain in the store. |
 
-**Why the port is in the runtime.** The routes are in `tinderbox.rest` and the bridge is `tinderbox.bridge`. Both are surfaces, and no surface imports another (`tests/test_pieces.py`). The bridge's plugin needs the runtime already, so it attaches there, and the routes ask the runtime, as they do for a parked turn. The runtime still knows nothing of the knowledge service.
+**Why `Consumer` lives in `tinderbox.runtime`.** HTTP routes live in `tinderbox.rest` and the bridge lives in `tinderbox.bridge`. Both are surfaces, and surfaces cannot import one another (`tests/test_pieces.py`). Because `BridgePlugin` already depends on `Runtime`, it attaches itself there, and `RuntimeRoutes` queries `Runtime`—just as it does for parked turns—without coupling `Runtime` to `KnowledgeService`.
 
-**The dispatcher does not wait for a consumer** ([decision 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). The strengthening that the record keeps, a wait before an ask until a consumer has reached an offset, would be a step here. It is not built.
+**The dispatcher never waits for a consumer** ([decision 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). If future requirements demand delaying dispatch until a consumer reaches an offset, that gate would live here; it is not implemented.
 
 ## Rules
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| RUNTIME-1 | The runtime takes every role of each protocol, and names a role by its protocol. The host is there from the start. A role that is not there is `UnknownRole`; two protocols of one name are `SameName`. With no policy, the errors of the actors that a model drives are a failed turn, each of its kind. |
-| RUNTIME-2 | A role has its actor until the block is left. What is no function, a role that is not there, and a second actor for a role are refused, and take nothing away. A role with no actor is not asked. |
-| RUNTIME-3 | The actors are asked as the log says, until the runtime is stopped: what was there when it began, and what comes while it runs. An actor may be a coroutine function. Each message is sent once. |
-| RUNTIME-4 | It keeps nothing: a runtime made on the same log, with nothing of the one before, goes on to the end. An ask that is cut off wrote nothing, and is made again. |
-| RUNTIME-5 | A stop waits for an ask whose actor works, and nobody is asked after it. Otherwise the run ends at once: while it waits for an entry, and while a turn that failed waits to be asked again, which is then not parked. A stop before the run has begun ends it as soon as it begins. |
-| RUNTIME-6 | A role is given its actor, and the actor is taken away, also while the runtime runs. An actor that comes is asked each turn that its role is owed; when it has gone, its role is not asked. An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, the fault is called, the turn stays owed, and the run goes on. A second run of a runtime that runs is `Running`. |
-| RUNTIME-7 | A turn that failed is asked as often as the policy says and then parked: in the log, in a line of the program's log, and told to each listener of `TurnParked`, which may be a coroutine function. A runtime that begins on the log does not ask it, and tells of it again. A release while it does not run is asked at the next run; one while it runs, at once. |
-| RUNTIME-8 | An error that the policy does not name, of an actor that was given with no `fault`, ends the run and is raised. Nothing is written for it, and the runtime can run again. |
-| RUNTIME-9 | Each ask is one step that a subclass changes. By default a failed ask, an answer that the engine does not accept, and a parked turn are each a line, with the role by its name. |
-| RUNTIME-10 | From a shell, for a deployment that does not run: the parked turns, each with its role by its name, and the release of one. What is not parked, keys that are no object, a role and a log that are not there are said. With the state file of the deployment, the parked turns are read from it and a release is written to it; a state of another log is said. |
-| RUNTIME-11 | From a shell, the protocol document of a charter: flint-lang's compiler and its verifier's verdict together, written beside the charter, and what a deployment loads. A charter with several protocols has one named. A protocol that is not shown safe within the budget is refused with what the verifier found, and nothing is written. |
-| RUNTIME-12 | The runtime fires its events: what came of each ask, and `Asking` as a waterfall around each ask of an actor. A listener that goes on changes nothing; one that hands another turn on has the actor asked with it; one that does not go on keeps the actor from being asked, and nothing is sent; one that answers in the actor's place has its answer submitted. |
-| RUNTIME-13 | `ModelRequesting` and `ToolCalling` are waterfalls around a request of an agent to its model and around a tool that it calls. With no listener the agent works as it does with no capability. A listener that goes on sees the turn, the request or the tool with its arguments, and what came back; one that hands other arguments or another request on has the tool run or the model asked with those; one that does not go on answers in the tool's or the model's place. |
-| RUNTIME-14 | The runtime runs each ask as a task of its own. Asks of two enactments of one role, and of two roles of one enactment, are open at the same time. The runtime has no limit of its own. |
-| RUNTIME-15 | A listener of `Asking` that waits holds its own ask, and every other ask goes on. |
-| RUNTIME-16 | A stop takes no further turn, cancels each ask whose actor has not begun, and ends when each ask whose actor works has ended. A cancelled ask's turn is owed. The actor has begun also when a listener went on to it from a task that the listener made. |
-| RUNTIME-17 | A fault that nobody takes ends the run and is raised. The other asks that have not ended are cancelled, and their turns are owed. An error of the runtime's own step `asked` ends the run in the same way. |
-| RUNTIME-18 | `open()` names each open ask with its role, the keys of its enactment, its attempt, since when, and whether its actor has begun, in the order in which the asks began. |
-| RUNTIME-19 | A message that an ask gives after its record changed is checked by the engine as any other: one that is no longer enabled is refused, and the role is asked for the new record. |
-| OFFER-1 | Tools are offered to roles until the block is left, in the order of the offers. A role that is named twice is offered them once. A role that is not there is refused, and then nothing is offered. |
-| ROLE-1 | `sqlite-log` provides the log of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A file that is no log is refused. |
-| ROLE-2 | `runtime` makes the runtime of its documents, taken from the root, with the numbers of `retry`, and runs it as its task. A document that no verdict shows safe is refused at mount by flint-lang's loader. |
-| ROLE-3 | An actor plugin gives one role its actor from its mount until it is unmounted. A role that is not there, and a second actor for a role, are refused at mount. Either fails the actor's plugin, and under a strict start it starts nothing. A kind of actor is a subclass with one step and settings of its own. |
-| ROLE-4 | `function` names its function as `module:name`. What is not there, not of that form, or no function is refused. |
-| ROLE-5 | A deployment runs the returns desk to its end. Stopped while an actor is asked, the ask has the grace and is cut off; the run has ended before any plugin is unmounted. Started again on the same file, it goes on, and each message is sent once. Started a third time, it sends nothing. |
-| ROLE-6 | `agent` is made with the settings of its entry. In each turn it has the tools that are offered to its role when the turn begins: also those of a plugin that is listed after it, and of a plugin that is added while the agent is mounted. With nothing offered it has no tools and is told of none. Its model is at the endpoint of the entry, with the key from the environment; a variable that is not set fails the plugin, and under a strict start it starts nothing. |
-| ROLE-7 | `decision` is made with the ontology, the threshold and the settings of its entry, and its model is at the endpoint of the entry. |
-| ROLE-8 | The plugins are named by entry points, and the plan puts them in order from what each needs. |
-| ROLE-9 | `sqlite-state` provides the state of a file under the root, which is made when it is not there, and that is said. It is closed at unmount. A deployment that starts again finds its state level with its log, with the same rows; with the file deleted, the next start makes it again from the log. A state that is not of the log fails the runtime's plugin, and under a strict start it starts nothing; a file that is no state is refused. `memory-state` keeps the rows in the process. |
-| ROLE-10 | Under the kernel the runtime fires among the kernel's events, and a plugin listens through its context, whatever the order of the entries, until it is unmounted. |
-| ROLE-11 | The plugin `agent` gives its actor what fires `ModelRequesting` and `ToolCalling` on the kernel's events: a plugin of the deployment is around a tool of the agent. |
-| ROLE-12 | Two groups of a deployment each run their protocols on a log, a state and a runtime of their own, in their own directories ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"). Each runtime fires its events in its group, and a listener at the top hears both. |
-| ROLE-13 | An actor plugin is added, replaced and removed while the runtime runs, and the runtime is not mounted again. An actor's error that the retry policy does not name is a fault of its own plugin: the kernel marks that plugin as failed, the runtime and every other plugin stay as they are, nothing is parked, and the turn is asked when the role has an actor again. |
-| ACT-1 | A role of a protocol of the runtime acts. Any other is `MayNotAct`: an operator's, a role by its bare name, a role of a protocol that is not here. |
-| ACT-2 | A role sees its own turns, the one that began first here first and no more than the limit; the turn that begins an enactment, when it can begin one; and its record of one enactment. |
-| ACT-3 | A message is sent as the role, and the engine's word comes back: `accepted`, `duplicate`, `refused`, `malformed`. The entry of an accepted message says who sent it. A message that another role sends, and a transaction of another protocol, is an error. Nothing is written but for what was accepted. |
-| ACT-4 | To see the parked turns takes `runtime.parked:read`, and to release one `runtime.parked:write`; neither is given by the other, by a scope on an entity type or with a `*` for the noun, or by another noun of the runtime. What is not held is the gate's `Refused`. The parked turns are shown each with its role by its name; a release while the runtime runs is asked at once. What is not parked is `False`, and a role that is not there is `UnknownRole`. |
-| ACT-5 | A person and the actors take part in one enactment: what the person sends is an entry like any other, and the roles that it reaches are asked. |
-| TURN-1 | Over HTTP a caller sees the turns of the role of its token: the role by its name, the hash of the protocol, the enactment, the templates and the record. No token is 401; a token for a role that is no role of a protocol here is 403. |
-| TURN-2 | A filled template is sent as the role, and the engine's word is the status: 201, 200 for the same again, 409 with the reasons, 422. The entry says who sent it. The runtime goes on from it. |
-| TURN-3 | A role begins an enactment through `GET /opening` and `POST /messages`, and reads its record by the keys of the enactment. What is not there is 404; keys that are no JSON object are 422. |
-| TURN-4 | Who holds the scopes sees the parked turns and releases one while the deployment runs, and the turn is asked at once. A role of a protocol can hold one. What a role holds is asked of the gate at each request: a grant that is taken is gone from the next. Without the scope it is 403, `Refused`; what is not parked, and a role that is not there, is 404. |
-| TURN-5 | The API says what it is: each route but the sign-in takes the token, each body and answer is a named model, each status of a sent message is in the document. A deployment has the routes of what it names and no other. |
-| TURN-6 | The plugins: the app signs in by the identity of the deployment and its routes are over the runtime that was shared with it, until they are unmounted. The app needs an identity, and the routes the app and the runtime. Two identities are refused; routes without what they are over are said by name. |
-| TURN-7 | An enactment of a protocol with external parameters is begun with its seed: `GET /opening?seed=` gives the turn, and the message is sent with the seed, which its entry keeps. Without the seed it is not accepted. |
-| CONSUMER-1 | A consumer of the log is attached to the runtime by a name, until the block is left; the consumers are in the order in which they were attached. A second one by a name is `TwoConsumers` and takes nothing away; a name that none has is `UnknownConsumer`. The runtime asks nothing of a consumer by itself. |
-| CONSUMER-2 | Who holds `runtime.consumers:read`, and nobody else, sees each consumer: its name, the offset that it applies next, the end of the log, and each entry that it set aside, with the offset, the name of the error and what it said. |
-| CONSUMER-3 | Who holds `runtime.consumers:write` has one consumer retry: the offsets that are applied now, and what stays set aside as it was said this time. And has it rewind to an offset, from the start with none: it applies the log again from there. An offset that the log does not have is the consumer's `ValueError`, and moves nothing. A name that no consumer has is `UnknownConsumer`. Who may only see the consumers does neither, and nothing is done. |
-| CONSUMER-4 | Over HTTP, an operator sees the bridge of a deployment as a consumer, by the id of its entry. Entries that the knowledge service refused are shown as set aside; a retry applies them when what was wrong is mended, and says so. A rewind while the deployment runs makes again what was deleted, and changes nothing else. Without the scope it is 403, no token 401, a name that no consumer has 404, an offset that the log does not have 422. The gate of the knowledge server is the one that is asked, and is told of the runtime's nouns; a scope that is taken is gone from the next request. Each route takes the token, and each body and answer is a named model. |
-| EVENT-1 | A reader starts at an offset of the log, as a number or its digits, at `earliest` or at `latest`; the end of the log is an offset to start at. One that comes back goes on after the last entry that it had. An offset or an entry that the log does not have, and what is no start, is a `ValueError`. |
-| EVENT-2 | Each reader of the feed gets each entry from its own offset, once and in order: what the log has, across batches, and then what comes. A reader that comes back after its last entry misses nothing; one that comes back at the end misses what was added meanwhile. A reader that leaves takes nothing from the others. |
-| EVENT-3 | With `runtime.log:read` a role watches every entry, whether or not it is a role of a protocol; no other scope is that one. Without it a role of a protocol sees the entries of the messages that it sent or received in its protocol, and no other: nothing of another role, no parked turn. Each entry of a message is seen by exactly one role. What is neither watches nothing. |
-| EVENT-4 | One task waits for every reader: forty readers at the end take no thread. A stop ends each reader at once, and the run within `idle`. A feed that was stopped gives nothing, and runs again. A reader that began before the feed ran is woken when it runs. |
-| EVENT-5 | Over HTTP the log is a stream of server-sent events from an offset that the reader names: each entry one event, its `id` the offset and its data the entry, what is there and then what comes. With no `from` it starts at the end. `Last-Event-ID` goes on after that entry, whatever `from` says. |
-| EVENT-6 | A role's token gets the entries of its own messages, with the gaps of the others. No token is 401; a role that is no role of a protocol here and does not hold `runtime.log:read` is 403; a start that the log does not have is 422, as an error and no stream. The API says what the stream takes and what one event holds. |
-| EVENT-7 | `event-routes` needs the runtime and the app, shares the feed of the runtime's log with the app, and adds the route, until it is unmounted. A deployment that stops ends each open stream at once: the server tells the app before it stops, and does not wait out its grace. |
+| RUNTIME-1 | The runtime registers every role of each protocol under its protocol-qualified name, and exposes `host` immediately on construction. Unknown roles raise `UnknownRoleError`; duplicate protocol names raise `DuplicateProtocolError`. With no explicit policy, model-actor errors are classified as transient or permanent under `RetryPolicy` defaults. |
+| RUNTIME-2 | `assign()` binds an actor to a role for the duration of the context manager. Non-callables, unknown roles, and duplicate actors for the same role are rejected without altering existing assignments. Roles without an actor are never dispatched. |
+| RUNTIME-3 | Assigned actors are dispatched as dictated by the log until `stop()` is called—covering both turns already enabled at startup and turns enabled by subsequent entries. Actors may be coroutine functions. Each message is sent once. |
+| RUNTIME-4 | The runtime holds no private durable state: a new runtime constructed on the same log resumes from where the previous one stopped and runs to completion. An interrupted dispatch writes nothing and is dispatched again. |
+| RUNTIME-5 | `stop()` waits for dispatches whose actors have already begun executing, and dispatches no further turns. Otherwise `run()` exits immediately—including while waiting on log growth or on a retry timer (in which case the failed turn is not parked). Calling `stop()` before `run()` begins causes `run()` to exit as soon as it starts. |
+| RUNTIME-6 | Actors can be assigned and unassigned while the runtime is running. A newly assigned actor is dispatched immediately for every pending turn of its role; once unassigned, its role is no longer dispatched. If an actor assigned with a `fault` callback raises an error outside the retry policy, the runtime withdraws the actor, invokes `fault`, leaves the turn pending, and continues running. Calling `run()` while already running raises `AlreadyRunningError`. |
+| RUNTIME-7 | A failed turn is retried according to the policy and then parked: recorded in the log, logged at `ERROR` level, and delivered to every `TurnParked` listener (which may be a coroutine function). A runtime starting on a log with an already-parked turn does not dispatch it and emits `TurnParked` again. Releasing a parked turn while stopped queues it for the next startup; releasing it while running dispatches it immediately. |
+| RUNTIME-8 | An error outside the retry policy raised by an actor without a `fault` callback terminates `run()` and propagates to the caller. Nothing is written for that attempt, and the runtime can be started again. |
+| RUNTIME-9 | Each dispatch passes through the subclass hook `on_dispatch`. By default, failed dispatches, engine-rejected transactions, and parked turns are logged with the protocol-qualified role name. |
+| RUNTIME-10 | Offline CLI commands (`parked` and `release`) list parked turns with protocol-qualified role names and release a parked turn on a stopped deployment. Unparked turns, non-object JSON keys, unknown roles, and missing logs report clear errors. With `--state`, parked turns are read from and releases are written to the state file; a mismatched state file is rejected. |
+| RUNTIME-11 | `compile` produces a protocol document combining flint-lang's compiler output and verifier verdict, written beside the charter and loadable by deployments. Multi-protocol charters require `--protocol`. A protocol not proved safe within the state budget is rejected with the verifier's findings (`UnsafeProtocolError`) and writes nothing. |
+| RUNTIME-12 | The runtime emits `DispatchFinished` after each dispatch and runs `Dispatching` as a waterfall around each actor invocation. A listener that calls `next()` unchanged alters nothing; one that passes a modified turn invokes the actor with that turn; one that skips `next()` suppresses the actor call and sends nothing; one that returns a transaction in place of `next()` submits that transaction. |
+| RUNTIME-13 | `ModelRequesting` and `ToolCalling` run as waterfalls around an agent's LLM requests and tool executions via `RuntimeEventsCapability`. With no listeners, the agent behaves identically to having no capability. Listeners calling `next()` observe the turn, request or tool arguments, and return value; listeners passing modified requests or arguments execute with those changes; listeners skipping `next()` substitute their own response. |
+| RUNTIME-14 | The runtime runs each dispatch in its own `asyncio` task. Dispatches for different enactments of the same role and for different roles in the same enactment execute concurrently. The runtime enforces no built-in concurrency limit. |
+| RUNTIME-15 | A `Dispatching` listener that awaits delays only its own dispatch; all other dispatches proceed. |
+| RUNTIME-16 | `stop()` stops accepting new turns, cancels every dispatch whose actor has not yet begun executing (`begun=False`), and waits for every dispatch whose actor is already executing (`begun=True`) to complete. Cancelled dispatches leave their turns pending. A dispatch counts as begun even if a `Dispatching` listener invokes `next()` from a child task it spawned. |
+| RUNTIME-17 | An unhandled fault terminates `run()` and propagates. All other incomplete dispatches are cancelled and their turns remain pending. An exception raised by `on_dispatch` terminates `run()` in the same way. |
+| RUNTIME-18 | `active_dispatches()` returns every active dispatch with its `role`, enactment `keys`, `attempt`, `since`, and `begun` flag, ordered by start time. |
+| RUNTIME-19 | A transaction returned by an actor after its role's record has changed is validated by the engine like any other submission: if it is no longer enabled, the engine rejects it and the role is dispatched for the updated record. |
+| OFFER-1 | `Toolsets.offer()` provides toolsets to the named roles for the duration of its context manager, in offer order. Duplicate role names in one offer receive the toolset once. An unknown role raises `UnknownRoleError` before mutating any role's offers. |
+| ROLE-1 | `sqlite-log` provides `Log` backed by a SQLite file relative to the deployment root, creating and logging it if absent and closing it on unmount. Invalid log files are rejected. |
+| ROLE-2 | `runtime` builds a `Runtime` from protocol documents resolved relative to the deployment root, applies `retry` settings, and runs `runtime.run` as its task. Protocol documents without a passing safety verdict are rejected at mount by flint-lang's loader. |
+| ROLE-3 | An actor plugin binds one role to its actor from mount until unmount. Unknown roles and duplicate actors for a role fail the actor plugin's mount; under `--strict`, nothing starts. Custom actor plugins subclass `RoleActor` with an `actor()` method and their own config class. |
+| ROLE-4 | `function` resolves its callable from `module:name`. Missing targets, malformed import paths, and non-callables are rejected at mount. |
+| ROLE-5 | A full deployment runs the returns-desk protocol to completion. If stopped while an actor is executing, the dispatch receives the grace period before cancellation, and `run()` finishes before any plugin unmounts. Restarted on the same log, it resumes and sends each message once. Started a third time, it sends nothing. |
+| ROLE-6 | `agent` configures an `AgentActor` from its config fields. On each turn it receives all toolsets offered to its role at turn start—including toolsets offered by plugins listed after it or added while it is mounted. With no offers, it receives no tools. Its model connects to the configured endpoint using the API key from `key_env`; an unset `key_env` fails mount, and under `--strict` nothing starts. |
+| ROLE-7 | `decision` configures a `DecisionActor` with its `ontology`, `threshold`, `settings`, and model endpoint. |
+| ROLE-8 | All plugins are discovered via entry points, and the kernel plans their mount order from declared `needs` and `provides`. |
+| ROLE-9 | `sqlite-state` provides `StateStore` backed by a SQLite file relative to the deployment root, creating and logging it if absent and closing it on unmount. Restarts find the state synced with the log; if the state file is deleted while stopped, the next startup rebuilds it from the log. A state file that does not match the log fails the `runtime` plugin's mount (under `--strict`, nothing starts); a corrupt state file is rejected. `memory-state` stores rows in memory. |
+| ROLE-10 | Under the kernel, the runtime emits events on the kernel's `Events` bus, allowing any plugin to subscribe via `ctx.on` until unmount regardless of plugin entry order. |
+| ROLE-11 | `agent` attaches `RuntimeEventsCapability` to its actor so `ModelRequesting` and `ToolCalling` fire on the kernel's event bus, enabling plugins to wrap agent model calls and tool executions. |
+| ROLE-12 | Two plugin groups can each run their own protocols with isolated log, state, and runtime instances in their own directories ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups"). Each runtime emits events within its group, and a top-level listener observes both. |
+| ROLE-13 | Actor plugins can be added, replaced, and removed while the runtime is running without remounting the runtime. An unclassified exception from an actor faults only its own plugin: the kernel marks that plugin `failed`, the runtime and all other plugins keep running, nothing is parked, and the turn is dispatched once the role has an actor again. |
+| ACT-1 | Any role belonging to a protocol in the runtime can act via `acting()`. Any other name—such as an operator role, an unqualified role name, or a role from an unloaded protocol—raises `UnauthorizedRoleError`. |
+| ACT-2 | A role sees its own actionable turns ordered oldest enactment first up to `limit`, its opening turn if it can initiate an enactment, and its record for any enactment. |
+| ACT-3 | Submitting a message as a role returns the engine's outcome (`accepted`, `duplicate`, `refused`, `conflict`, `malformed`). Accepted entries record the sender in their envelope. Messages belonging to another role or protocol raise an error. Nothing is written unless accepted. |
+| ACT-4 | Listing parked turns requires `runtime.parked:read`, and releasing one requires `runtime.parked:write`; neither implies the other, and neither is granted by entity-type scopes, `*:read`/`*:write`, or other runtime nouns. Missing scopes raise `PermissionDeniedError`. Parked turns carry protocol-qualified role names; releasing while running dispatches immediately. Releasing an unparked turn returns `False`; an unknown role raises `UnknownRoleError`. |
+| ACT-5 | Humans and automated actors participate seamlessly in the same enactment: human submissions become ordinary log entries that trigger downstream role dispatches. |
+| TURN-1 | Over HTTP, a caller lists actionable turns for the token's role: protocol-qualified role name, protocol hash, enactment keys, templates, and record (`TurnResponse`). Missing tokens return 401; tokens for roles not in the runtime return 403. |
+| TURN-2 | `POST /messages` submits a filled template as the caller's role and maps the engine outcome to HTTP status codes: 201 (accepted), 200 (duplicate), 409 (refused/conflict with reasons), 422 (malformed). Accepted entries record the sender and advance the runtime. |
+| TURN-3 | A role initiates an enactment via `GET /opening` and `POST /messages`, and retrieves its enactment record via `GET /record?keys=`. Missing opening turns or records return 404; non-object JSON `keys` return 422. |
+| TURN-4 | Callers with the required runtime scopes list parked turns and release them while the deployment runs, triggering immediate re-dispatch. Protocol roles may hold these scopes. Scopes are queried from the gate on every request, so revocations take effect immediately. Missing scopes return 403 (`PermissionDeniedError`); unparked turns and unknown roles return 404. |
+| TURN-5 | The OpenAPI schema accurately documents the API: every route except sign-in requires authentication, every request and response body is a named Pydantic model, and all status codes for `POST /messages` are declared. A deployment exposes only the routes of the plugins it configures. |
+| TURN-6 | Plugin wiring: `rest` authenticates via the deployment's `Identity` and routes delegate to the shared `Runtime` until unmounted. `rest` requires `Identity` and `Gate`; `runtime-routes` requires `RestApp` and `Runtime`. Duplicate identities are rejected; routes missing their backing service fail with a named error (`MissingServiceError`). |
+| TURN-7 | Enactments of protocols with external parameters start with a `seed`: `GET /opening?seed=` returns the opening turn and `POST /messages` submits with `seed`, which is stored on the entry. Omitting a required seed is rejected by the engine. |
+| CONSUMER-1 | `attach()` registers a log consumer by name until exit, preserving attachment order. Duplicate names raise `DuplicateConsumerError` without disturbing existing consumers; unknown names raise `UnknownConsumerError`. The runtime does not drive consumers itself. |
+| CONSUMER-2 | Callers holding `runtime.consumers:read`—and no one else—can list every consumer with its name, next offset, current log end, and set-aside entries (offset, exception name, and message). |
+| CONSUMER-3 | Callers holding `runtime.consumers:write` can retry a consumer (returning newly applied offsets and updated remaining set-aside entries) and rewind a consumer to an offset (default `0`), causing it to replay from there. Out-of-range offsets raise the consumer's `ValueError` without moving the cursor; unknown consumer names raise `UnknownConsumerError`. Read-only callers cannot trigger retry or rewind. |
+| CONSUMER-4 | Over HTTP, operators inspect the bridge as a consumer named by its plugin entry ID. Entries rejected by the knowledge service appear as set aside; retrying after fixing the issue applies them and reports the applied offsets. Rewinding while running recreates deleted derived facts without altering unrelated data. Missing scopes return 403, missing tokens return 401, unknown consumer names return 404, and out-of-range offsets return 422. The knowledge server's gate resolves scopes and registers runtime nouns; revocations apply on the next request. All routes require authentication and use named Pydantic models. |
+| EVENT-1 | `Feed.start()` accepts an integer offset, decimal digit string, `earliest`, or `latest` (including `log.end()`). `Feed.after()` resumes after a reader's last received offset string. Out-of-range offsets or invalid cursor strings raise `ValueError`. |
+| EVENT-2 | Each follower of `Feed` receives every visible entry from its starting offset once and in order across batches, then streams live entries as they arrive. Reconnecting after the last received offset misses nothing; reconnecting at `latest` misses entries added while disconnected. One follower disconnecting does not affect others. |
+| EVENT-3 | Roles holding `runtime.log:read` see every log entry regardless of whether they belong to a protocol; no other scope grants this. Without `runtime.log:read`, a protocol role sees only entries for messages it sent or received in its protocol (no other roles, no parked turns), and each message entry is visible to exactly one role. Roles with neither see nothing (`UnauthorizedRoleError`). |
+| EVENT-4 | A single background task tails the log for all readers: forty concurrent readers at the tail consume no extra threads. `stop()` terminates every active follower immediately and ends `run()` within `idle` seconds. A stopped feed yields nothing and can be started again. Followers that start before `run()` begins are woken when `run()` starts. |
+| EVENT-5 | Over HTTP, `GET /events` streams log entries as SSE from the requested offset: one event per entry, with `id` set to the offset and `data` holding the JSON entry, replaying existing entries before tailing new ones. Omitting `from` starts at `latest`. `Last-Event-ID` takes precedence over `from` and resumes after that offset. |
+| EVENT-6 | A role's token receives only its own message entries, leaving gaps at other offsets. Missing tokens return 401; roles outside any protocol lacking `runtime.log:read` return 403; invalid starting offsets return 422 as a JSON error before opening any stream. The OpenAPI schema documents the query parameters and SSE item schema. |
+| EVENT-7 | `event-routes` requires `Runtime` and `RestApp`, shares the log `Feed`, and registers `GET /events` until unmounted. Stopping a deployment terminates open SSE streams immediately via `AppClosing` without waiting out Uvicorn's shutdown grace. |
 
-[tools.md](tools.md) has TOOL-9 and TOOL-10 for the knowledge tools as a plugin and for the example deployment, and [plugins.md](plugins.md) has what changed in the kernel.
+[tools.md](tools.md) defines TOOL-9 and TOOL-10 for `knowledge-tools` and the returns-desk deployment, and [plugins.md](plugins.md) summarizes the kernel changes.
 
-## What differs from the shape that was shown
+## Deviations from the initial design
 
-| The shape said | What is built | Why |
+| Initial design | Built implementation | Rationale |
 |---|---|---|
-| One change in the kernel: tasks end before any plugin is unmounted. | That, and three smaller ones: `ctx.ready`, a settings type read through a base class, and `module:name` for any member. | `ready` is what makes the row above work, and is Cordis's `ready` event. The second came out of a test: a plugin of `RoleActor` with no settings of its own got the wrong type. |
-| Releasing a parked turn needs the kernel stopped; no command was named. | `python -m tinderbox.runtime parked` and `release`, for a deployment that does not run. | Without them a parked turn could not be released at all from a deployment file. |
-| Nothing on the knowledge tools' roles. | `knowledge-tools` asks the knowledge service for the scopes of each role when it is mounted. | A role that the gate does not have would have every call refused. That is a deployment set up wrong, and it is said before anything starts. |
-| Nothing on logging. | `python -m firebox run` writes what the plugins log, from `--log` up, `info` by default. | A deployment that runs a protocol says each message that is sent. |
+| One kernel change: stop tasks before unmounting plugins. | That change plus three additions: `ctx.ready`, reading config types through generic base classes, and `member("module:name")` for arbitrary callables. | `ready` supports late toolset discovery (mirroring Cordis's `ready` event). Generic base-class config resolution fixed `RoleActor` subclasses without their own config type. |
+| Releasing parked turns requires stopping the kernel; no CLI command was specified. | Added `python -m tinderbox.runtime parked` and `release` for stopped deployments. | Without CLI commands, operators could not release parked turns for a stopped deployment file. |
+| No mount-time validation of roles configured on `knowledge-tools`. | `KnowledgeToolsPlugin` queries `KnowledgeService` for each configured role's scopes at mount. | A role unregistered in the gate would fail on every tool call; failing at mount catches misconfiguration immediately. |
+| No logging behavior specified. | `python -m firebox run` outputs plugin log lines from `--log` up (`info` by default). | Running protocol deployments should report sent messages and failures out of the box. |
 
-## A run against a model
+## Live model run
 
-By hand, 2026-12-03, on the endpoint that Richard allowed for such runs; no test reaches a model. `examples/returns-desk/tinderbox.yml` with a patch that names the endpoint, the log and the knowledge base, after `python deployment.py kb --returns 4`.
+Executed manually on 2026-12-03 against a local model endpoint (automated tests never call live model endpoints). Ran `examples/returns-desk/tinderbox.yml` with a machine-local patch specifying the endpoint, log, and knowledge base after seeding with `python deployment.py kb --returns 4`.
 
-| | |
+| Metric | Observation |
 |---|---|
-| Returns | 4, each ended; the run ended by itself and the command with 0 |
-| Requests to the model | 40, for the 7 turns of support |
-| Entries in the log | 42 |
-| The worn item | Rejected, with the policy as the reason |
-| The one refund over 200.00 | Escalated to finance, with the price of the order as the knowledge base has it |
-| What support read with | The knowledge tools, which its entry does not name: the `knowledge-tools` entry offered them to its role |
+| Returns | 4 returns processed to completion; the run finished cleanly with exit code 0 |
+| Model requests | 40 requests across 7 `support` turns |
+| Log entries | 42 entries written |
+| Worn item | Rejected, citing the return policy |
+| Refund over 200.00 | Escalated to `finance` using the order price read from the knowledge base |
+| Tools used by `support` | Knowledge tools offered by `knowledge-tools` without being listed on the `agent` entry |
 
-One run of one model. A stop in the middle and a start again were not done by hand; ROLE-5 does them with functions as actors.
+This was a single manual run against one model. Stopping mid-dispatch and resuming was not tested manually against a live model; ROLE-5 verifies stop-and-resume behavior with function actors.
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| **A stop cancels an ask whose actor has not begun.** | Such an ask only waits in a listener, for a slot for one. Without this, a plugin that holds asks would hold a stop until the kernel's grace ran out. The cost: a listener that did work before it went on has that work cut. |
-| **After a fault, an ask that has ended is not cancelled.** | Its message is in the log, and only the listeners of `AskEnded` are still being told: the trajectory of that ask gets its end. The cost: the run ends that much later. |
-| **`open()` is on the runtime, with no route over HTTP.** | The runtime has the tasks. A route is for whoever needs one. |
-| **The host takes every role of each protocol.** | There is no transport between two hosts yet, so a message between two roles is delivered here. The cost: a deployment cannot run one role of a protocol and leave the others to another host. |
-| **The log is a plugin of its own, which provides `Log`.** | Another store is another plugin, and the bridge to the knowledge base will need the same log. The cost: one more entry in the file. |
-| **The log file is made when it is not there.** | The first start of a deployment has no log yet. The cost: a path written wrong starts on an empty log and says only that it made one. |
-| **Tools are offered to roles; an agent's entry names none.** | A plugin that brings tools needs no word from the agent's entry. The cost: to see what an agent has, you read the entries that offer tools. |
-| **The model is in the actor's entry.** | No registry of models. The cost: two agents on one endpoint repeat three lines. |
-| **A stop cuts a wait and lets an open ask end.** | A wait writes nothing, so it need not be waited for; an ask that is nearly done should not be thrown away. The cost: the runtime notes whether an actor is being asked, by a wrapper around each actor. |
-| **A stop that cuts a wait leaves a thread.** | The dispatcher waits for the log in a thread, which cannot be cut. It ends by itself within a second and its result is thrown away. The cost: the process can take up to a second longer to end. |
-| **An actor that is taken away while the runtime runs is asked until the run ends.** | The dispatcher has its actors from its start. Under the kernel the run has ended before any plugin is unmounted, so it does not come up there. |
-| **An error that the policy does not name ends the run.** | It is the dispatcher's own rule: such an error is a fault of the program. Under the kernel the task of the runtime's plugin then ends with the error, and the plugin is `failed`. The deployment stops with the error when it runs with `--strict`, as Tinderbox's deployments do ([plugins.md](plugins.md)), or under a supervisor with `give_up: stop`. Without either, the other plugins keep running. |
-| **The operator's commands open the log themselves.** | They are for a deployment that does not run. The cost: used on one that runs, a release stops it. Nothing keeps the operator from that but the text of the command. |
-| **A token for a role is the right to act as it; no scope is asked.** | Richard, 2026-12-02, of the gate: "Why can't they just mean the same thing? If agents are principals anyway..." A principal that is bound to a role acts as it. The cost: reading a role's turns and sending its messages cannot be given apart. It answers open point 6 and is his to overrule. |
-| **To operate takes scopes, handed to the runtime as data** (2026-12-04; before, operators were named on the `runtime` entry). | The runtime reads the gate's `Scopes` and refuses by them; the surface asks the gate. So the two services still do not know each other, and who operates is a grant that is changed while the deployment runs. The cost: every deployment with the app needs a gate, its own or the knowledge server's. |
-| **The rules of acting and operating are in the service.** | So the HTTP routes decide nothing, as the knowledge routes do not. |
-| **JSON, and no page.** | See the limits. |
-| **The state is a plugin of its own, at Richard's word.** | Claude had sketched it so, then proposed a setting of the `runtime` entry in its place, since nothing but the host needs the store. Richard: "Hey, no I think it should be a plugin ... Please make it one." Another store for the state is another plugin that provides `StateStore`. The cost: one more entry in the file, and a deployment must name one of the two. |
-| **A consumer is a port of the runtime, and the bridge attaches to it.** | The routes are in one surface and the bridge is another, and no surface imports another. The other ways were a change of that rule: routes in the bridge, or the HTTP surface importing the bridge. Richard chose this one, 2026-12-03 ("Build it"). The cost: the runtime has one more thing in it, and the port is drawn from the one consumer that there is. |
-| **A consumer is named by the id of its entry.** | It is what the operator wrote in the deployment file. The name of the bridge's mark, `host-log`, says which log it is of, and not which consumer it is. The cost: an entry that is renamed is another name to the operator. |
-| **`POST /consumers/{name}/rewind` must name its offset.** | An empty request should not apply a whole log again. `Operating.rewind` takes 0 when none is given. |
-| **The stream is a plugin of its own, `event-routes`.** | A deployment that wants no stream names none, and one with a feed of its own swaps the step. The cost: one more entry in the file. |
-| **The stream is of the log, and waits for no consumer.** | See "What a nudge does not promise". Richard was shown the other way, `?behind=bridge`, and said "Build it" of this one, 2026-12-03. |
-| **With `runtime.log:read` a role sees each entry; without it, its own.** | The runtime's rule for a role is that it sees its own record and nothing of another role; the stream keeps it. The cost: a role's offsets have gaps, which say that other entries exist. |
-| **No filter by kind or protocol.** | The reader filters. A role's token narrows already. The cost: an operator's reader that wants one kind is sent all. |
-| **The web server tells the app before it stops.** | A stream is a request that does not end, and uvicorn waits for an open request for its whole grace. The web server fires `AppClosing`, and the plugin of a stream listens and stops its feed. The cost: whoever serves the app in another way fires it too. |
-| **The model of an event is written into the OpenAPI document by hand.** | FastAPI names the model of a streamed item only when the item has no `id`. The cost: a few lines in `rest/events.py`, built from the model `EntryEvent`, so that the two cannot differ. |
-| **Loading a protocol into the gate stays the operator's command.** | The runtime and the knowledge service do not know each other. The cost: a deployment with both has the protocol named twice, once in its file and once at `python -m tinderbox.service load`. |
+| **Cancel dispatches waiting in `Dispatching` on `stop()`.** | Waiting dispatches are typically queued on concurrency slots; letting them wait would stall shutdown until the kernel's grace expired. Trade-off: any pre-`next()` work done by a listener is interrupted. |
+| **Do not cancel dispatches that have already entered `ENDED` after a fault.** | Their message is already committed to the log and only `DispatchFinished` notifications remain, ensuring trajectory recorders close those runs cleanly. Trade-off: shutdown waits briefly for telemetry listeners. |
+| **Keep `active_dispatches()` on `Runtime` with no HTTP route.** | The runtime owns the dispatch tasks; deployments needing an HTTP inspection endpoint can expose one directly. |
+| **Register every role of every protocol on one host.** | There is no inter-host transport yet, so all inter-role messages deliver locally. Trade-off: a deployment cannot split roles of one protocol across separate hosts. |
+| **Make the log a standalone plugin providing `Log`.** | Swapping log backends becomes swapping one plugin, and consumers like the bridge share the same `Log`. Trade-off: one extra entry in the deployment file. |
+| **Create the log file automatically if absent.** | First startup of a fresh deployment has no log file yet. Trade-off: a mistyped path silently initializes an empty log and logs an info message. |
+| **Offer tools to roles via `Toolsets` rather than listing tools on agent entries.** | Tool-providing plugins need no coupling to agent entries. Trade-off: inspecting an agent's available tools requires checking all tool-offering entries for its role. |
+| **Configure the model inline on each actor entry.** | Avoids introducing a separate model registry. Trade-off: multiple agents sharing one endpoint repeat three config lines. |
+| **Interrupt idle waits on `stop()` while letting executing actors finish.** | Waiting writes nothing and needs no grace; an actor nearly finished producing a message should not be aborted unnecessarily. Trade-off: the runtime wraps each actor to track its `WAITING`/`WORKING`/`ENDED` stage. |
+| **Allow a background `log.wait()` thread to exit on its own after `stop()`.** | The dispatcher polls the log in a worker thread that cannot be forcefully killed; it times out within `idle` seconds and discards its result. Trade-off: process exit can take up to `idle` seconds. |
+| **Withdraw actors dynamically from the live dispatcher on unmount.** | Exiting `assign()` calls `dispatcher.unassign()`, stopping future dispatches for that role immediately while allowing any already-executing dispatch to finish cleanly. |
+| **Treat unclassified actor errors without a `fault` callback as fatal to `run()`.** | Follows the dispatcher's fail-loud rule for program bugs. Under the kernel, `ProtocolRuntime`'s task fails and the plugin becomes `failed`; with `--strict` (Tinderbox's default; [plugins.md](plugins.md)) or a supervisor configured with `give_up: stop`, the deployment exits with that error. Without either, other plugins keep running. |
+| **Have CLI operator commands open the log directly.** | Intended strictly for stopped deployments. Trade-off: running `release` against a live deployment triggers `ConcurrentWriterError` in the running runtime; only documentation warns against it. |
+| **Treat a protocol-role token as full authority to act as that role, with no extra scopes.** | A principal bound to a role acts directly as that role without redundant per-role submission scopes. Trade-off: read-only access to a role's turns cannot be separated from sending messages as that role. |
+| **Authorize operational actions via gate scopes passed as data** (2026-12-04; previously configured as an operator list on `runtime`). | `OperatorClient` enforces `Scopes` while the HTTP surface queries `Gate`, keeping `Runtime` and `Gate` decoupled and making grant changes take effect immediately. Trade-off: every deployment with `rest` requires a gate (standalone or from `knowledge-server`). |
+| **Keep role and operator authorization rules in `tinderbox.runtime`.** | Keeps HTTP routes thin and policy-free, matching `knowledge-routes`. |
+| **Expose JSON APIs only, with no bundled UI.** | See "Known limits". |
+| **Make the state store a standalone plugin.** | Exposing `StateStore` as its own plugin allows swapping state backends by swapping one deployment entry rather than coupling storage configuration to `runtime`. Trade-off: every deployment must configure either `sqlite-state` or `memory-state`. |
+| **Host the `Consumer` protocol on `Runtime` so `BridgePlugin` attaches there.** | `tinderbox.rest` and `tinderbox.bridge` are sibling surfaces that must not import each other; alternatives required either routes inside `bridge` or `rest` importing `bridge`. Trade-off: `Runtime` carries an extra registry shaped by the single built-in consumer. |
+| **Name each attached consumer by its plugin entry ID.** | Matches what the operator wrote in `tinderbox.yml`; the bridge's mark name (`host-log`) identifies the log rather than the consumer instance. Trade-off: renaming the entry changes the consumer's operator-facing name. |
+| **Require an explicit `offset` in `POST /consumers/{name}/rewind`.** | Prevents an empty request body from accidentally replaying the entire log. `OperatorClient.rewind()` still defaults `offset` to `0` in Python. |
+| **Ship `event-routes` as a separate plugin.** | Deployments that do not need SSE omit it, and deployments with custom feed behavior can override `EventRoutes.feed()`. Trade-off: one extra entry in the deployment file. |
+| **Stream directly from the log without waiting for consumers.** | Keeps SSE streaming decoupled from downstream consumers instead of introducing consumer-barrier parameters such as `?behind=bridge` (see "Event notifications do not imply consumer catch-up"). |
+| **Filter streams by `runtime.log:read` vs. protocol role.** | Preserves the runtime's isolation invariant that a protocol role sees only its own records. Trade-off: role-scoped streams have gaps in offsets, revealing that other entries exist. |
+| **Omit server-side filtering by entry kind or protocol on `/events`.** | Clients filter locally, and role tokens already narrow the stream. Trade-off: operator streams receive every entry across all protocols. |
+| **Emit `AppClosing` before Uvicorn stops.** | Open SSE streams never finish on their own and would stall Uvicorn for its full shutdown grace. `WebServer.stop()` emits `AppClosing` so `EventRoutes` and `TrajectoryRoutes` stop their feeds immediately. Trade-off: alternative servers must also emit `AppClosing`. |
+| **Declare the SSE item schema explicitly in `rest/events.py`.** | FastAPI infers SSE item schemas automatically only when events have no `id`. Trade-off: a small manual schema wrapper built from `EntryEvent.model_json_schema()` keeps them in sync. |
+| **Keep loading protocols into the gate as an explicit operator command.** | `Runtime` and `KnowledgeService` remain decoupled. Trade-off: deployments using both specify the protocol document in `tinderbox.yml` and also load it via `python -m tinderbox.service load`. |
 
 ## Known limits
 
-- **The runtime has no limit on open asks.** A start on a log with a thousand owed turns starts a thousand tasks. The plugin `ask-limits` holds them ([limits.md](limits.md)).
-- **One event loop, one process.** An actor that computes without awaiting holds every other ask for that long.
-- **A browser's own `EventSource` sends no bearer token.** In a deployment that names the plugin `session` it opens the stream by the session cookie ([server.md](server.md), "For a page in a browser", SESSION-2). Without that plugin the stream is read with `fetch`, or by a backend that holds the token.
-- **An event can come before the knowledge base has its facts.** See "What a nudge does not promise".
-- **A long catch-up is read on the event loop,** a hundred entries at a time, and lets the others run between two batches. A read of the SQLite log is short; a log that is slow to read would hold the loop for that long.
-- **A stream outlives its token.** Who is asking is checked when the stream begins: a principal that is unbound from the role, and a token that ends, do not end a stream that is open.
-- **No command for a consumer of a deployment that does not run.** A start retries what is set aside. A rewind needs the deployment to run.
-- **A rewind takes nothing away.** What the entries make is made again; a fact that a changed mapping does not make any more stays in the knowledge base.
-- **No page for a person.** The routes are JSON, and Tinderbox serves no page. A page of a deployment's own signs in by the session cookie ([server.md](server.md), "For a page in a browser"); `tinderbox.actors.form` makes the form of a turn.
-- **No scope on a role's own turns.** A token for a role reads that role's turns and sends its messages; there is no way to let a principal read and not send. The scopes on the runtime's nouns are for operating.
-- **`GET /turns` reads every turn of the role and gives the first of them.** The limit is not asked of the state store.
-- **One document for a protocol name.** Two versions of a protocol cannot run side by side, and a log that has entries of a version that is not loaded is refused by the host.
-- **Every role on one host.** See the first choice.
-- **What begins an enactment is the deployment's own.** The example has a plugin for it, `deployment.Returns`.
-- **`run` writing the plugins' log lines is held by no test.** Under pytest the logging is set up already, and the command then leaves it alone.
-- **At `info`, the HTTP client writes a line for each request to the model,** with the address of the endpoint. `--log warning` leaves them out, and with them the line for each message that is sent.
-- **No plugin for a tool set that is not the knowledge tools.** A function as a tool is given in code, to a subclass of `AgentRole`.
-- **A module of the deployment's own is found from where the command is run.** `desk:carrier` needs `desk.py` where Python looks, so the example is run from its directory; a path in the settings does not have this limit.
+- **No built-in concurrency limit on active dispatches.** Starting on a log with a thousand pending turns spawns a thousand tasks unless the `concurrency-limits` plugin is configured (`max_concurrent` and per-role limits; [limits.md](limits.md)).
+- **Single event loop, single process.** A synchronous actor that performs CPU-bound or blocking I/O work stalls every other active dispatch for its duration.
+- **Browser `EventSource` cannot send `Authorization` headers.** In deployments with the `session` plugin, `EventSource` authenticates via the session cookie ([server.md](server.md), "Browser clients", SESSION-2). Without `session`, clients must stream via `fetch` or a backend proxy holding the bearer token.
+- **SSE events can arrive before the bridge updates the knowledge base.** See "Event notifications do not imply consumer catch-up".
+- **Catch-up reads run on the event loop in batches of 100 entries,** yielding control between batches. SQLite reads are fast, but a slow log backend would block the loop during each batch read.
+- **Open streams outlive token expiry and role revocation.** Authorization is checked when the SSE connection opens; unbinding a role or token expiration does not close an already-open stream.
+- **No offline CLI for log consumers.** Startup automatically retries set-aside entries, whereas rewinding a consumer requires the deployment to be running.
+- **Rewinding a consumer does not delete stale derived facts.** Entries are re-applied in order, but facts no longer produced by a modified mapping stay in the knowledge base.
+- **No bundled web UI.** Tinderbox exposes JSON routes only. Browser frontends authenticate via `session` ([server.md](server.md), "Browser clients"); `tinderbox.actors.form` builds turn form descriptions.
+- **No read-only scope for a protocol role's own turns.** Authenticating as a protocol role grants both reading turns and submitting messages; runtime scopes govern operator endpoints only.
+- **`GET /turns` loads all enabled turns for the role before slicing to `limit`.** The limit is not pushed down to the state store.
+- **One version per protocol name.** Two versions of the same protocol cannot run side by side, and the host rejects a log containing entries for an unloaded protocol version.
+- **All roles run on one host.** See the fourth design choice above.
+- **Starting enactments is deployment-specific.** The returns-desk example supplies its own plugin (`deployment.Returns`) to initiate returns.
+- **Logging output from `firebox run` is not covered by automated tests.** Under `pytest`, logging is already configured, so the CLI leaves logging setup untouched.
+- **At `INFO` log level, the HTTP client logs every model request** including the endpoint URL. Running with `--log warning` suppresses those lines along with sent-message info logs.
+- **No generic plugin for arbitrary Python function toolsets.** Custom function tools must be supplied in Python by subclassing `AgentRole`.
+- **Python resolves deployment-local module names from the current working directory, not from the directory of the root deployment file.** `desk:carrier` works only when Python's import path includes `desk.py`, which is why examples are run from their own directories; file paths in config fields resolve against the deployment file's directory and do not have this restriction.

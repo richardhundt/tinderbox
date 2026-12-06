@@ -1,36 +1,34 @@
-# The gate
+# Gate
 
-The scopes of each role. A piece of its own: it knows no principal, and nothing of what its scopes guard.
+Maps protocol roles and deployment-defined roles to `noun:verb` scopes. Standalone piece: it has no concept of principals and knows nothing about the resources its scopes protect.
 
-**Status, 2026-12-02:** built on Richard's word ("Build the gate"), and changed the same day when the knowledge server was built ("Okay, build it"): the view that stood in front of a knowledge base moved out of this piece into the service ([server.md](server.md)), and the gate now keeps the roles that it has loaded. Richard has not reviewed the rules. Access to one's own data is parked by him and is not here.
+## Scope and design principles
 
-## What Richard settled
+- **Protocol roles are gate roles.** Roles defined in loaded protocols serve directly as authorization roles without a separate role mapping layer.
+- **Protocol-focused, not a general RBAC system.** The gate is designed specifically around protocol roles; deployments requiring general-purpose RBAC should use an external identity and access system such as Keycloak.
+- **Non-protocol scopes are a convenience.** Unqualified roles and `noun:verb` scopes outside protocols are supported so deployments do not have to run a separate authorization system for operational or service roles.
+- **No principals inside the gate.** Principal authentication and role bindings live in a separate outer layer ([identity](identity.md)).
+- **Replaceable storage.** The grant store is isolated behind a storage protocol so it can be replaced independently of the log and knowledge base stores.
+- **Knowledge enforcement lives in a separate layer.** Combining `Gate` and `Knowledge` belongs to `tinderbox.service` (`GatedKnowledge`, [server.md](server.md)) so neither piece depends on the other.
+- **Own-data (row-level) access is deferred.** Restricting callers to their own records introduces row-level access control and relationship-traversal semantics that are intentionally out of scope here.
 
-- **A role of a protocol is the role of the gate.** "Why can't they just mean the same thing? If agents are principals anyway..."
-- **It is not a general system of access rules.** "the RBAC system for our purposes is not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else."
-- **Scopes outside a protocol are a convenience.** "it may be a convenience to also allow support for `noun:verb` scopes that aren't tied to protocols so that you don't *have to* run another auth system."
-- **The gate knows no principal.** "Yes, the gate doesn't need them. Some outer layer does". That layer is [identity](identity.md).
-- **Its store is its own.** "each storage layer should be cleanly replaceable by a different store without interfering with the other two."
-- **Where it meets the knowledge base is not here.** "`GatedKnowledge` must combine `Gate` and `Knowledge` somehow, so a fourth thing". That is the service.
-- **Parked:** "Okay, park the own-data access, I need to think about it. That leads inevitably to row-level access control with all the complications as to what that means for relationship traversal."
+## Components
 
-## The parts
-
-| Part | What it is | What it knows |
+| Component | Responsibility | Dependencies |
 |---|---|---|
-| `Scopes` | A set of scopes, each `noun:verb`. One question: may this verb be done to this noun? | Nothing else. |
-| `Gate` | The roles of the protocols that were loaded, and the scopes granted to each, kept in a `GrantStore`. | Protocols, and the nouns that it is handed. No principal, no entity. |
+| `Scopes` | Immutable set of `Scope` (`noun:verb`) rules; answers whether a verb is allowed on a noun. | None. |
+| `Gate` | Persists loaded protocol roles and scope grants in a `GrantStore`; validates roles via `validate_role` / `check_role` and scopes via `validate_scope`. | `flint-lang` protocols and caller-supplied nouns. No principals, no entities. |
 
 ```python
 gate = Gate(SqliteGrantStore.create("grants.sqlite"), nouns=["Order", "Customer"])
-await gate.load(refund)                               # the roles of a protocol
+await gate.load(refund)                               # register protocol roles
 
-await gate.grant("Refund/support", "Order:read")     # a role of a protocol, by its protocol's name
-await gate.grant("loader", "*:write")                 # a name outside any protocol
+await gate.grant("Refund/support", "Order:read")      # protocol role (Protocol/role)
+await gate.grant("loader", "*:write")                 # deployment-defined role
 
 scopes = await gate.scopes("Refund/support")
 scopes.allows("read", "Order")                        # True
-scopes.need("write", "Order")                         # Refused: no scope lets a caller write Order
+scopes.require("write", "Order")                      # raises PermissionDeniedError
 ```
 
 ## Scopes
@@ -39,79 +37,80 @@ scopes.need("write", "Order")                         # Refused: no scope lets a
 Order:read      Return:write      *:read      Order:*      runtime.parked:write      gate.grants:read
 ```
 
-The verb is `read` or `write`. There is no scope that takes away, so the answer never depends on an order of statements. A noun is one of two kinds:
+A verb is `read`, `write`, or `*`. Scopes are strictly additive with no deny rules, so evaluation never depends on grant order. Nouns fall into two categories:
 
-| Noun | What | `*` for the noun |
+| Noun form | Meaning | Matched by `*` noun wildcard? |
 |---|---|---|
-| `Order` | An entity type, which the gate was handed: for the knowledge server, a type of the ontology | Reaches it |
-| `runtime.parked` | Somebody's own: the name of whose it is, a dot, and its name there | Does not reach it |
+| `Order` | Entity-type noun supplied via `gate.nouns` (for the knowledge server, an ontology entity type) | Yes |
+| `runtime.parked` | Subsystem-owned noun formatted as `owner.name` | No |
 
-**Decided by Richard, 2026-12-04:** "let's use prefixes to keep the namespaces clean." Before, the nouns that are no entity type (`ontology`, `grants`, `principals`, `marks`) were a list of reserved words that no ontology could use, and it was about to grow by the runtime's three. The label of an entity type has no dot, so with the owner before a dot the two kinds never meet, nothing is kept back from an ontology, and "a `*` is every entity type" is said by the form.
+**Prefixed subsystem namespaces.** Previously, non-entity nouns (`ontology`, `grants`, `principals`, `marks`) formed a reserved-word list that ontologies could not reuse. Because ontology entity-type labels never contain a dot, qualifying subsystem nouns with `owner.` prevents namespace collisions, reserves no entity-type names, and ensures `*` matches entity types only.
 
-| Owner | Its nouns | Guards |
+| Owner | Nouns | Protects |
 |---|---|---|
-| `knowledge` | `ontology`, `marks` | Replacing the ontology; the place of whoever writes facts from elsewhere ([server.md](server.md)) |
-| `gate` | `grants` | The roles and the grants |
-| `identity` | `principals` | The principals and their roles |
-| `runtime` | `log`, `parked`, `consumers` | Operating a deployment ([runtime.md](runtime.md)) |
-| `trajectory` | `events` | Reading what the agents did in each turn ([trajectory.md](trajectory.md)) |
+| `knowledge` | `ontology`, `marks` | Replacing the ontology; reading and writing sync marks ([server.md](server.md)) |
+| `gate` | `grants` | Roles and scope grants |
+| `identity` | `principals` | Principals and their role bindings |
+| `runtime` | `log`, `parked`, `consumers` | Operating a runtime deployment ([runtime.md](runtime.md)) |
+| `trajectory` | `events` | Reading agent turn trajectories ([trajectory.md](trajectory.md)) |
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| SCOPE-1 | A scope is a noun and a verb, `noun:verb`. Text that is not in that form, or with a verb that there is not, is `NotAScope`. |
-| SCOPE-2 | What no scope allows is not allowed. To write is not to read: each takes a scope of its own. |
-| SCOPE-3 | `*` is every noun, or both verbs. |
-| SCOPE-4 | A noun with a dot is somebody's own, and only a scope that names it allows it: a `*` for the noun is every entity type and no such noun. `Scopes.need(verb, noun)` is `Refused`, a `PermissionError`, for what is not held, in one form of words for whoever asks. |
+| SCOPE-1 | A `Scope` has the form `noun:verb` where `verb` is `read`, `write`, or `*`. Malformed strings or unsupported verbs raise `InvalidScopeError`. |
+| SCOPE-2 | Permissions are default-deny. `write` does not imply `read`: each verb requires its own scope. |
+| SCOPE-3 | `*` matches all entity-type nouns (in the noun position) or both `read` and `write` (in the verb position). |
+| SCOPE-4 | A dot-qualified owned noun (`owner.name`) is permitted only by a scope naming it explicitly; a `*` noun wildcard matches entity types only and never matches an owned noun. `Scopes.require(verb, noun)` raises `PermissionDeniedError` (a `PermissionError`) with a consistent message if the action is not permitted. |
 
-## The gate
+## Gate rules
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| GATE-1 | A role is a role of a protocol, by the name of its protocol: `Refund/support`. The gate has the roles of the protocols that it loaded. Two versions of a protocol have one name, so a role keeps its grants from one to the next, and the roles of a name are those of each version that was loaded. |
-| GATE-2 | A grant gives a role a scope, and the same again is one grant. A revoke takes it. A role with no grant has no scope. |
-| GATE-3 | A role that no loaded protocol has is `UnknownRole`: for a grant, and when its scopes are asked. |
-| GATE-4 | A name with no `/` is outside any protocol. It holds scopes in the same way, and it is not checked. |
-| GATE-5 | A scope names an entity type that the gate was given, a noun that is somebody's own, or `*`. A noun with no dot that is no entity type is `UnknownNoun`. `nouns` is a plain member, set again when the types change. |
-| GATE-6 | The roles and the grants are in the store: a gate over a store that is opened again has both, with no protocol handed over. |
-| GATE-7 | `stale()` gives the grants that the protocols and the nouns no longer bear, after a protocol is forgotten or a noun is gone. It is a finding: nothing is refused for it, and a revoke removes such a grant. |
-| GATE-8 | Whoever owns nouns tells the gate which there are, `gate.own(owner, names)`, until its block is left: a scope on another noun of that owner is then `UnknownNoun`, and a grant from before on one is stale. The nouns of an owner that the gate was not told of are not checked. The same names again are no error; other names for an owner that has some are. |
-| GATE-9 | `held(role)` is what a role holds now: its scopes, and none for a role that the gate does not have, where `scopes(role)` is `UnknownRole`. |
-| GATE-10 | A gate has a directory of its own, for a deployment with no knowledge service: `Gate.create(directory)` and `Gate.open(directory)`, with the grants in `grants.sqlite`. It has no entity types. `python -m tinderbox.gate` has `create`, `load`, `grant`, `revoke` and `grants` for it, and asks for no token. |
+| GATE-1 | Protocol roles are qualified as `Protocol/role` using the protocol's name (for example, `Refund/support`). `Gate` persists the roles of every protocol loaded via `load(protocol)`. Multiple versions of the same protocol share one name, so roles keep their grants across versions and the known role set is the union of all loaded versions. |
+| GATE-2 | `grant(role, scope)` grants a scope to a role idempotently; `revoke(role, scope)` removes it. A role with no grants holds an empty `Scopes` set. |
+| GATE-3 | Passing a `Protocol/role` that belongs to no loaded protocol to `grant`, `scopes`, `validate_role`, or `check_role` raises `UnknownRoleError`. |
+| GATE-4 | An unqualified role name (without `/`) is a deployment-defined role outside any protocol. It holds grants identically and is accepted without lookup. |
+| GATE-5 | `validate_scope` accepts `*`, any entity type in `gate.nouns`, or a valid owned noun. An unqualified noun not in `gate.nouns` raises `UnknownNounError`. `gate.nouns` is a plain attribute reassigned when entity types change. |
+| GATE-6 | Both loaded protocol roles and grants persist in the `GrantStore`. Reopening a gate over an existing store restores both without re-loading protocols. |
+| GATE-7 | `stale()` returns `(role, scope)` grants no longer backed by loaded protocols or active nouns (for example, after `forget(protocol)` or an entity-type removal). It is a diagnostic report only: stale grants do not block operations and can still be removed with `revoke`. |
+| GATE-8 | Subsystems declare their owned nouns with the context manager `gate.own(owner, names)`. While active, `validate_scope` raises `UnknownNounError` for any unregistered noun under `owner`, and pre-existing grants on such nouns appear in `stale()`. Nouns under an unregistered owner prefix are not validated. Re-entering `own` with the identical noun set is a no-op; entering with a conflicting set for the same owner raises `ValueError`. |
+| GATE-9 | `effective_scopes(role)` returns the `Scopes` currently held by `role`, returning an empty `Scopes()` for an unknown protocol role where `scopes(role)` raises `UnknownRoleError`. |
+| GATE-10 | For standalone deployments without a knowledge service, `Gate.create(directory)` and `Gate.open(directory)` manage a directory-backed gate storing grants in `grants.sqlite` with no entity types. The CLI `python -m tinderbox.gate` provides `create`, `load`, `grant`, `revoke`, and `grants` without requiring a token. |
 
-## The store
+## Persistence (`GrantStore` and `SqliteGrantStore`)
 
-`GrantStore` is a port: `grant`, `revoke`, `scopes`, `grants`, and `learn`, `forget`, `roles`. It keeps roles and scopes as text and reads neither. `SqliteGrantStore` is the first: two tables, in a file that is its alone.
+`GrantStore` is a `typing.Protocol` with methods `grant`, `revoke`, `scopes`, `grants`, `learn`, `forget`, `roles`, and `close`. It persists roles and scopes as opaque strings without interpreting them. `SqliteGrantStore` is the built-in SQLite backend: two `WITHOUT ROWID` tables (`grants` and `roles`) in a database file owned exclusively by the store (schema version `FORM = 2`).
 
-`tests/gate/grant_rules.py` has the rules that every grant store is held to; `test_sqlite_grants.py` runs them for SQLite.
+`tests/gate/grant_rules.py` defines the contract suite that every `GrantStore` implementation must pass; `tests/gate/test_sqlite_grants.py` runs it against `SqliteGrantStore`.
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| GRANT-1 | A grant is a role and a scope, and the same again is one. The scopes of a role come in the order of their text. |
-| GRANT-2 | A grant that is revoked is gone. To revoke one that is not there is no error. |
-| GRANT-3 | Each grant is listed, in order. |
-| GRANT-4 | A store that is opened again has its grants and its roles. |
-| GRANT-5 | The SQLite file is the store's alone: two tables, and a file that is not a grant store is refused. |
-| GRANT-6 | The roles of a protocol are kept, added to, and forgotten. Forgetting them leaves the grants. |
+| GRANT-1 | Grants are unique `(role, scope)` pairs; inserting a duplicate is idempotent. `scopes(role)` returns a role's scopes sorted lexicographically. |
+| GRANT-2 | `revoke(role, scope)` deletes a grant; revoking an absent grant is a no-op. |
+| GRANT-3 | `grants()` lists every `(role, scope)` pair in sorted order. |
+| GRANT-4 | Closing and reopening a store preserves both its grants and its loaded protocol roles. |
+| GRANT-5 | `SqliteGrantStore` owns its file exclusively (two tables: `grants` and `roles`). `SqliteGrantStore.open` raises `InvalidGrantStoreError` if the file is not a valid SQLite grant store matching `APPLICATION_ID` and schema version `FORM` (2). |
+| GRANT-6 | `learn` adds roles for a protocol and `forget` removes them. Forgetting a protocol leaves existing grants in place so they can be inspected via `stale()` and revoked explicitly. |
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| The gate keeps the roles of the protocols that it loaded, by name, and not the protocols. | A server with no host has nobody to hand it the protocols at each start. A role's name is all that a grant needs. This reverses the first build, where the protocols were given each time a gate was made. |
-| A role is named by the name of its protocol, not by its hash. | `Refund/support` is what was said. A new version of a charter keeps the grants of its roles. The cost: two versions in force cannot differ in what a role may read. |
-| The gate is handed the nouns, and a grant on another is refused. | A grant on `Ordr` would allow nothing and say nothing. The piece does not import the ontology, so whoever makes the gate hands it the names. |
-| A noun of an owner that the gate was not told of is not checked. | The shell commands of the knowledge service do not know the runtime, and a grant on `runtime.parked` is made from there. A deployment that runs tells its gate of the runtime's nouns, so a grant over HTTP is checked, and `stale()` finds one that was written wrong. The cost: from a shell, `runtime.parkd:read` is taken and allows nothing. |
-| `held(role)` gives none for a role that the gate does not have. | The runtime lets a role of its protocols act whether or not the gate has loaded the protocol; asked what such a role may operate, the answer is nothing, not an error. |
-| A name with no `/` is not checked. | It is the convenience for a caller outside any protocol, and there is no list to check it against. The cost: a name that is written wrong has no scope and is refused everywhere, which is safe and not loud. |
-| To write is not to read. | A loader writes and need not see. |
-| `stale()` is a finding, and `revoke` checks nothing. | Principle 11: a check across pieces returns data. A grant that has gone stale allows nothing that there is, and must still be removable. |
-| No scope for one property, and no scope that takes away. | Left out when the form was agreed. `Customer.email:read` has room in the form. |
+| `Gate` persists loaded protocol role names in the store rather than keeping `Protocol` objects in memory. | A standalone server without a host has no caller passing protocol definitions on startup, and grants only need role names. This reversed the initial build, which required protocols to be passed to every `Gate` constructor. |
+| Protocol roles are keyed by protocol name (`Refund/support`), not content hash. | Matches the agreed `Protocol/role` format and preserves role grants across protocol revisions. Trade-off: two coexisting versions of the same protocol share the same grants. |
+| Callers pass valid entity-type nouns to `Gate`, and grants on unknown nouns raise `UnknownNounError`. | Catches typos like `Ordr:read` that would otherwise fail silently. Because `tinderbox.gate` does not import `tinderbox.knowledge`, the caller supplies `nouns`. |
+| Owned nouns under an unregistered owner prefix are not validated. | The `tinderbox.service` CLI does not run the runtime, yet operators grant `runtime.parked:read` from it. A running deployment registers its owned nouns via `gate.own(...)`, enabling HTTP validation and `stale()` detection. Trade-off: a misspelled owned noun such as `runtime.parkd:read` is accepted offline and grants nothing. |
+| `effective_scopes(role)` returns an empty `Scopes()` for unknown protocol roles. | The runtime allows roles from its protocols to act even if the gate has not loaded that protocol; checking permissions returns no scopes rather than raising `UnknownRoleError`. |
+| Unqualified role names (no `/`) are not validated against a registry. | Supports deployment-defined non-protocol roles without maintaining a separate role table. Trade-off: a misspelled deployment role receives no scopes and is denied safely rather than rejected at check time. |
+| `write` does not imply `read`. | Write-only services such as data loaders do not need read access. |
+| `stale()` returns diagnostic data and `revoke` skips validation. | Follows Principle 11: cross-piece checks return data rather than blocking. Stale grants authorize nothing active and must remain revocable. |
+| Subclass hooks `check_role` and `validate_scope` encapsulate validation. | Keeps default validation straightforward while allowing subclasses to customize role or scope rules. |
+| No per-property scopes and no deny rules. | Omitted from the initial scope grammar. Per-property rules such as `Customer.email:read` can be added later without breaking the syntax. |
 
-**Corrected, 2026-12-02.** The first build had `Gated` in this piece: a knowledge base behind some scopes, coupled to the knowledge base by the form of its data alone and typed `Any`. That kept "no piece imports another" in letter only: the gate knew what an entity, a link and a change look like, and its tests needed the knowledge piece. It is `GatedKnowledge` in the service now, with real types, and this piece and its tests name nothing of the knowledge base.
+**Corrected, 2026-12-02.** The first build included a `Gated` wrapper inside `tinderbox.gate` typed with `Any` to wrap a knowledge base. That preserved "no piece imports another" in letter only: the gate still depended on the shape of entities, links, and changes, and its tests required `tinderbox.knowledge`. That wrapper is now `GatedKnowledge` in `tinderbox.service` with concrete types, and `tinderbox.gate` and its tests have zero references to `tinderbox.knowledge`.
 
 ## Known limits
 
-- **No access to one's own data.** A scope is for a whole noun: `Refund/customer` with `Order:read` reads every order. Parked by Richard; neither narrowing in a tool nor a rule by row is decided.
-- **The host does not use it for who may submit as a role,** which is still the host's own question (point 6 of the founding note). The runtime does use it, since 2026-12-04, for who may operate a deployment.
-- **No `*` within an owner:** `runtime.*:read` is no scope. Each noun is named.
-- **One store is built.** The port is held by rules as tests; no second database has run them.
+- **No own-data (row-level) access control.** Scopes apply to an entire noun: `Refund/customer` with `Order:read` can read every `Order`. Row-level access control is deferred; neither tool-level filtering nor row-level policies are implemented.
+- **Not used by the host for turn submission.** Who may submit to the host as a given role remains a host concern (point 6 of the founding note). Since 2026-12-04, the runtime does use `Gate` to authorize deployment operations.
+- **No per-owner wildcard.** `runtime.*:read` is not valid; each owned noun must be granted explicitly.
+- **Single backend implemented.** The `GrantStore` contract suite tests `SqliteGrantStore`; no second database backend has been tested against it yet.

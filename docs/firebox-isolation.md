@@ -1,45 +1,45 @@
-# Shape: isolation for each service (G3)
+# Design note: per-service realm isolation (G3)
 
-**Status, 2026-12-05:** built on Richard's word ("Yes, build it"), in firebox (commit `9f07f92`) and in Tinderbox's `mount` plugin. Released in firebox 0.6.0, together with G6 and G7. "As built" at the end lists where the build differs from this shape. The shape follows [the gap analysis](firebox-cordis-gaps.md), G3. The paper is the authority: arXiv 2608.25512, sections 3.2.3, 4.4 ("Isolation"), 5.1.2 and 5.2.1 ("Managed realms"). A choice that the paper does not reach is marked as firebox's own.
+**Status, 2026-12-05:** implemented in firebox (commit `9f07f92`) and in Tinderbox's `mount` plugin, and released in firebox 0.6.0 alongside G6 and G7. The "As built" section at the end lists where the implementation differs from this design. Follows [firebox-cordis-gaps.md](firebox-cordis-gaps.md), G3. The Cordis paper is the authority: arXiv 2608.25512, sections 3.2.3, 4.4 ("Isolation"), 5.1.2, and 5.2.1 ("Managed realms"). Choices outside the paper are marked as firebox's own.
 
-Richard's rule decides the default: the paper's behaviour is the default, and another behaviour is an option or an addition.
+Following the Cordis-baseline principle, the paper's behaviour is the default, and any alternative is opt-in or additive.
 
-## What the paper has
+## What the paper specifies
 
-**Realms (Definitions 24 and 25).** Each context has a realm table, which maps a key to a realm. A key that the table does not name resolves to its own realm, which every context shares. A read looks the key up in the table and then reads the value of that realm.
+**Realms (Definitions 24 and 25).** Every context carries a realm table mapping service keys to realms. Any key omitted from the table resolves to its default shared realm visible across all contexts. Lookups resolve the key in the realm table first, then fetch the binding for that realm.
 
-- `isolate(key, realm)` derives a context whose table assigns that realm to the key and inherits the rest. With no realm given, the realm is new.
+- `isolate(key, realm)` derives a context assigning `realm` to `key` while inheriting all other entries. Omitting `realm` allocates a fresh private realm.
 - "Two contexts that assign different symbols to the same key resolve to independent bindings."
-- One key has one possible provider *within a realm* (section 4.4).
-- The paper names what isolation is for: "multi-tenant systems, testing environments, and component sandboxes".
+- Each key has at most one provider *within a given realm* (section 4.4).
+- The paper motivates isolation for "multi-tenant systems, testing environments, and component sandboxes".
 
-**In the loader (section 5.2.1).** An entry has an `isolate` field, with two scoping rules for each key:
+**In the loader (section 5.2.1).** Entries support an `isolate` field with two scoping rules per key:
 
 | Value | Meaning |
 |---|---|
 | `true` | "A local realm, private to the entry and tagged by its id" |
-| a string | "A global realm shared by every entry naming that string" |
+| string | "A global realm shared by every entry naming that string" |
 
-A group is not a scope in the paper. `@cordisjs/group` "takes a list of child entries as its configuration and loads them as a subgroup", and nothing more.
+In the paper, a group is not an isolation boundary. `@cordisjs/group` "takes a list of child entries as its configuration and loads them as a subgroup", and nothing else.
 
 ## Where firebox 0.5.0 stands
 
 | Paper | Firebox 0.5.0 |
 |---|---|
-| A service is visible in the whole tree unless a context isolates it | A group hides every service that one of its plugins provides. Nothing is visible to a sibling group or to the group above. |
-| Isolation is chosen for each key | It cannot be chosen: a group isolates all of its services, always |
-| Two entries share a realm by naming it | Not possible. Two groups share a service only when its provider is above both. |
-| A leaf entry can be isolated | Not possible: only a group is a scope |
-| A group is a list of entries | A group is a list of entries and a scope at once, so a group cannot be used only to organise entries or to include a file |
+| Services are visible across the entire tree unless isolated | Groups hide every service provided by their plugins; nothing is visible to siblings or parent groups |
+| Isolation is configured per key | Groups isolate all of their services unconditionally |
+| Entries share a realm by naming it | Unsupported; two groups can share a service only if its provider lives above both |
+| Leaf entries can be isolated | Unsupported; only groups act as scopes |
+| Groups are plain entry lists | Groups bundle organization with isolation, so they cannot be used purely to organize entries or include files |
 
-## The shape
+## Design
 
 ```python
 class Plugin[C]:
     isolate: Mapping[type, bool | str] | bool = {}
-    """The realms of this plugin's entry: for each service, True for a realm
-    of the entry's own, or the name of a realm that is shared by name.
-    For a plugin that mounts a group it holds for the group."""
+    """Realms for this entry: per service, True allocates a private realm
+    and a string joins a named shared realm. On a group plugin, this applies
+    to the entire group."""
 
 class Context:
     async def group(self, plugins, *, name=None, root=None,
@@ -47,59 +47,59 @@ class Context:
 
 class Group:
     def realm(self, service: type) -> object:
-        """The realm in which a plugin of this group reads and provides the service."""
+        """Return the realm in which plugins in this group read and provide the service."""
 ```
 
-| Piece | What it does |
+| Component | Behaviour |
 |---|---|
-| One store for the kernel | The kernel keeps each provided service under its type and its realm. Today each group has a store of its own. |
-| Resolution | A plugin reads and provides a service in the realm that its own entry names; or else the realm of its group; or else that of the group above, and so on; or else the service's shared realm. |
-| The default | Nothing is isolated. A plugin of a group provides into the realm that the group inherits, so a sibling group and the group above see the service. |
-| `isolate: {Store: true}` | A realm for `Store` that is private to that entry: for a group entry, to the group and the groups below it. |
-| `isolate: {Store: "eu"}` | The realm named `eu`, which every entry of the kernel that names it shares. |
-| `Clash` | Two plugins that provide one service *in one realm*. A start checks this for the whole tree of declared groups. |
-| An entry's `isolate` in the deployment file | `isolate: {"shop.stores:Store": true}`. The service is named as under `intercept`. |
-| `apply` on a changed `isolate` | The kernel replaces the entry, and the plugins that depend on the moved service follow by the rules of the lifecycle. |
+| Single kernel-wide registry | The kernel stores provided services keyed by `(service_type, realm)` rather than giving each group a separate store. |
+| Resolution order | A plugin resolves a service in the realm declared on its own entry, falling back to its group's realm, then ancestor groups upward, and finally the service's default shared realm. |
+| Default | No isolation. A plugin inside a group provides into its inherited realm, making the service visible to sibling and parent groups. |
+| `isolate: {Store: true}` | Allocates a private realm for `Store` scoped to that entry (and for a group entry, its descendants). |
+| `isolate: {Store: "eu"}` | Joins the global named realm `"eu"`, shared with every other entry in the kernel naming `"eu"`. |
+| `Clash` | Raised when two plugins provide the same service *within the same realm*. Checked across the entire tree of declared groups at startup. |
+| YAML `isolate` field | `isolate: {"shop.stores:Store": true}`, using the same `module:Class` syntax as `intercept`. |
+| `apply` on changed `isolate` | Replaces the entry; dependent plugins react automatically via the fiber lifecycle. |
 
-## Choices that are firebox's own
+## Firebox-specific choices
 
-1. **A shorthand, `isolate: true`,** on a group entry and on `ctx.group`. It gives every service that a plugin of the group provides a realm of the group's own. That is today's behaviour in one word, as an option. The paper has no shorthand: there, each key is named.
-2. **Tinderbox's `mount` plugin isolates in its own code.** A `mount` entry is an app of its own under a path, so its plugin asks for `isolate=True` when it mounts its group. Deployment files with `mount` entries do not change. A plain `group` entry follows the paper's default.
-3. **Events keep their scope.** An event still reaches the group that fired it, the groups above and the groups below, and never a sibling (KERNEL-20). The paper has no events, and this is not part of G3.
-4. **`apply` replaces an entry whose realms changed.** The paper's loader reassigns realms in place (Algorithm 7), and its algorithm reloads the entry's fiber as well. A replacement reaches the same end state.
-5. **A realm's name is global to the kernel,** as in the paper.
+1. **`isolate: true` shorthand** on group entries and `ctx.group`. Isolates every service provided within the group into a group-private realm, preserving firebox 0.5.0's behaviour as a one-line opt-in. The paper has no shorthand and requires listing each key explicitly.
+2. **Tinderbox's `mount` plugin isolates in code.** Because a `mount` entry hosts a self-contained sub-application under a URL prefix, it passes `isolate=True` when creating its group. Existing deployment files with `mount` entries do not change; plain `group` entries adopt the paper's shared default.
+3. **Events keep their existing tree scoping.** Events still propagate to the emitting group, its ancestors, and its descendants, never to siblings (KERNEL-20). The paper has no event bus, so this is outside G3.
+4. **`apply` replaces entries whose realms change.** The paper's loader reassigns realms in place (Algorithm 7) and reloads the fiber anyway; replacing the entry reaches the same final state.
+5. **Named realms are kernel-global,** matching the paper.
 
-## What goes
+## Removals
 
-- **`GroupOf.needed`.** Today a `group` entry declares the needs of its entries, so that the kernel mounts it after their providers. Since 0.4.0 each plugin waits for its own services, so the group needs nothing.
-- **The log line "provides X for its group, in place of the one above"** is written only for a service that the group isolates.
+- **`GroupOf.needed`.** Previously, `group` entries aggregated child needs so the kernel mounted them after external providers. Since 0.4.0 every plugin waits independently for its own dependencies, so `GroupOf.needed` is obsolete.
+- **The log line `"provides X for its group, in place of the one above"`** is emitted only for services isolated by the group.
 
-## What it breaks
+## Breaking changes
 
-- **Every deployment in which a group and another group, or the top level, provide the same service.** Under the new default that is a `Clash`. Each such group entry needs `isolate: true`, or the services named.
-- **Firebox's own tests of groups** (KERNEL-17 to KERNEL-21 and KERNEL-27), which rest on a group hiding its services. KERNEL-18 changes its statement.
-- **Tinderbox:** nothing in its deployment files, by choice 2. Its `mount` plugin and one test of two runtimes in two groups change.
-- It needs a release, 0.6.0.
+- **Deployments where sibling groups (or a group and the top level) provide the same service** will now raise `Clash` under the shared default. Such groups must add `isolate: true` or isolate specific services.
+- **Firebox's group tests** (KERNEL-17 through KERNEL-21 and KERNEL-27) assume implicit group isolation; KERNEL-18's statement changes.
+- **Tinderbox:** deployment files are unaffected (choice 2). Its `mount` plugin and one test running two runtimes in two groups require updates.
+- Requires a minor release: 0.6.0.
 
-## The order of building
+## Build plan
 
-1. The store by realm, the resolution, `Clash` within a realm, and `Group.realm`. The existing tests of groups run with `isolate=True`, to show that today's behaviour is still there as an option.
-2. The default, with new tests: a group that shares its services; a realm that two groups share by name; a leaf entry that is isolated.
-3. The entry's field, `ctx.group(..., isolate=)`, and `apply`.
-4. The reference, the changelog, and the release.
-5. Tinderbox's `mount` plugin, and Kindling.
+1. Implement the `(type, realm)` registry, realm resolution, per-realm `Clash` checks, and `Group.realm`. Run existing group tests with `isolate=True` to verify backward-compatible opt-in behaviour.
+2. Switch to the shared default and add tests for cross-group service sharing, named shared realms, and isolated leaf entries.
+3. Add YAML `isolate`, `ctx.group(..., isolate=)`, and `apply` handling.
+4. Update the reference and changelog, and release.
+5. Update Tinderbox's `mount` plugin and verify Kindling.
 
 ## As built
 
-Steps 1 to 3 and 5 are built, and the reference and the changelog of step 4 are written. The rules are KERNEL-46 and CONFIG-13 in firebox's reference, with tests of the same numbers.
+Steps 1 to 3 and 5 are implemented, and the reference and changelog (step 4) are updated. Firebox's reference defines rules KERNEL-46 and CONFIG-13 with matching tests.
 
-| Where the build differs from the shape | What it is |
+| Difference from design | Implemented behaviour |
 |---|---|
-| `plan` refuses a `Clash` across groups | The shape names only a start. `plan` now runs the same check over the whole tree of declared groups before it prints. |
-| A group that a plugin builds in code is checked when it is mounted | A start can check only the groups that a plugin declares before it is mounted (`declared_group`), as before. |
-| The log line | `'acme/store' provides Store in a realm of its own`, or `in the realm 'eu'`. The shape kept the old wording "in place of the one above" for an isolated service. A realm is not "above" anything, so the old wording no longer fits. |
-| The message of `Unmet` | `'x' needs Bell, and no plugin provides it`, at every level. The old message named the group and "any group above". |
-| `Group.realm(service)` returns `None` for the shared realm | The shape left the value open. |
-| The shorthand reads what a group provides at each use | With `isolate: true`, a service is the group's own while a plugin of the group declares it in `provides`. When such a plugin is added to a running group, the plugins of the group that read it from the realm above are then mounted again against the group's provider (KERNEL-27, as before). |
+| `plan` rejects cross-group `Clash` | The design only mentioned startup; `plan` now runs the same tree-wide check over declared groups before printing. |
+| Dynamic groups built in code are checked on mount | Startup can inspect only groups declared statically via `declared_group`, as before. |
+| Log message wording | Logs `'acme/store' provides Store in a realm of its own` or `in the realm 'eu'`. The old wording `"in place of the one above"` no longer fits because realms are not hierarchical. |
+| `Unmet` error message | Uniformly reports `'x' needs Bell, and no plugin provides it` at every level, dropping references to the group and `"any group above"`. |
+| `Group.realm(service)` return value | Returns `None` for the default shared realm (left unspecified in the design). |
+| Dynamic evaluation of `isolate: true` | Under `isolate: true`, a service belongs to the group's private realm whenever any plugin in the group declares it in `provides`. Adding such a plugin to a running group remounts existing consumers in the group against the group's new provider (preserving KERNEL-27). |
 
-Tinderbox: `MountedGroup` sets `isolate = True` in its class, and the test of two runtimes in two `group` entries gives each entry `isolate=True`. No deployment file changed. Kindling's deployment has no group that provides a service twice, and its suite passes unchanged.
+In Tinderbox, `MountedGroup` sets `isolate = True` on the class, and the test with two runtimes in two `group` entries passes `isolate=True` to each. No deployment files changed. Kindling's deployment has no duplicate service providers across groups, so its test suite passes unchanged.

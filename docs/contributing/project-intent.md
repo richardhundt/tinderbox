@@ -1,103 +1,98 @@
 # Project intent
 
-What Tinderbox is for, what belongs in its core, what belongs in an extension, and how to tell which a proposal is.
-
-**Status, 2026-12-02:** the intent is Richard's, in his words below. Claude's first version of this document read the intent as "run protocols in practice, and stay small"; he said it "needs work" and gave the statement that this version is built on. What is between his quotes is Claude's reading, and his to correct.
+What Tinderbox is for, what belongs in its core, what belongs in extensions, and how to evaluate new proposals.
 
 ## The intent
 
-> "Tinderbox is an minimal but extensible runtime stack for hosting Agent Interaction Language protocols while being useful in real world applications. That means the two-phase propose-dispose, agent loop, human in the loop, tools, access control, decision models and other useful features. If it doesn't have a feature, it should be easy to add plugins (see Cordis from DeepSeek). Extensions could include A2A, MCP, AG-UI, transaction signing and more." (Richard, 2026-12-02)
+Tinderbox is a minimal, extensible runtime stack for hosting Agent Interaction Language protocols in real-world applications. Its core covers two-phase propose-dispose execution, an agent loop, human-in-the-loop participation, tools, access control, decision models, and knowledge management for agents. Features outside the core are added through plugins (following the Cordis plugin model), including extensions such as A2A, MCP, AG-UI, and transaction signing.
 
-And, a little later the same day: "I forgot knowledge management for the agents". So the list of what it means has that too.
+Three terms anchor the design:
 
-Three words in it do the work.
-
-| Word | What it asks |
+| Term | Requirement |
 |---|---|
-| **Minimal** | The core has what hosting a protocol usefully needs, and no more. A reader can hold it in mind. |
-| **Extensible** | What the core does not have is added from outside it, as a plugin, without changing the core. Adding one is easy. |
-| **Useful** | It runs real work: a model that cannot say what the protocol does not allow, a person in the loop, tools, access control, knowledge that agents can read and write. Not a demonstration of the engine. |
+| **Minimal** | The core includes only what is required to host protocols usefully and remains small enough for one developer to hold in mind. |
+| **Extensible** | Features outside the core can be added easily as external plugins without modifying core source code. |
+| **Useful** | Built for real applications rather than engine demos: models constrained to protocol-valid messages, humans in the loop, tools, access control, and agent-accessible knowledge. |
 
-What it hosts is fixed: protocols written in Agent Interaction Language, compiled to flint-lang's protocol document and decided by flint-lang's engine. Tinderbox is the runtime around that engine.
+The hosted artifact is fixed: protocols written in Agent Interaction Language, compiled to `flint-lang` protocol documents, and evaluated by `flint-lang`'s engine. Tinderbox is the runtime stack around that engine.
 
-## What the stack has
+## Core capabilities
 
-The features that he names, and where each stands on 2026-12-02.
+Core capabilities and their current status:
 
-| Feature | What it is here | Stands |
+| Capability | Implementation in Tinderbox | Status |
 |---|---|---|
-| Hosting a protocol | A host keeps the record of each role, as a durable log folded through the engine. Dispatch runs by the log. | Built: [log](../log.md), [host](../host.md) |
-| Two-phase propose-dispose | What acts as a role proposes one message; the engine disposes. In the agent harness the model first works, with tools that only read the knowledge base, and then its answer is decoded as one message that the engine allows. The rule guards the knowledge base: a write to it comes from a message. It does not rule out a tool with effects elsewhere, which an MCP server brings (Richard, 2026-12-05; [tools](../tools.md)). | Built: [actors](../actors.md) |
-| Agent loop | The agent harness, on Pydantic AI, with limits, retries, and a turn that is parked for an operator when it cannot go on. | Built |
-| Human in the loop | A person takes part as a role: with a token for the role, over HTTP, it reads the role's turns and sends a filled template; the engine's word is the status. An operator releases a parked turn while the deployment runs. A form for a page is made from the same templates. | Built: [runtime](../runtime.md), "Somebody from outside". No page with a session yet. |
-| Tools | The harness takes tools. `KnowledgeTools` are five tools that read, over the knowledge service, answered through the scopes of the turn's role. | Built: [tools](../tools.md). As a plugin they are offered to roles, and the agent of a role is made with them. |
-| Plugins | A kernel that mounts plugins from a YAML file, by the services that they need and provide. | Built: [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). It mounts the knowledge server and, since 2026-12-03, the protocol side: the log, the runtime and an actor for each role ([runtime](../runtime.md)). |
-| Access control | The scopes of a role of a protocol, principals with keys and tokens, and a knowledge base behind both. | Built for the knowledge base: [gate](../gate.md), [identity](../identity.md), [server](../server.md). For the runtime, a token for a role is the right to act as it; no scope is asked. |
-| Decision models | A decision model acts as a role: it chooses the message and each value among enumerations. | Built |
-| Knowledge management for the agents | A knowledge base that agents read: entities and relationships held to an ontology, lists and a search, behind the scopes of a role, as tools and over REST. The facts of each message are written to it from the host's log, as the deployment says. | Built: [knowledge](../knowledge.md), [server](../server.md), [tools](../tools.md), [bridge](../bridge.md). An agent does not write to it but by the message that its turn sends. |
-| Other useful features | A retry policy for a turn that fails, and turns parked for an operator. | Built |
+| Protocol hosting | `Host` reconstructs each role's per-enactment record by folding a durable append-only log through the `flint-lang` engine. Dispatch is driven by the log. | Built: [log](../log.md), [host](../host.md) |
+| Two-phase propose-dispose | Actors propose a single message; the engine decides whether to accept it. In `AgentActor`, the LLM first gathers context using read-only knowledge tools and then outputs one engine-valid message. This invariant protects the knowledge base (writes come only from protocol messages via the bridge) while still permitting external-effect tools via MCP servers ([tools](../tools.md)). | Built: [actors](../actors.md) |
+| Agent loop | Pydantic AI-based `AgentActor` with usage limits, retry policies, and parked turns escalated to operators when a turn cannot proceed. | Built |
+| Human in the loop | Humans participate as protocol roles: with a role-scoped token over HTTP, a client lists pending turns and submits a filled template; the engine's decision becomes the HTTP response. Operators release parked turns at runtime. HTML forms (`form`, `transaction`) are generated from the same templates. | Built: [runtime](../runtime.md). Cookie sessions (`session`) and `cors` are built; no bundled web UI page yet. |
+| Tools | `AgentActor` accepts Pydantic AI toolsets. `KnowledgeTools` provides five read-only tools over `KnowledgeService`, authorized against the active turn's role scopes. | Built: [tools](../tools.md). Mounted via `knowledge-tools` to attach toolsets to configured roles. |
+| Plugins | The `firebox` kernel mounts plugins from a YAML deployment file in dependency order (`needs`/`provides`). | Built: [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). Mounts both the knowledge server and the protocol runtime with its actors ([runtime](../runtime.md)). |
+| Access control | Protocol-scoped role grants (`Gate`), principals with hashed keys and JWTs (`Identity`), and scope-enforced knowledge/admin facades (`GatedKnowledge`, `GatedAdministration`). | Built for the knowledge base and runtime operations: [gate](../gate.md), [identity](../identity.md), [server](../server.md). For acting as a role (`RoleClient`), holding a token for that role authorizes participation without checking additional scopes. |
+| Decision models | `DecisionActor` uses a Pydantic AI `DecisionModel` to select the message and its discrete enum/boolean values in a single request. | Built |
+| Agent knowledge management | Ontology-validated entities and relationships with PostgREST queries and trigram search, exposed behind role scopes via tools and REST. Sent message facts are projected from the host log by the bridge. | Built: [knowledge](../knowledge.md), [server](../server.md), [tools](../tools.md), [bridge](../bridge.md). Agents mutate the knowledge base only indirectly through protocol messages. |
+| Operational resilience | Configurable `RetryPolicy`, parked turns for operator intervention, and per-role/global concurrency caps (`concurrency-limits`). | Built: [host](../host.md), [limits](../limits.md) |
 
-## What is added from outside
+## Extensions outside the core
 
-> "If it doesn't have a feature, it should be easy to add plugins (see Cordis from DeepSeek)."
+Features outside the core are built as plugins rather than added to core packages.
 
-**Extensions that he names:** A2A, MCP, AG-UI, transaction signing, "and more". MCP is built as the plugin `mcp` ([mcp](../mcp.md)), and AG-UI's events are what a trajectory keeps. The others are not built. Each is an extension and not part of the core. The founding note had A2A and AG-UI under "What is left out"; they are left out of the core, and named now as things a plugin adds.
+**Target extensions:** A2A, MCP, AG-UI, transaction signing, and similar integrations. MCP is implemented as the `mcp` plugin ([mcp](../mcp.md)), and AG-UI event schemas back the `trajectory` plugin ([trajectory](../trajectory.md)). A2A, a dedicated AG-UI surface, and transaction signing are not yet built. Each is an extension rather than part of the core. (The founding note originally listed A2A and AG-UI under "What is left out"; they remain out of core and are now categorized as plugin extensions.)
 
-**What Cordis is,** as read from web pages on 2026-12-02 and not from its source: a plugin framework that DeepSeek's agent harness is built on. Its kernel mounts and unmounts plugins and tracks what each depends on. A plugin declares the services that it needs and waits until they are there; what a plugin registered is removed with it. In that harness the model adapter, the tools, the storage, the agent loop and the UI are each a plugin.
+**Reference model (Cordis):** Cordis is the plugin framework powering DeepSeek's agent harness. Its kernel mounts and unmounts plugins according to service dependencies and automatically cleans up everything a plugin registers on unmount, allowing model adapters, tools, storage, agent loops, and UIs to be composed as plugins.
 
-**What Tinderbox has: a kernel, and seams for it to use.** The kernel was built later the same day ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)): a plugin says which services it needs and provides, a deployment is a YAML file after Cordis's, and what a plugin registered is undone when it is unmounted. It mounts the knowledge server, and since 2026-12-03 the runtime of the protocols with its actors ([runtime.md](../runtime.md)). The seams are what a plugin adds through:
+**Tinderbox's kernel and extension seams:** `firebox` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md)) provides dependency-ordered plugin mounting, YAML deployment files, isolated plugin groups, typed `Told`/`Around` events, and automatic teardown on unmount. It mounts both the knowledge server and the protocol runtime ([runtime](../runtime.md)). Plugins extend the core through these seams:
 
-| Seam | What can be added through it |
+| Seam | Extension capability |
 |---|---|
-| An actor is a function or a class with a method for each step; as a plugin, a subclass of `RoleActor` | Another way to act as a role |
-| `Toolsets`, where tools are offered to roles | Tools for an agent: the plugin `mcp` offers an MCP server's |
-| A port for each store | Another database |
-| A surface over a service | Another way in beside HTTP |
-| Prompts as templates; a policy, a clock, a hasher handed in | Another behaviour, with no edit of a source |
-| The envelope of an entry, which the host keeps and does not read | A signature beside a transaction |
+| Actors (`Actor` callable or `RoleActor` plugin subclass) | Custom role implementations |
+| `Toolsets` | Additional tools for agent roles (for example, the `mcp` plugin) |
+| Storage ports (`Log`, `Store`, `GrantStore`, `PrincipalStore`, `StateStore`, `Trajectories`) | Alternative database backends |
+| Surfaces over `KnowledgeService` or `Runtime` | Alternative transports beyond HTTP |
+| Runtime events (`Dispatching`, `DispatchFinished`, `ModelRequesting`, `ToolCalling`, `TurnParked`, `AgentEvent`) | Concurrency caps (`concurrency-limits`), telemetry (`trajectory`), and custom interception |
+| Jinja `Prompts` templates and injected collaborators (policy, clock, hasher) | Behavioral customization without editing source |
+| Log entry `envelope` (persisted opaquely by `Host`) | Metadata such as transaction signatures alongside messages |
 
-**What it does not reach yet:** the host has no step before a message is sent or received, which signing needs; and the runtime has no HTTP surface. So of the extensions that he names, a plugin can today add routes to the knowledge server, tools to an agent, and an actor to a role, and cannot yet sit between two hosts.
+**Remaining gap:** `Host` does not yet provide a pre-send or pre-receive hook, which transaction signing requires. Plugins can currently add HTTP routes, register agent tools, bind role actors, record telemetry, and wrap dispatches, but cannot yet intercept or reject inter-host messages at the host boundary.
 
-## What the core does not carry
+## Out of core scope
 
-Said by Richard while the first packages were built. Each is about the core; an extension may bring what it needs.
+These boundaries apply to the core; extensions may still introduce these capabilities when needed.
 
-| Not in the core | His words |
+| Excluded from core | Rationale |
 |---|---|
-| The breadth of the platform: a second plane, a database that every component shares, a control plane, a Studio | "What we built has the kitchen sink." And: "This whole thing still feels extremely tightly coupled." |
-| Tenants | "multi-tenancy is not a requirement for Tinderbox. This is the 'lite' version, after all." |
-| A general system of access rules | "the RBAC system for our purposes is not general. It's designed to load and work with protocols. Otherwise go use Keycloak or something else." |
-| A bi-temporal store | "no bi-temporal data model (timestamps would be enough)" |
-| A table for each type | "without having to project the ontology into DDL statements and a fixed table-per-type schema" |
-| A second rule about what a role may send | The engine is flint-lang's. Nothing here decides it again, and the knowledge base never changes it. |
-| Consensus: an order between two agents, or a place that holds a whole enactment | flint-lang has neither. |
+| Broad platform machinery: control plane, shared database across components, Studio | Avoids tight coupling and kitchen-sink platform complexity in the core runtime. |
+| Built-in multi-tenancy | Not a core requirement for a minimal stack; separate tenants use separate deployments or isolated plugin groups. |
+| General-purpose RBAC | Built-in access control is scoped specifically to loaded protocols; deployments needing general-purpose RBAC can integrate an external system such as Keycloak. |
+| Bi-temporal data model | Simple timestamps are sufficient for the core knowledge store. |
+| Per-type DDL tables | Entities and relationships are stored in fixed tables without projecting the ontology into per-type DDL schemas. |
+| Duplicate protocol rules | `flint-lang` is the sole authority on valid messages; neither Tinderbox nor the knowledge base re-evaluates protocol rules. |
+| Global consensus or central enactment coordinator | `flint-lang` requires neither. |
 
-## What keeps it minimal and extensible
+## What keeps the stack minimal and extensible
 
-The intent is kept by how the code is built; [engineering-principles.md](engineering-principles.md) has each with his words.
+The architecture enforces this intent directly ([engineering-principles.md](engineering-principles.md)):
 
-- **One concern for each piece,** and pieces that import nothing of each other: "loosely coupled pieces that have a *clear separation of concerns* so that we don't end up with the same spaghetti we had before."
-- **Storage behind a port:** "each storage layer should be cleanly replaceable by a different store without interfering with the other two."
-- **A service with no HTTP, and a thin surface over it.**
-- **Familiar tools:** "FastAPI, Pydantic, Pydantic AI are all on the table."
-- **Behaviour that a deployment changes without editing a source.**
+- **Single-concern pieces with no cross-piece imports:** loosely coupled packages with a clear separation of concerns.
+- **Storage behind ports:** each storage layer is independently replaceable without affecting other pieces.
+- **Transport-agnostic services behind thin surfaces.**
+- **Familiar libraries:** built on standard Python tooling (FastAPI, Pydantic, Pydantic AI) rather than custom wrappers.
+- **Deployment-level customization without source edits.**
 
-These are also what a plugin mechanism will stand on: a piece with one concern and no import of another is already close to something that can be mounted.
+## Evaluating proposals
 
-## How to use this document
+Evaluate every new feature proposal in this order:
 
-When a proposal comes up, ask in this order.
+1. **Is it necessary to host protocols usefully?** If so, it is a core candidate—compare it against the "Core capabilities" table above.
+2. **Does an existing primitive already cover it?** Check [primitives.yaml](architecture/primitives.yaml). If an existing primitive covers the need, reject the proposal and record the decision in [decisions/](decisions/index.md) naming that primitive.
+3. **Can it live outside the core as an extension?** External protocols (A2A, MCP, AG-UI), message signing, alternative transports, and additional storage backends belong in extensions. Add only the minimal seam to the core, not the extension itself.
+4. **Does it trigger a tripwire?** Check the tripwires in [PRINCIPLES.md](../../PRINCIPLES.md). If any triggers, resolve the architectural question with maintainers before building.
 
-1. **Is it needed to host a protocol usefully?** Then it is a candidate for the core. The table "What the stack has" is the measure: is it of that kind?
-2. **Is the need already covered?** [primitives.yaml](architecture/primitives.yaml) is the map of what there is to build with. If a primitive covers the need, the answer is a no, and the no is a [decision record](decisions/index.md) that names the primitive.
-3. **Could it be added from outside?** A protocol of another project (A2A, MCP, AG-UI), a way of proving who sent what (signing), a second way in, another store: these are extensions. The core gets the seam that the extension needs, and not the extension.
-4. **Does it trip a wire?** The tripwires are in [PRINCIPLES.md](../../PRINCIPLES.md), still proposed. Then it is Richard's to decide before anything is built.
+## Open questions
 
-## What is still open
-
-- **Plugins for the host side:** a service over the log, the host and the actors, and a step in the host before a message is sent or received.
-- **What an agent can rely on of the knowledge base.** The bridge is built; the dispatcher does not wait for it ([record 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). The strengthening is named there and not built.
-- **Access control for the host:** who may submit as a role.
-- **Access to one's own data:** "That leads inevitably to row-level access control with all the complications as to what that means for relationship traversal." Parked.
-- **Transport between two hosts,** and a second log on Kafka.
-- **The licence,** and where the repository lives.
+- **Pre-send / pre-receive host hook:** needed for transaction signing and message verification at the host boundary.
+- **Stronger knowledge-base consistency:** the bridge is built and the dispatcher does not wait for it ([ADR 0001](decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)); the optional wait-for-offset mechanism is documented there but not implemented.
+- **Role-level submission scopes:** currently a token for a role authorizes acting as that role (`RoleClient`), while operational endpoints check runtime scopes (`OperatorClient`); whether acting as a role should require an explicit gate scope remains open.
+- **Row-level access to a caller's own data:** deferred because row-level access control introduces significant complexity around relationship traversal.
+- **Inter-host transport and Kafka log backend.**
+- **Project license and repository hosting.**

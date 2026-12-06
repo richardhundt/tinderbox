@@ -1,28 +1,26 @@
 # The host
 
-flint-lang's engine is pure: it is handed a record and gives an answer. A host is what keeps the records. It is the second piece of Tinderbox. It imports flint-lang and the standard library, and it takes any log that has `append` and `read`.
+`flint-lang`'s engine is pure: it evaluates a record and returns an outcome. The host persists those records over an append-only log. It is the second piece of Tinderbox, importing only `flint-lang` and the Python standard library; it accepts any log implementing `append` and `read` (matching its `Log` protocol) without importing `tinderbox.log`.
 
-**Status, 2026-12-03:** built on 2026-12-02. On 2026-12-03 the records moved from the memory of the process to a state store, on Richard's word ("Read model is moving from in-memory to a store on the host"; "Build it"); see "The state" below. Richard has not reviewed the rules, nor the choices below.
-
-## What it does
+## Overview
 
 ```python
-host = Host(log, [(protocol, "customer"), (protocol, "support")], state)   # the roles that this host takes, and where it keeps their records
+host = Host(log, [(protocol, "customer"), (protocol, "support")], state)   # hosted roles and read-model state store
 
-host.opening(hash, "customer", seed=None)    # the turn that begins an enactment, or None
-host.submit("customer", transaction)         # the engine decides; an accepted message is in the log
-host.turns(hash, "support")                  # a turn for each enactment: its templates, and the role's record
-host.receive(sent)                           # a message from another host
-host.record(hash, "support", keys)          # the record of one enactment
-host.records(hash, "support")               # one record for each enactment; it reads them all
+host.opening(hash, "customer", seed=None)    # opening Turn to start an enactment, or None
+host.submit("customer", transaction)         # engine decides; accepted messages append to the log
+host.turns(hash, "support")                  # enabled Turn for each enactment with a record
+host.receive(sent)                           # deliver a message from another host
+host.record(hash, "support", keys)           # record of one enactment, or None
+host.records(hash, "support")                # records of all enactments for this role
 
-dispatcher = Dispatcher(host, log, actors)  # ask the actors as the log says
-for asked in dispatcher.run(): ...           # to the end of the log
+dispatcher = Dispatcher(host, log, actors)   # drive actors reactively from the log
+async for result in dispatcher.run(): ...    # sequential dispatch until the end of the log
 ```
 
-A host keeps **one record for each role and each enactment**, as flint-lang's peers do. That holds also for two roles that one host takes: a message from one to the other is sent from the one record and received in the other. So a role can send the same on a host that it shares as on a host of its own, and moving a role to another host changes no answer.
+A host maintains **one isolated record per role per enactment**, matching `flint-lang`'s peer model. Even when both sender and receiver are roles on the same host, a message is sent from the sender's record and delivered into the receiver's record. A role therefore behaves identically whether it shares a host or runs on its own host, and moving a role between hosts changes no protocol outcome.
 
-The log is what is true: each message that the engine accepts is an entry in it. The record of each role in each enactment is kept beside it, in a **state store**, where the host reads it by its key. The store is made from the log and can be made again from it.
+The log is the source of truth: every message accepted by the engine is appended as a log entry. Beside the log, the host maintains materialized per-role enactment records in a **state store** (`StateStore`) indexed by key. The state store is derived entirely from the log and can be rebuilt from it at any time.
 
 ## The turn
 
@@ -30,9 +28,11 @@ The log is what is true: each message that the engine accepts is an entry in it.
 {"protocol": "sha256:8ad5…", "role": "support", "templates": [...], "record": {...}}
 ```
 
-A turn is what an actor is handed for one enactment: the message templates that the role can send now, and the record of the role. Richard decided on 2026-12-02 that an actor gets its role's record beside its templates. The record has only what the role sent or received (HOST-2), so it tells the actor nothing that its role has not seen. [actors.md](actors.md) has the form.
+A `Turn` is the input handed to an actor for one enactment: the protocol hash, the role name, the message templates currently enabled for that role, and the role's record. Actors receive their role's record alongside their templates; because the record contains only messages the role sent or received (`HOST-2`), it reveals nothing the role has not already observed. See [actors.md](actors.md) for the full schema.
 
-## The entry
+## Log entry formats
+
+### Message entries (`HostEntry`)
 
 ```json
 {"form": "host.entry/1",
@@ -45,18 +45,16 @@ A turn is what an actor is handed for one enactment: the message templates that 
  "envelope": {}}
 ```
 
-| Member | |
+| Field | Description |
 |---|---|
-| `form` | The name of this form. |
-| `kind` | `sent`: the role sent the message. `received`: the role received it. |
-| `role` | The role whose record has the message. A reader needs no protocol to know it. |
-| `seed` | The seed of the record. Each entry has it, so each entry can be read alone. |
-| `message` | A sent message of flint-lang (its section 9.9), with each value in its normal form. |
-| `envelope` | The caller's. The host keeps it and does not read it. For a delivery inside the host it is `{"sent_at": n}`, the offset of the entry of the send. |
+| `form` | Schema identifier (`"host.entry/1"`). |
+| `kind` | `"sent"` if the role sent the message, or `"received"` if the role received it. |
+| `role` | Local role whose record contains the message, allowing consumers to identify the role without loading the protocol. |
+| `seed` | The record's seed, included in every entry so each entry is self-contained. |
+| `message` | A `flint-lang` sent message (specification section 9.9), with all values in normal form. |
+| `envelope` | Caller-owned JSON object preserved verbatim by the host and never inspected by it. For local-to-local delivery within a host, the host sets `{"sent_at": n}`, where `n` is the offset of the corresponding `sent` entry. |
 
-### The entry of a turn
-
-**Decided by Richard, 2026-12-02:** to "Should a parked turn also be written to the log?": "Write it to the log".
+### Turn lifecycle entries (`Parked` / `released`)
 
 ```json
 {"form": "host.turn/1", "kind": "parked",
@@ -67,321 +65,324 @@ A turn is what an actor is handed for one enactment: the message templates that 
  "protocol": "sha256:8ad5…", "role": "support", "keys": {"returnId": "R-1"}}
 ```
 
-| Member | |
+| Field | Description |
 |---|---|
-| `kind` | `parked`: the turn is not asked again until somebody acts. `released`: the operator has it asked again. |
-| `protocol`, `role`, `keys` | The turn: the role, in the enactment that the value of each entry key names. |
-| `cause` | The offset of the entry that led to the turn, or `null`. |
-| `error`, `why` | The last failure: the name of its class, and what it says. |
-| `reason` | `permanent`, or `exhausted` for a transient failure that the policy gave up. |
-| `attempts` | How often the actor was asked. |
+| `kind` | `"parked"` stops further dispatches of the turn until intervention; `"released"` re-enables it for dispatch. |
+| `protocol`, `role`, `keys` | Identifies the turn: protocol hash, role name, and enactment entry-key values. |
+| `cause` | Offset of the log entry that triggered the turn, or `null`. |
+| `error`, `why` | Exception class name and message from the final failure. |
+| `reason` | `"permanent"` for an immediate permanent failure, or `"exhausted"` after transient retries ran out. |
+| `attempts` | Total dispatch attempts made before parking. |
 
-The host writes both, as it writes each entry: `Host.park`, `Host.release`. `Host.parked()` is the turns that are parked now. A turn is parked from its `parked` entry until its `released` entry, or until an entry of a message in the record of that role in that enactment: the record changed, so it is a new turn. So the parked turns follow from the log alone, and a host that starts again has the same.
+`Host.park` and `Host.release` append these entries, and `Host.parked()` returns the list of currently parked turns (`list[Parked]`). A turn stays parked from its `parked` entry until either a matching `released` entry or a message entry updating that role's record in the same enactment (a record change begins a new turn). Because parked state is derived solely from the log, a restarted host restores the exact same parked turns.
 
-An entry of a turn changes no record.
+Turn lifecycle entries never modify a role's protocol record.
 
-## The state
+## The state store
 
-Richard, 2026-12-03, of a restart that read the whole log: "I just don't want full scans on startup. I'd like to have many millions of records. This is an append only system where the log is the source of truth. Full retention, no compaction." And, when the records in memory were named as what stood in the way: "we can't have them accumulate in memory, and putting them on disk doesn't change the semantics. It's something we should have done anyway."
+The log is an append-only source of truth with full retention and no compaction, expected to grow to millions of records. Holding all enactment records in memory does not scale and scanning the entire log on startup is unacceptable. Persisting the read model on disk avoids both limits without changing protocol semantics.
 
-A log is ordered by time, and a host is asked by enactment: a filled template names its enactment by its keys, and the host needs the record of that one. So the host has a read model beside the log.
+The log is ordered by time, whereas host queries look up records by enactment key. To support single-enactment lookups without holding all records in memory or scanning the entire log on startup, the host maintains a keyed read model beside the log:
 
 ```text
- submit / receive / park / release              turn, record, opening      one row, by its key
-        │                                       turns                      the rows in which a role can send
-        ▼                                       parked                     the rows with a parked turn
-   the engine decides on the row's record
+ submit / receive / park / release              turn, record, opening      reads one Row by key
+        │                                       turns                      reads open Rows for a role
+        ▼                                       parked                     reads Rows with a parked turn
+   engine evaluates on the Row's record
         │
         ▼
-   log.append(entry)             the source of truth
+   log.append(entry)             source of truth
         │
         ▼
-   state.write(rows, mark)       the read model: once for each call, after its entries; safe to lose
+   state.write(rows, mark)       read model: flushed once per call after log appends; safe to lose
 ```
 
-**Words.** An *entry* is what the log holds. A *record* is flint-lang's: the state of one role in one enactment. A *row* is a record in the state store, with what the host keeps beside it.
+**Terminology.** An *entry* (`LogEntry` / `HostEntry`) is stored in the log. A *record* is `flint-lang`'s state for one role in one enactment. A *row* (`Row`) is a persisted record in the state store together with host metadata.
 
-| Member of a row | |
+| `Row` field | Description |
 |---|---|
-| `protocol`, `role`, `enactment` | Its key. `enactment` is the canonical JSON of the value of each entry key. |
-| `record` | flint-lang's record of the role, whole. It is put in the place of the one before at each write. |
-| `open` | Whether the role can send in it now. The engine says so when the row is written. |
-| `parked`, `parked_at` | The parked turn, and the offset of its entry. |
+| `protocol`, `role`, `enactment` | Composite primary key. `enactment` is the canonical JSON bytes of the enactment's normalized entry-key values. |
+| `record` | Complete `flint-lang` record for the role, replaced whole on each update. |
+| `open` | Boolean indicating whether the role had at least one enabled message when the row was written. |
+| `parked`, `parked_at` | `Parked` metadata and log offset of the parking entry if currently parked, else `None`. |
 
-| Member of the mark | |
+| `Mark` field | Description |
 |---|---|
-| `offset` | The offset of the next entry of the log, which the rows do not have yet. |
-| `digest` | A digest of the entry before it. By it a state is known to be of this log. |
-| `roles` | The roles that the host takes, by the hash of their protocol. |
-| `delivered` | The offset below which each send was offered to its receiver. It is `offset` but for a host that stopped between a send and its delivery, or in the middle of a start. |
+| `offset` | Next log offset not yet folded into the state store. |
+| `digest` | SHA-256 hex digest of the entry at `offset - 1` (or `None` at offset 0), used to verify the state belongs to this log. |
+| `roles` | Canonical JSON of the host's `(protocol_hash, role)` pairs. |
+| `delivered` | Offset below which all local-to-local sends have been offered to their local receiver. Equals `offset` except when a process crashed between a send and its delivery or mid-startup. |
 
-The port is `StateStore`: `mark`, `get`, `rows`, `open_rows`, `parked`, `write`, `close`. Two stores have it.
+The storage port is `StateStore`, defining `mark`, `get`, `rows`, `open_rows`, `parked`, `write`, and `close`. Two implementations ship with Tinderbox:
 
-| Store | Where the rows are | A host on it starts by |
+| Implementation | Storage | Startup behavior |
 |---|---|---|
-| `MemoryState` | In the process. It is what a host has when it is given no state. | Reading its log from the start |
-| `SqliteState` | One table in a SQLite file of its own | Reading from its log what the log has got since |
+| `MemoryState` | In-process memory (default when `state=None`) | Replays the entire log from offset 0 |
+| `SqliteState` | Single SQLite file (`SqliteState.create`, `SqliteState.open`) | Replays only entries appended since the stored `Mark` |
 
-**At a start.** The host reads the entry before the mark, to know the log; then each entry from the mark on, into the record of its role; then it offers each send from `delivered` on to its receiver, which says `duplicate` when it has it. The state is written once for each 500 entries on the way, so a state that is made again from a long log never has more than that in memory.
+**Startup replay.** The host reads the single entry before `mark.offset` to verify the digest, folds every entry from `mark.offset` onward into its role record, and then offers every `sent` entry from `mark.delivered` onward to its local receiver (already-delivered messages return `"duplicate"` and write nothing). State updates flush every 500 entries (`BATCH = 500`) during catch-up so rebuilding from a long log uses bounded memory.
 
-**One write for each call, after its entries.** So a host that is killed at any point comes back to what an unbroken run has:
+**Crash recovery.** Because the host flushes state once per call after its log appends, crashing at any point recovers to the same state as an uninterrupted run:
 
-| The process dies | The log has | At the next start |
+| Crash point | Log contents | Behavior on next startup |
 |---|---|---|
-| Before the entry | Nothing | Nothing happened |
-| After the send, before its delivery | The send | The send is read into its sender's record and offered to its receiver |
-| After both entries, before the write of the state | Both | Both are read; the receiver says `duplicate` |
-| After the write of the state | Both | Nothing to do |
+| Before `sent` append | Nothing | No effect |
+| After `sent`, before local `received` | `sent` | Folds `sent` into sender's record and delivers to local receiver |
+| After both appends, before `state.write` | `sent` and `received` | Folds both; re-offering `sent` to receiver returns `"duplicate"` |
+| After `state.write` | `sent` and `received` | Nothing to replay |
 
-`tests/host/test_host_state.py` kills a run before each of its entries and before each write of its state, and compares the rows.
+`tests/host/test_host_state.py` injects crashes before every log append and every state write and verifies identical resulting rows.
 
-**A state that does not fit is refused, and not made again** (`StateDoesNotFit`): it is of a host with other roles, the log ends before its mark, or the entry before its mark is another one. The second means that the log lost entries, and the log is what is true; a host that quietly made the state again would hide that. Whoever knows that the state is the wrong one deletes the file, and the next start makes it from the log.
+**State validation (`StateMismatchError`).** If a state store does not match the host—different role set, `mark.offset` ahead of the log end, or mismatched digest at `mark.offset - 1`—the host raises `StateMismatchError` instead of silently rebuilding. A state store ahead of the log indicates log data loss, which silent reconstruction would mask. When an operator intentionally replaces a log (e.g., from backup), they delete the state file so the next startup rebuilds it from the log. Opening a file that is not a valid SQLite state file raises `InvalidStateFileError`.
 
-**Measured by hand, 2026-12-03,** on this machine, with a thousand returns that ran to their end: 9,336 entries.
+**Manual benchmark (2026-12-03):** 1,000 completed returns (9,336 log entries; 3.4 MB log file, 2.5 MB state file):
 
-| | Records in memory | Records in a state file |
+| Operation | `MemoryState` | `SqliteState` |
 |---|---|---|
-| A start | 834 ms: 9,336 entries read | 0.17 ms: one entry read |
-| The run, for each entry | 140 µs | 157 µs |
-| A dispatcher made on it | walks the open rows | 0.08 ms |
-| A new state made from the log | | 0.90 s, about 96 µs an entry |
+| Host startup | 834 ms (9,336 entries replayed) | 0.17 ms (1 entry verified) |
+| Runtime cost per entry | 140 µs | 157 µs |
+| Dispatcher initialization | Scans open rows | 0.08 ms |
+| Full state rebuild from log | — | 0.90 s (~96 µs/entry) |
 
-The files were 3.4 MB for the log and 2.5 MB for the state. A start in memory was 0.45 s before this build: a row now also says whether its role can send, which the engine is asked at each write.
+In-memory startup was 0.45 s prior to adding the `open` flag, because computing `open` queries the engine on every row write.
 
-| Rule | |
+### State store rules
+
+`tests/host/state_rules.py` verifies `STATE-1` through `STATE-6` against `StateStore` implementations.
+
+| Rule | Guarantee |
 |---|---|
-| STATE-1 | A row is what was last written for its key, whole. The key is the protocol, the role and the enactment. |
-| STATE-2 | The rows of a role are in the order in which its enactments began here; a row that is written again keeps its place. The rows in which a role can send, and the rows with a parked turn in the order in which they were parked, are each read alone. |
-| STATE-3 | A write puts its rows and its mark together. Each member of the mark is kept. |
-| STATE-4 | A new store has no mark. A store is found again as it was written. |
-| STATE-5 | For the SQLite store: a write that fails leaves the rows and the mark as they were. For the store in memory: a row that is kept is the store's own. |
-| STATE-6 | For the SQLite store: the file is made once, and only a file that is a state is opened. |
+| STATE-1 | A row reflects the last value written for its `(protocol, role, enactment)` key, stored whole. |
+| STATE-2 | `rows()` returns a role's rows in the order its enactments began on this host; overwriting a row preserves its creation position. `open_rows()` reads only rows with `open=True`, and `parked()` reads only parked rows ordered by `parked_at`. |
+| STATE-3 | `write(rows, mark)` persists all supplied rows and replaces the stored mark atomically, preserving every field of `Mark`. |
+| STATE-4 | A newly created store returns `None` from `mark()`. Reopening a store returns the exact rows and mark last written. |
+| STATE-5 | In `SqliteState`, a failed write rolls back both rows and mark. In `MemoryState`, stored rows are isolated copies unaffected by later caller mutations. |
+| STATE-6 | In `SqliteState`, `create()` refuses an existing file (`FileExistsError`), and `open()` accepts only valid state files of the expected format (raising `FileNotFoundError` or `InvalidStateFileError` otherwise). |
 
-## The rules
+## Host rules
 
-`tests/host/test_host.py` has a test for each, with the same number.
+`tests/host/test_host.py` and `tests/host/test_host_state.py` contain tests matching each rule ID below.
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| HOST-1 | Each message that the engine accepts for a sender is one entry of the kind `sent`. When its receiver is a role of this host, the message is given to the record of the receiver, and that is one entry of the kind `received`, next in the log. |
-| HOST-2 | A role has a record of its own for each enactment, with the messages that it sent or received and no other. |
-| HOST-3 | A host that is made from a log has the records of the host that wrote the log. It writes nothing, but for HOST-11. |
-| HOST-4 | `turns` gives a turn for each enactment that a role has a record of and can send in: the message templates of that enactment, and the record of the role. `opening` gives the turn that begins an enactment that the role has no record of, with the record of an enactment before its first message. |
-| HOST-5 | What the engine does not accept is returned as the engine's outcome (`malformed`, `duplicate`, `refused`, `conflict`), and nothing is written. |
-| HOST-6 | A call that is not the role's is an error, and nothing is written: a role that the host does not take, a protocol that it was not given, a message that another role sends. |
-| HOST-7 | An envelope is kept as it is given. An envelope that is not a JSON object is an error, and nothing changes. |
-| HOST-8 | Two hosts with a log each, and the messages carried between them, have the records that one host with every role has. |
-| HOST-9 | A message from another host can come late, in any order, and more than once. A second arrival is `duplicate`, and nothing is written. |
-| HOST-10 | `receive` takes a message for a role of this host. For another role it is an error. |
-| HOST-11 | When a host starts, it delivers each message that a role of it sent to a role of it and that the receiver does not have, and writes an entry for each. So a host that stopped between the two entries of HOST-1 loses nothing. |
-| HOST-12 | A log has one host at a time. A host that finds its entry at another offset than it expected raises `NotAlone` and takes no further call. |
-| HOST-13 | A host refuses, with `LogDoesNotFit`, a log with an entry that is not a host's, or that is of a protocol or a role that it was not given, or that the record of its role does not take. |
-| HOST-14 | A protocol with external parameters has a seed. The seed begins an enactment at a host, and each entry of the enactment has it. After that it is left out, or it is equal. |
-| HOST-15 | A message from another host begins an enactment here with the seed that comes with it. |
-| HOST-16 | Not used. It was the rule of `run`, which asked the actors in a loop until none moved. Dispatch by the log took its place (below). |
-| HOST-17 | Several threads can call one host. Each call is whole: a send and its delivery are next to each other in the log. |
-| HOST-18 | A parked turn and its release are entries, and a host that starts again has the same parked turns. A message in the record of the role, sent or received, ends a parked turn. A turn of an enactment that the role has no record of is not parked. |
-| HOST-19 | A host refuses an entry of a turn that does not fit: another kind, other members, a protocol or an enactment that it does not have, or a release of a turn that is not parked. |
-| HOST-20 | A host on a state reads its log from where the state is: one entry, the one before the mark, when the state is level with the log. It has the records of the host that wrote the state, and writes nothing. A state that is behind is caught up, and a new state is made from the whole log; a state that was made so is taken at the next start. |
-| HOST-21 | A host that is killed before any of its entries, before any write of its state, or at any step of a start, comes back to the rows of an unbroken run, with each message sent once and the state level with the log. |
-| HOST-22 | A send that was not delivered is owed: the mark says from where. The next start offers each send from there on, also while it catches its state up in steps and when it is killed in the middle of the offering. |
-| HOST-23 | A state that is not of this log and these roles is refused with `StateDoesNotFit`, and nothing changes: other roles, a log that ends before the mark, another entry before the mark. |
-| HOST-24 | `turn`, `record` and `opening` read one row, and `turns` reads the rows in which the role can send and no other. A row says that its role can send exactly when the engine does. `records` reads every row of a role. |
+| HOST-1 | Every message accepted by the engine for a sender appends one `sent` entry. If the receiver is also hosted here, the message is delivered to the receiver's record and appends one `received` entry immediately afterward. |
+| HOST-2 | Each role has an isolated record per enactment containing only messages it sent or received. |
+| HOST-3 | Reconstructing a host from an existing log reproduces the exact records of the host that wrote it without appending any entries, except pending local deliveries under `HOST-11`. |
+| HOST-4 | `turns()` returns a `Turn` for every enactment where the role has a record and at least one enabled message (templates plus role record). `opening()` returns the opening `Turn` for a role to start an enactment it has no record of, paired with an initial record. |
+| HOST-5 | Transactions rejected by the engine are returned as the engine's outcome (`malformed`, `duplicate`, `refused`, `conflict`) in `SubmitResult` and write nothing to the log. |
+| HOST-6 | Calls violating host/role ownership raise `ValueError` and write nothing: unknown role, unknown protocol, or a message whose declared sender is a different role. |
+| HOST-7 | Envelopes are persisted verbatim. Passing a non-mapping envelope raises `ValueError` and changes nothing. |
+| HOST-8 | Two separate hosts with separate logs exchanging messages produce the same per-role records as a single host running all roles. |
+| HOST-9 | `receive()` tolerates late, out-of-order, and duplicate messages from other hosts; duplicate arrivals return `"duplicate"` in `ReceiveResult` and write nothing. |
+| HOST-10 | `receive()` accepts only messages addressed to a role hosted by this host; messages for other roles raise `ValueError`. |
+| HOST-11 | On startup, the host delivers any local-to-local `sent` message whose local receiver has not yet received it, appending a `received` entry for each so crashes between the two entries of `HOST-1` lose nothing. |
+| HOST-12 | At most one host may write to a log at a time. If an append lands at an unexpected offset, the host raises `ConcurrentWriterError` and rejects all subsequent mutating calls. |
+| HOST-13 | On replay, the host raises `InvalidLogEntryError` if any entry fails schema validation, references an unknown protocol or role, or is rejected by the role's record. |
+| HOST-14 | Protocols with external parameters require a seed when starting an enactment. Every entry for that enactment carries the seed; subsequent calls must omit `seed` or pass an equal seed. |
+| HOST-15 | Receiving a message from another host starts the enactment locally using the seed accompanying that message. |
+| HOST-16 | Unused. Previously specified a polling `run` loop, superseded by log-driven dispatch below. |
+| HOST-17 | A single `Host` instance is thread-safe. Each mutating call executes atomically under a lock so a `sent` entry and its local `received` entry remain adjacent in the log. |
+| HOST-18 | Parked turns and releases are persisted as log entries and restored across restarts. Any message sent or received in that role's enactment record automatically clears its parked state. Parking a turn for an enactment with no record raises `ValueError`. |
+| HOST-19 | Replay raises `InvalidLogEntryError` on invalid turn entries: wrong kind, wrong fields, unknown protocol or enactment, or releasing a turn that is not parked. |
+| HOST-20 | A host with a `StateStore` resumes from its mark (reading only the single entry before `mark.offset` when caught up), reproduces identical records, and writes nothing if already caught up. A lagging state catches up incrementally, and a fresh state rebuilds from the full log and is reused on subsequent startups. |
+| HOST-21 | Killing a host before any log append, before any state write, or at any startup step recovers cleanly to the rows of an uninterrupted run, with every message sent once and the state caught up to the log. |
+| HOST-22 | Undelivered local sends are tracked via `mark.delivered`. On startup, sends from `mark.delivered` onward are re-offered to their local receivers, including across batched catch-up writes and crashes during redelivery. |
+| HOST-23 | A state store that does not match the host's log or role set raises `StateMismatchError` and makes no changes (mismatched roles, log shorter than `mark.offset`, or mismatched entry digest before `mark.offset`). |
+| HOST-24 | `turn()`, `record()`, and `opening()` read a single row; `turns()` reads only open rows (`open_rows`); `Row.open` matches whether the engine reports enabled messages; `records()` reads every row for the role. |
 
-## Dispatch by the log
+## Log-driven dispatch
 
-**A message is enabled when the role's record has a value of each of its inputs** (flint-lang's specification, 9.6, TPL-3). A role is asked only when it has a message enabled. So an input is how a protocol orders two roles: a role whose message has `in workspace` is not asked before the message that binds `workspace` has reached it. Nothing else holds a role back.
+**A message is enabled when the role's record contains values for all of its inputs** (`flint-lang` specification section 9.6, `TPL-3`). An actor is invoked only when its role has at least one enabled message. Inputs therefore define inter-role ordering: a role whose message requires `in workspace` is never invoked until a message binding `workspace` reaches its record. Nothing else delays dispatch.
 
-**What a role needs when it acts comes with a message.** Richard, 2026-12-05: "when message B follows message A and information is needed at B, then that can be passed in-band. If you need to be able to read your writes out-of-band then you're racing, and should either do something at the time of A so that you can pass in a reference through to B, or pass through what you need so that B can initialize what you need. [...] Don't prepare something asynchronous in A and hope it's ready by the time B arrives." Work that another role depends on is therefore the work of a role, whose message carries the result or a reference to it. A deployment does not make a role wait for a consumer of the log ([record 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). Kindling's iterations 5 and 6 are the case: the first made a workspace in a consumer and raced, and the second made it the work of a service role (its notes 024 and 029).
+**Information required by a downstream role travels in-band with messages.** When message B follows message A and needs data produced at A, that data (or a reference to it) must be carried in-band through the message rather than prepared asynchronously out-of-band and read back later, which introduces a race. Preparatory work that another role depends on therefore belongs to a protocol role whose message carries the result or reference; the dispatcher never waits for out-of-band log consumers ([record 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). Kindling iterations 5 and 6 demonstrate this directly: iteration 5 created workspaces in a log consumer and raced, whereas iteration 6 moved workspace creation into a service role (Kindling notes 024 and 029).
 
-**Decided by Richard, 2026-12-02:** "we can have a record change, which triggers a dispatch, which writes to the log, which changes the record, which triggers a dispatch... […] It's still not `poll` until no more emissions. […] So everything still runs by the log."
+Dispatch is event-driven by the log rather than polled: a log entry updates a role's record, which triggers a dispatch, whose submitted transaction appends another log entry.
 
 ```text
-an entry in the log -> the record of a role changes -> the role has a message enabled -> its actor is asked
-        ^                                                                                      |
-        +------------------------------ what it sends is an entry <----------------------------+
+log entry -> role record changes -> role has an enabled message -> actor invoked
+    ^                                                                    |
+    +------------------ submitted transaction appends an entry ----------+
 ```
 
-A `Dispatcher` is made from a host, the log that the host writes, and actors: a function for a role of a protocol, from a turn to a transaction or to nothing. It reads the log; it keeps nothing that the log does not give again.
+`Dispatcher` takes a `Host`, a `FollowableLog` (`read`, `end`, `wait`), and initial `(protocol, role, actor)` registrations (`Registration`). Each `Actor` maps a `Turn` to a transaction or `None`. `Dispatcher` tails the log and keeps no durable state outside it.
 
-`run` is a coroutine: `async for asked in dispatcher.run(): ...` (Richard, 2026-12-02: "I would also lean toward async as first class"). An actor is a coroutine function, which is awaited, or a plain function, which is called where it stands. The host and the log are not coroutines: their calls are short, and the wait for an entry has a thread.
+`run()` is an async generator (`async for result in dispatcher.run(): ...`), treating async as first-class. An actor may be a coroutine function (awaited) or a synchronous function (invoked inline on the event loop). `Host` and `Log` methods are synchronous and short; blocking `log.wait()` calls run in a worker thread via `asyncio.to_thread`.
 
-Dispatch decides when a role is asked. It never decides whether a role sends. A role that can send again after its own message is asked again, for as long as the protocol lets it: a protocol that lets a role send without end is its author's (Richard, the same day: "I'm leaning toward it being the protocol author's problem").
+Dispatch controls *when* a role is invoked, never *whether* it chooses to send. A role that remains enabled after sending its own message is invoked again as long as the protocol permits. Preventing unbounded self-loops is the protocol author's responsibility.
 
-`tests/host/test_dispatch.py` has a test for each rule, with the same number.
+### Dispatch rules
 
-| Rule | |
+`tests/host/test_dispatch.py` contains a test matching each rule ID below.
+
+| Rule | Guarantee |
 |---|---|
-| DISP-1 | A dispatcher begins when it is made. It first asks each role that then had a message enabled, once for each enactment. |
-| DISP-2 | After that, for each entry of the log from where it began, the role of the entry is asked, for the enactment of the entry, when it has a message enabled. The message that it sends names its cause: the envelope has the offset of that entry. |
-| DISP-3 | An actor that gives nothing is not asked again until its record changes. |
-| DISP-4 | A role with no actor is not asked. What somebody else submits for it is an entry like any other, and the roles that it reaches are asked. |
-| DISP-5 | Dispatch does not begin an enactment. |
-| DISP-6 | A role that can send again after its own message is asked again. |
-| DISP-7 | A new dispatcher on the same log goes on from what the log has. |
-| DISP-8 | What the engine does not accept is reported with the ask, and nothing is written. The actor is not asked again until its record changes. |
-| DISP-9 | An actor is given for a role that the host takes, one for a role. |
-| DISP-10 | `run` ends at the end of the log, or waits a given time for an entry, or does not end. An entry wakes it. |
-| DISP-11 | Several enactments go on side by side, and each ask is for the enactment of the entry that caused it. |
-| DISP-12 | An actor is asked once for a record, also when two entries made it before the dispatcher came to the first. |
-| DISP-13 | An error that the policy does not name, of an actor that was given with no `fault`, comes out of `run`, and a second `run` goes on after it. |
-| DISP-14 | An actor is a coroutine function or a plain one. |
-| DISP-15 | A transient failure is asked again under the policy, later each time. Each ask is of the same turn and names the same cause; a message that comes at a later ask says at which, in its envelope. `run` does not end while a turn waits. |
-| DISP-16 | A transient failure that the policy gives up is parked: the host writes an entry for it, and the operator is told. A parked turn is not asked again. |
-| DISP-17 | A permanent failure is parked at the first ask. The permanent classes are asked first, so a permanent class can be a subclass of a transient one. |
-| DISP-18 | The operator releases a parked turn: the host writes an entry for that, and the turn is asked as one that did not fail. |
-| DISP-19 | A parked turn stays parked for a new host and a new dispatcher on the same log. The new dispatcher does not ask it, and tells the operator of it again; a turn that was released before the dispatcher runs is not told. |
-| DISP-20 | A change of the record is a new turn: what failed before is not counted. |
-| DISP-21 | A turn that waits to be asked again is dropped when its record changes: the role is asked for the new record. |
-| DISP-22 | A parked turn is a new turn when its record changes: it is not parked any more, and the role is asked. |
-| DISP-23 | A dispatcher that begins reads the rows in which a role can send and the parked ones, and no other row. |
-| DISP-24 | A role is given its actor, and the actor is taken away, while the dispatcher runs. An actor that comes is asked each turn that its role is owed, also one that arose before it came, so the order in which actors come does not matter. An actor that is given while the dispatcher waits ends the wait. When the actor has gone, its role is not asked, and its turns are owed. |
-| DISP-25 | An actor that was given with a `fault` and raises an error which the policy does not name is withdrawn, and the fault is called with the error. The error does not come out of `run`. Nothing is written and nothing is parked: the turn is owed, and an actor that is given again is asked it. |
-| DISP-26 | `due` gives each due turn once, with its cause and the number of its ask, in the order in which turns become due. It asks nobody and writes nothing. |
-| DISP-27 | A lane is given out once until its ask is ended, failed or dropped. When the record changes meanwhile, the turn is given once more after that, whatever the number of entries that changed it. An ask that ends parked is the exception: the log has the turn as parked after those changes, so it is not given until the record changes again. |
-| DISP-28 | `ended` and `failed` do what an ask does in DISP-2, DISP-15 to DISP-17 and DISP-25: the message with its envelope, the wait and the next ask, the parking and the telling, the fault. An error that nobody takes is raised again, and the lane is free all the same. |
-| DISP-29 | `run` asks one turn at a time: `answered` for each turn of `due`. |
-| DISP-30 | An ask that is cut before its actor answered is dropped: nothing is written, and the turn is given out again with the same cause and the same number. A turn whose role has lost its actor is not asked, and is owed until an actor comes. |
+| DISP-1 | On construction, the dispatcher captures the current log end and queues every role with an enabled non-parked message once per enactment. |
+| DISP-2 | For each subsequent log entry, the entry's role is dispatched for that enactment if it has an enabled message. Any submitted transaction records the triggering entry's offset in `envelope["cause"]`. |
+| DISP-3 | An actor returning `None` is not invoked again for that enactment until its record changes. |
+| DISP-4 | Roles without an assigned actor are skipped. External submissions for those roles appear as normal log entries and trigger downstream roles. |
+| DISP-5 | Dispatch never initiates new enactments. |
+| DISP-6 | A role that remains enabled after sending its own message is invoked again. |
+| DISP-7 | Creating a new dispatcher on the same host and log resumes cleanly from the log's current state. |
+| DISP-8 | A transaction rejected by the engine is reported in `DispatchResult["submitted"]` without writing to the log; the actor is not invoked again until its record changes. |
+| DISP-9 | Each actor must be registered for a hosted role, with at most one actor per role. |
+| DISP-10 | `run(idle=...)` exits immediately at log end (`idle=0.0`), exits after `idle` seconds with no new entries (`idle > 0`), or runs indefinitely (`idle=None`). New log entries wake waiting dispatchers immediately. |
+| DISP-11 | Multiple enactments progress independently; each dispatch targets the enactment named by its triggering entry. |
+| DISP-12 | An actor is invoked at most once for a given record state, even if multiple entries updated the record before the dispatcher processed the first. |
+| DISP-13 | An unclassified actor exception (not in `RetryPolicy` and with no `Fault` callback) propagates out of `run()`; a subsequent `run()` resumes past it. |
+| DISP-14 | Both async and sync actor callables are supported. |
+| DISP-15 | Transient failures are retried under `RetryPolicy` with exponential backoff, preserving `cause` and incrementing `attempt`. A message sent on a retry records `envelope["attempt"]`. `run()` and `pending()` do not exit while retries are scheduled. |
+| DISP-16 | Once transient retries are exhausted, the turn is parked via `Host.park` and escalated via `escalate`. Parked turns are not dispatched again. |
+| DISP-17 | Permanent failures park immediately on the first attempt. `RetryPolicy.kind` checks `permanent` before `transient`, allowing a permanent exception to subclass a transient one. |
+| DISP-18 | `Dispatcher.release()` appends a `released` entry via the host and re-queues the turn as attempt 1. |
+| DISP-19 | Parked turns remain parked across host and dispatcher restarts. A new dispatcher skips them and re-invokes `escalate` for each unreleased parked turn (turns released before the dispatcher starts are not escalated). |
+| DISP-20 | A record change starts a new turn and resets its failure history. |
+| DISP-21 | A record change cancels any scheduled retry for the prior record state and dispatches the new record immediately. |
+| DISP-22 | A record change clears a parked turn and dispatches the role for the new record. |
+| DISP-23 | Dispatcher startup reads only open rows (`turns()`) and parked rows (`parked()`), never scanning closed enactments. |
+| DISP-24 | `assign()` and `unassign()` attach or detach actors dynamically while the dispatcher runs. Assigning an actor immediately queues all currently pending non-parked turns (including those that arrived earlier) and wakes an idle wait. Unassigning stops further dispatches and leaves turns pending until a new actor is assigned. |
+| DISP-25 | If an actor registered with a `fault` callback raises an unclassified exception, the dispatcher unassigns the actor and invokes `fault(error)` without propagating out of `run()`. Nothing is written or parked; the turn remains pending for a future actor. |
+| DISP-26 | `pending()` yields each due turn once as a `PendingDispatch` (`turn`, `cause`, `attempt`) in due order, invoking no actor and writing nothing. |
+| DISP-27 | Single-flight per `TurnKey`: a `TurnKey` is yielded at most once until `complete()`, `fail()`, or `abort()` releases it. Record updates arriving while it is in flight are coalesced (`_dirty`) into one follow-up dispatch after completion—except when the active dispatch parks the turn, in which case the parked entry supersedes those updates until the record changes again. |
+| DISP-28 | `complete()` and `fail()` apply the same envelope, retry, parking, escalation, and fault semantics as `DISP-2`, `DISP-15`–`DISP-17`, and `DISP-25`. Unhandled exceptions are re-raised while still releasing the `TurnKey`. |
+| DISP-29 | `run()` dispatches sequentially by calling `execute()` for each `PendingDispatch` yielded by `pending()`. |
+| DISP-30 | `abort()` cancels an in-flight dispatch without writing to the log, releases its `TurnKey`, and re-queues it with the same `cause` and `attempt`. If the role lost its actor before `execute()` runs, the actor is not invoked and the turn remains pending until an actor is assigned. |
 
-### Lanes
+### Single-flight dispatch
 
-**Decided by Richard, 2026-12-05 and 2026-12-06:** enactments run side by side, and the host starts no `asyncio` task for an ask. His words are in [dispatch-concurrency.md](dispatch-concurrency.md), the design note that this section was built from.
+Enactments execute concurrently, while the host and dispatcher spawn no `asyncio` tasks themselves. See [dispatch-concurrency.md](dispatch-concurrency.md) for the concurrency design.
 
-A **lane** is one role in one enactment: `Refund/support` in the return R-1. The dispatcher decides which turn is due. After an ask it handles the outcome: it submits the actor's message, or it applies the retry policy to the actor's error. It does not decide how the asks run. Each of these is a method:
+A **`TurnKey`** (`tuple[str, str, bytes]`) uniquely identifies one role in one enactment: `(protocol_hash, role, canonical_entry_keys_json)`—for example, `Refund/support` in return `R-1`. The dispatcher tracks active keys in `_in_flight` and concurrent record updates in `_dirty`. It decides *which* turns are pending and processes each outcome (submitting messages or applying `RetryPolicy`), leaving execution concurrency to the caller:
 
-| Method of `Dispatcher` | What it does |
+| `Dispatcher` method | Behavior |
 |---|---|
-| `due()` | An async generator. It reads the log and gives out each turn that is due as a `Due`: the turn, the offset of the entry that caused it, and `attempt`, which is 1 for the first ask of a turn and one more after each failure. It calls no actor and starts no `asyncio` task. The lane of a turn that it gives out is taken until `ended`, `failed` or `dropped` is called. |
-| `await answered(due)` | One whole ask. It calls the lane's actor with the turn, and then calls `ended` or `failed`. It returns `None` when the role has no actor any more. It calls `dropped` when it is cancelled. |
-| `ended(due, transaction)` | The actor answered. The dispatcher submits the transaction with its envelope and frees the lane. |
-| `await failed(due, error)` | The actor raised. By the policy the turn waits to be asked again, or the host parks it and the operator is told. An error that the policy does not name is a fault: the dispatcher calls the `fault` function that the actor was given with (DISP-25), or raises the error again when there is none. The lane is free. |
-| `dropped(due)` | The ask was cut before the actor answered. Nothing is written, the lane is free, and `due` gives the turn out again with the same `attempt`. |
-| `run()` | An async generator: `answered` for each turn of `due`, one at a time. It is the driver for a host that has no runtime. DISP-1 to DISP-25 describe it. |
+| `pending(idle=0.0)` | Async generator that tails the log and yields each ready turn as a `PendingDispatch` (`{"turn", "cause", "attempt"}`), where `attempt` starts at 1 and increments after each failure. Invokes no actors and spawns no tasks. Adds the turn's `TurnKey` to `_in_flight` until `complete()`, `fail()`, or `abort()` is called. |
+| `await execute(pending)` | Runs one complete dispatch: invokes the role's actor with `pending["turn"]`, then calls `complete()` on return, `fail()` on exception, or `abort()` on `asyncio.CancelledError` (re-raising cancellation). Returns `None` if the role was unassigned before execution. |
+| `complete(pending, transaction)` | Submits a non-`None` transaction to `Host.submit` with `envelope` (`cause`, and `attempt` when > 1), releases the `TurnKey` from `_in_flight`, promotes any coalesced `_dirty` update, and returns a `DispatchResult`. |
+| `await fail(pending, error)` | Applies `RetryPolicy` to schedule a retry or park and escalate the turn. For unclassified exceptions, invokes the role's `Fault` callback (unassigning the actor) or re-raises if none is registered. Releases the `TurnKey` in a `finally` block. |
+| `abort(pending)` | Aborts an interrupted dispatch before the actor finishes: writes nothing, releases the `TurnKey`, and re-queues the turn with the same `cause` and `attempt`. |
+| `run(idle=0.0)` | Async generator calling `await execute(pending)` sequentially for each item from `pending()`. Built-in driver when running without a separate runtime (`DISP-1`–`DISP-25`). |
 
-**The caller of `due` decides how the asks run.** `run` asks one turn and waits for the answer before it takes the next. The runtime starts an `asyncio` task for each turn that `due` gives, so asks of different lanes are open at the same time ([runtime.md](runtime.md), "Asks at the same time").
+**The caller of `pending()` controls concurrency.** `Dispatcher.run()` executes turns one at a time. `Runtime` spawns an `asyncio` task per `PendingDispatch`, allowing different `TurnKey`s (different enactments or different roles in the same enactment) to execute concurrently ([runtime.md](runtime.md)).
 
-**A lane has one ask at a time.** While a lane is taken, `due` does not give its turn out again. When the record of the lane changes meanwhile, `due` gives the turn once more after the ask has ended, for the record as it is then.
+**Single-flight guarantee per `TurnKey`.** While a `TurnKey` is in `_in_flight`, `pending()` will not yield it again. If new log entries update that role's record while the dispatch is in flight, `_dirty` coalesces them so `pending()` yields the `TurnKey` once more after the active dispatch finishes, using the latest record.
 
-**An actor can answer from an old record.** The record of a lane can change while its ask is open. The engine checks the actor's message at `submit` as it checks any other, and refuses one that is no longer enabled (DISP-8). The role is then asked for the new record.
+**Stale-record submissions are safe.** If a role's record changes while its actor is executing, the actor may return a transaction built from the older record. `Host.submit` validates the transaction against the current record via the engine and rejects it if it is no longer enabled (`DISP-8`), after which the coalesced `_dirty` dispatch invokes the actor with the updated record.
 
-**No lock is needed.** Every ask runs on one event loop, and the host's calls are plain functions. So two asks are never inside the host at the same moment.
+**Single-threaded event loop.** All dispatches share one event loop and `Host` methods are synchronous, so two dispatches never mutate the host concurrently.
 
-**`due` does not end while a lane is taken,** or while a turn that failed waits to be asked again.
+**Exit condition.** `pending()` does not exit while any `TurnKey` is in `_in_flight` or while any failed turn is waiting for a scheduled retry.
 
-### A turn that failed
+### Retries and parked turns
 
-**Decided by Richard, 2026-12-02:** "We should have transient failures and permanent failures. Transient should be retried under some policy. Permanent should escalate somehow to an operator." And, to Claude's proposal of a policy in the dispatcher and a list of parked turns: "Okay, build the retry policy and the escalation".
+Failures are divided into transient failures—retried under a configurable policy—and permanent failures—escalated immediately to an operator.
 
-A turn that failed is still owed an ask: dispatch may delay a turn, and it never chooses whether a role sends.
+A failed turn remains pending: dispatch may back off or park a turn, but it never decides to drop a role's enabled move.
 
 ```python
-policy = RetryPolicy(transient=(...), permanent=(...), attempts=5, delay=1.0, factor=2.0, longest=60.0)
+policy = RetryPolicy(transient=(...), permanent=(...), attempts=5, delay=1.0, factor=2.0, max_delay=60.0)
 dispatcher = Dispatcher(host, log, actors, policy=policy, escalate=tell)
 
-dispatcher.parked()                                   # the turns that are parked now
-dispatcher.release(protocol, "support", {"returnId": "R-1"})   # the operator: ask it again
+dispatcher.parked()                                            # currently parked turns
+dispatcher.release(protocol, "support", {"returnId": "R-1"})   # operator releases turn for retry
 ```
 
-| Kind | What it is | What the dispatcher does |
+| Failure class | Meaning | Dispatcher action |
 |---|---|---|
-| Transient | Another ask can go well. The cause is outside the turn and clears with time, or the turn went through a model, whose answer is not the same twice. | Asks again, `attempts` times in all, after `delay` seconds and then `factor` times longer each time, never longer than `longest`. |
-| Permanent | Another ask cannot go well until somebody changes something. | Parks the turn at once. |
-| Neither | A fault of the program. | The error comes out of `run`. |
+| Transient | Retryable failure (temporary external error or non-deterministic model output). | Retries up to `attempts` total invocations with exponential backoff: `delay` seconds after attempt 1, multiplying by `factor` each attempt, capped at `max_delay`. |
+| Permanent | Non-retryable without external intervention. | Parks the turn immediately. |
+| Neither (fault) | Program bug in the actor. | Unassigns the actor and calls `fault(error)` if registered (`DISP-25`); otherwise propagates out of `run()`. |
 
-The deployment says which classes of error are of which kind, because the host does not know the actors. `tinderbox.actors` has the two lists for its agent harness ([actors.md](actors.md)).
+The deployment supplies the `transient` and `permanent` exception tuples because the host has no knowledge of actor implementations. `tinderbox.actors` exports `TRANSIENT` and `PERMANENT` for its model-driven actors ([actors.md](actors.md)).
 
-**Parked** is a turn that is not asked again until somebody acts: a permanent failure, or a transient one that the policy gave up. The host writes an entry for it ("The entry of a turn", above). `escalate` is a function of the deployment; it is called for each turn that is parked, with what the entry has:
+**Parked turns.** A turn is parked on a permanent failure or when transient retries are exhausted. The host persists a `parked` log entry ("Turn lifecycle entries" above), and the dispatcher invokes the deployment's `escalate` callback with the `Parked` payload:
 
 ```json
 {"protocol": "sha256:8ad5…", "role": "support", "keys": {"returnId": "R-1"}, "cause": 1,
  "error": "ModelConnectionError", "why": "Connection error.", "reason": "exhausted", "attempts": 3}
 ```
 
-Each ask that failed is also in what `run` gives: `{"error", "why", "kind", "again"}`, where `again` is the seconds until the next ask, or `null` when the turn is parked.
+Each failed dispatch is also reported in `DispatchResult["failed"]` as a `DispatchFailure`: `{"error", "why", "kind", "retry_after"}`, where `kind` is `"transient"`, `"permanent"`, or `"fault"`, and `retry_after` is the backoff delay in seconds or `None` if parked or faulted.
 
-**What ends a parked turn.** The operator's `release`, which is an entry too. A change of the record of the role, which is a new turn. Nothing else: a new dispatcher does not ask a parked turn. It tells the operator of each again, because a process can end between the entry and the telling.
+**Clearing a parked turn.** A parked turn ends only when an operator calls `release()` (appending a `released` entry) or when a new message updates the role's record in that enactment. Restarting the dispatcher never retries parked turns automatically; instead, it re-invokes `escalate` for every unreleased parked turn in case the previous process crashed between logging the park entry and completing escalation.
 
-### Choices that Claude made
+### Dispatch design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| The dispatcher reads the log, and is not called by the host at each append. | "Everything runs by the log": a dispatcher is a consumer like any other, and a new one goes on. The cost: it needs the log's `read`, `end` and `wait`. |
-| `run` asks one turn at a time, in the order of the log. | The host by itself stays simple, and the order is one that a reader of the log can follow. The cost: under `run` a slow actor delays every role. Until 2026-12-06 `run` was the only driver; the runtime now asks each lane in a task of its own ("Lanes"). Dispatch may delay; it does not choose. |
-| A lane is a role in an enactment. | It is the key that the dispatcher already had for a turn, so two roles of one enactment can work at the same time. *The other way:* one ask for each enactment at a time, which is simpler to reason about and slower. |
-| `due` is pulled by its caller; the dispatcher calls nothing back. | The host is a piece and knows no kernel, so it cannot start a task where the kernel's events are. Its caller can. The caller also sets the pace, because it takes the next turn when it wants one. |
-| A transaction that is not accepted is reported and not tried again. | Trying again is a choice of the actor or of the operator. The cost: a role whose actor gave a wrong transaction waits for the next change of its record. |
-| An error in an actor ends `run`, unless the policy names its class as a failed turn, or the actor was given with a `fault` to call. | Fail loud. With a `fault`, the error goes to whoever gave the actor, which under the kernel is the actor's own plugin (DISP-25). A model that gave no message, or an endpoint that was not reached, is not a fault of the program: the deployment says which classes those are, and the pieces need not know each other. |
-| A message that a dispatcher submits has `{"cause": n}` as its envelope. | A reader of the log sees which entry led to which message. |
+| **The dispatcher tails the log rather than receiving callbacks from `Host`.** | Preserves "Everything runs by the log": the dispatcher is an ordinary log consumer and restarts cleanly. *Trade-off:* requires `read`, `end`, and `wait` (`FollowableLog`). |
+| **`run()` dispatches sequentially in log order.** | Keeps standalone host execution simple and deterministic. *Trade-off:* under `run()`, a slow actor blocks other roles; concurrent deployments use `pending()` with one task per dispatch (see "Single-flight dispatch"). |
+| **Single-flight granularity is one role in one enactment (`TurnKey`).** | Matches the dispatcher's existing turn key and allows two roles in the same enactment to work concurrently. *Alternative:* locking the entire enactment, which is simpler to reason about but slower. |
+| **`pending()` is pull-based rather than spawning callbacks/tasks.** | The host is a piece layer with no kernel dependency, so it cannot spawn tasks on the kernel's event bus. Letting the caller pull turns also gives the caller backpressure control. |
+| **Engine-rejected transactions are reported and not retried.** | Retrying a malformed or refused transaction is an actor or operator decision. *Trade-off:* a role whose actor returns an invalid transaction waits until its record next changes. |
+| **Unclassified actor exceptions abort `run()` unless a `Fault` callback is registered.** | Fails loudly on bugs. When `fault` is provided (as the runtime does per actor plugin, `DISP-25`), the error isolates to that actor's plugin without crashing the runtime. Transient/permanent model errors are configured by the deployment so pieces stay decoupled. |
+| **Dispatcher-submitted messages carry `{"cause": n}` in `envelope`.** | Lets log readers trace which entry triggered each emitted message. |
+| **Scheduled retries live in dispatcher memory, not in the log.** | Only turns requiring operator intervention (parked turns) are persisted. *Trade-off:* retry attempt counts do not survive process restarts; a restarted dispatcher treats an unparked retry as attempt 1. |
+| **`Host` writes turn entries on behalf of `Dispatcher`.** | Preserves the single-writer invariant on the log (`HOST-12`). |
+| **Escalation is at-least-once, not exactly-once.** | Because a process can crash between writing a `parked` entry and invoking `escalate`, a restarted dispatcher re-escalates existing parked turns. *Trade-off:* deployment escalation handlers must tolerate duplicate notifications. |
+| **`RetryPolicy` is built into `tinderbox.host` with no third-party retry library.** | Waiting turns must not block other turns even under sequential `run()`, so retries are tracked as monotonic deadlines beside the log rather than sleeping inside an actor call. |
+| **Backoff delays are deterministic (no jitter).** | Each host runs a single dispatcher, so there is no thundering herd of competing dispatchers. |
 
-| A turn that waits to be asked again is in the dispatcher, not in the log. | Only what needs a person is kept: a parked turn. The cost: the count of asks does not outlive the process, and a new dispatcher asks such a turn as one that did not fail. |
-| The host writes the entries of turns, and the dispatcher asks it to. | A log has one writer, and it is the host. |
-| The operator is told at least once, not once. | A process can end between the entry and the telling, so a dispatcher that starts tells again. The cost: the function of the deployment hears of a turn more than once. |
-| The policy is a class of the host, with no library behind it. | A turn that waits must not hold the others, also under `run`, which asks one turn at a time: it is a list of due times beside the log, not a loop around a call. |
-| A wait is the same each time for the same count; nothing random is added. | One host has one dispatcher. |
+### Dispatch known limits
 
-### Known limits
+- **Releases require host-process access.** While running, operators release parked turns via `POST /parked/release`; when the deployment is stopped, operators run `python -m tinderbox.runtime release` ([runtime.md](runtime.md)).
+- **No rate or cost limiting.** A role that the protocol keeps enabled indefinitely will be dispatched continuously as fast as its actor responds.
+- **No built-in concurrency cap in `Dispatcher`.** `pending()` yields turns as fast as the caller pulls them; callers that want bounded concurrency enforce it themselves (in the runtime, via the `concurrency-limits` plugin; see [limits.md](limits.md)).
+- **Rejected transactions wait.** A transaction rejected by the engine is not treated as a failed turn and is not retried by `RetryPolicy`.
 
-- **A release is made in the process of the host.** From outside it, an operator's `POST /parked/release` reaches the runtime while it runs, and `python -m tinderbox.runtime release` is for a deployment that does not run ([runtime.md](runtime.md)).
-- **No limit of rate or of cost.** A role that the protocol lets send without end is asked without end, as fast as its actor answers.
-- **`due` gives turns out as fast as its caller takes them.** The dispatcher has no limit on the lanes that are taken. A caller that wants fewer asks open holds them itself; under the runtime a plugin does ([limits.md](limits.md)).
-- **A transaction that is not accepted waits** (the third choice above). It is not a failed turn, and the policy does not ask for it again.
+`tests/host/test_stop_and_start.py` verifies crash recovery end-to-end: it runs `examples/returns-desk/desk.py` with two returns, kills the process after the fourth message, and starts a new process that completes both returns from the log without restarting either return or duplicating any message.
 
-`tests/host/test_stop_and_start.py` is the test of the step: `examples/returns-desk/desk.py` runs in a process with two returns, the process is killed after its fourth message, and a new process ends both returns from the log. It begins no return again and sends each message once. Since dispatch runs by the log, the new process asks first the roles that had a message enabled when the old one was killed.
+## Foundations in `flint-lang`
 
-## What it rests on, in flint-lang
+Verified against `flint-lang` commit `0955ceb`:
 
-Read at flint-lang `0955ceb`.
-
-| What the host does | Rests on |
+| Host invariant | `flint-lang` basis |
 |---|---|
-| A record is made again from the log. | The note of `ENG-2`: a caller that keeps the accepted outcomes can make the record again, in any order. |
-| The record does not depend on the order of arrival. | `UNI-1` (section 9.10). |
-| A second delivery changes nothing. | `RCV-5`: `duplicate`. |
-| One record for each role, not one for the host. | The note of section 9.3: a record with the messages of several agents is not those agents with a record each; a role can send earlier there. |
-| One host for a log. | Principle 3: an agent sends from one copy of its record. |
+| Records can be reconstructed from the log. | Note on `ENG-2`: retaining accepted outcomes allows rebuilding the record in any order. |
+| Record state is independent of arrival order. | `UNI-1` (specification section 9.10). |
+| Duplicate deliveries are no-ops. | `RCV-5`: returns `"duplicate"`. |
+| One record per role, not one shared host record. | Note in section 9.3: merging multiple agents' messages into one record allows a role to send earlier than valid in the peer model. |
+| One active host writer per log. | Principle 3: an agent sends from a single copy of its record. |
 
-When it starts, a host gives each entry to the record as a message that arrives (`receive`). So the test of a second value is made again for each entry, and a log that has two values for one parameter is refused (HOST-13). What the sender knew when it sent is not tested again.
+During startup replay, the host feeds every message entry through `engine.receive`. This re-checks parameter integrity (rejecting logs with conflicting values for a parameter under `HOST-13`) without re-checking what the sender knew at send time.
 
-## Choices that Claude made
+## Host design choices
 
-Each is for Richard to change.
-
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| One record for each role, also on one host. | One behaviour wherever a role runs; the transport of step 7 then changes no answer. The cost: a message between two roles of one host is two entries. |
-| The entry has a sent message of flint-lang, and its seed. | It is the form that travels, so a reader of the log needs one form. The cost: the seed is written with each entry. |
-| An actor does not begin an enactment. `opening` is apart from `turns`. | A role that can begin one enactment can always begin another, so an actor that is asked would begin them without end. Who begins one calls `submit`. |
-| The log port stays as it is: no append that depends on the end. | Kafka has none. A host checks the offset that each append returns (HOST-12). The cost is below. |
-| A call that is not the role's is an error, not an outcome. | An outcome is the engine's word. flint-lang's driver does the same. |
-| The host does not say whether an enactment is done. | See below. |
-| The dependency on flint-lang is not in `pyproject.toml`. | The name `flint` on a package index is not ours. flint-lang is installed from its checkout. |
-| The records are rows of a state store, written after the entry (2026-12-03). | See "The state". The log stays the one write whose loss matters. The cost: each call is one write more, and a row also says whether its role can send, which the engine is asked at each write. |
-| The record of a row is put in the place of the one before, whole. | It is what the engine hands back, and a read is one row. The cost: an enactment of n messages writes its record n times, so the bytes grow with the square of n. |
-| One write of the state for each call of the host, after the entries of the call. | Then each point at which a process can die comes out as an unbroken run, with one number for what is owed. The cost: within a call the host holds the rows that the call changed. |
-| The state file is not synced at each write. | It is safe to lose: a state that is behind is caught up. It cannot be ahead of a log that is synced. |
-| A state that does not fit is refused, not made again. | See above. The cost: after a log is restored from a backup, the operator deletes the state by hand. |
-| A state is of a log and of a set of roles. | The rows of a host with five roles are not the rows of one with two. The cost: a deployment that takes one role more starts from a new state. |
-| A host with no state keeps its rows in memory. | Each test and each example of before runs as it did. The cost: the default reads the whole log at a start. |
-| No rows are kept in memory between two calls. | Measure first: a read by key was 80 µs at the first call. |
+| **One isolated record per role, even within one host.** | Guarantees identical behavior regardless of role placement so adding inter-host transport later changes no outcomes. *Trade-off:* local inter-role messages produce two log entries (`sent` and `received`). |
+| **Log entries store a `flint-lang` sent message plus its seed.** | Uses the wire message format so log consumers handle one schema. *Trade-off:* the seed is repeated in each entry. |
+| **Actors do not initiate enactments; `opening()` is separate from `turns()`.** | A role able to open one enactment can always open another, so dispatching `opening()` would loop infinitely. Callers start enactments explicitly via `submit()`. |
+| **Keep the `Log` port simple with no compare-and-swap append.** | Matches Kafka's append model; `Host` verifies contiguous offsets on return (`HOST-12`). *Trade-off:* concurrent writers are detected after appending rather than prevented (see Known limits). |
+| **Ownership errors raise `ValueError` rather than returning an engine outcome.** | Reserves outcomes for `flint-lang` engine results, matching `flint-lang`'s own driver. |
+| **The host does not compute enactment completion ("done").** | See "`done` is per-record, not per-enactment" below. |
+| **`flint-lang` is omitted from `pyproject.toml` dependencies.** | The `flint` name on PyPI belongs to another project; `flint-lang` is installed from its local checkout. |
+| **Store records in a `StateStore` flushed after log appends (2026-12-03).** | Keeps the log as the sole durability-critical write. *Trade-off:* adds one state write per host call and evaluates `engine.enabled()` to populate `Row.open`. |
+| **Overwrite the full record JSON in each row update.** | Matches what the engine returns and enables single-row reads. *Trade-off:* an enactment of *n* messages rewrites its record *n* times (O(*n*²) bytes written). |
+| **Flush state once per host call after all log entries of that call.** | Ensures every crash point recovers to an uninterrupted run with a single `mark.delivered` cursor. *Trade-off:* buffers rows modified during a call in memory until the call completes. |
+| **Run `SqliteState` with `PRAGMA synchronous = NORMAL`.** | State is derived and safe to lose: a lagging state catches up from the synced log and can never outrun it. |
+| **Refuse mismatched state with `StateMismatchError` instead of rebuilding automatically.** | Prevents masking log truncation or corruption. *Trade-off:* after restoring a log from backup, an operator must manually delete the old state file. |
+| **Bind each state store to a specific log and role set.** | A host with five roles maintains different rows than one with two. *Trade-off:* adding a role requires rebuilding state from a fresh file. |
+| **Default to `MemoryState` when no `StateStore` is passed.** | Preserves simplicity for tests and small scripts. *Trade-off:* default startup replays the entire log. |
+| **Do not cache rows in memory between host calls.** | Guided by measurement: a keyed SQLite lookup took ~80 µs on first call. |
 
-## Known limits
+## Host known limits
 
-- **A second writer is found, not prevented.** The entry that shows it is already in the log, at the other writer's back. HOST-13 then refuses the log at the next start if a record does not take that entry.
-- **Who calls is not checked here.** `submit` checks that the role sends the message. It does not know who the caller is. The runtime does, for a caller from outside: a token for a role acts as that role, and the entry says who sent it ([runtime.md](runtime.md), "Somebody from outside").
-- **With no state store, every record is in memory, and a start reads the whole log.** That is `MemoryState`, the default.
-- **`host.undelivered` is since the host was made.** A host on a state does not offer again a send from before its mark, so what a receiver did not take in an earlier process is not listed again.
-- **A state knows its log by one entry,** the one before its mark. Two logs that are equal up to there are the same log to it, and they have the same rows up to there.
-- **Making a state again reads the whole log.** About 96 µs an entry as measured: some minutes for ten million entries. It is the one full read.
-- **A finished enactment keeps its row.** Full retention: the row is not read again, and it is not dropped.
-- **A message to a role of another host is sent and goes nowhere.** It is an entry of the kind `sent`; carrying it is step 7. The test of HOST-8 carries by hand.
-- **A message between two roles of one host that the receiver does not take** is kept in `host.undelivered` and returned by `submit`. For a protocol that is shown safe there is none (flint-lang's `UNI-2`). There is no test of it.
+- **Concurrent writers are detected, not prevented.** When `ConcurrentWriterError` fires, the offending entry has already been appended to the log after the other writer's entry. If that entry conflicts with a role's record, `HOST-13` rejects the log on the next startup.
+- **No caller authentication in `Host`.** `Host.submit()` verifies that the named role is the declared sender of the message, not who invoked `submit()`. Caller authorization is enforced by the runtime using scoped tokens ([runtime.md](runtime.md)).
+- **`MemoryState` holds all records in memory and replays the full log on startup.** Use `SqliteState` for large logs.
+- **`host.undelivered` tracks only the current process lifetime.** A host resuming from a `StateStore` does not re-offer sends before `mark.delivered`, so messages rejected by a local receiver in an earlier process are not re-listed.
+- **State-to-log verification checks one entry (`mark.offset - 1`).** Two logs identical through `mark.offset - 1` have identical derived state through that offset and pass verification.
+- **Full state rebuilds scan the entire log.** At ~96 µs per entry as measured, rebuilding from 10 million entries takes several minutes, though this is a one-time rebuild.
+- **Completed enactments retain their rows.** Under full retention, closed rows are neither dropped nor scanned by `turns()`.
+- **Remote-receiver messages are logged as `sent` with no built-in transport.** Cross-host delivery is deferred to step 7 (`HOST-8` tests transport manually).
+- **Local-to-local messages rejected by their receiver** are recorded in `host.undelivered` and returned in `SubmitResult["delivery"]`. Protocols verified safe by `flint-lang` never hit this (`UNI-2`), and it is not covered by a dedicated test.
 
-## "Done" is not one answer
+## `done` is per-record, not per-enactment
 
-flint-lang's `done` is about the record that is given. In the returns desk, after a return that is refunded, the record of the customer is done and the records of support, the carrier and payments are not: none of them has seen each value that the protocol asks for. That is the peer model, and flint-lang says so (the notes of `DON-1`).
+`flint-lang`'s `done` predicate applies to a single record. In the returns desk example, once a return is refunded, the `customer` record is `done`, whereas `support`, `carrier`, and `payments` are not—none of them has observed every parameter required by the protocol. This is intrinsic to the peer model (`flint-lang` notes on `DON-1`).
 
-So the host does not answer it. The example answers it from the log: it gives each message of a return to one record, whichever role had it, and asks `done` of that record. A consumer of the log can do the same.
+The host therefore does not expose an enactment-wide `done` check. Applications or log consumers that need a global completion view can fold all messages of an enactment across roles into a single combined record and query `done` on that record, as the returns desk example does.
 
-## What the host uses of flint-lang that its specification does not name
+## Undocumented `flint-lang` internals used by the host
 
-To find the record of a message, the host needs the name of the enactment: the value of each entry key, in its normal form. It makes that with `flint.model.check.type_problem`, `flint.model.normal_form.normalize_value` and `flint.model.identity.canonical_json`. They are public modules of the reference, and no rule of the specification says what they return. One function in flint-lang, "the enactment of this message", would take the three out of here. That is a proposal for flint-lang and is not made there.
+To compute an enactment's canonical key, the host normalizes each entry-key value using `flint.model.check.type_problem`, `flint.model.normal_form.normalize_value`, and `flint.model.identity.canonical_json`. Although these are public modules in `flint-lang`'s reference implementation, the specification does not formalize their return contracts. A single `flint-lang` helper—computing "the enactment of this message"—would eliminate all three imports; this remains an unsubmitted proposal for `flint-lang`.

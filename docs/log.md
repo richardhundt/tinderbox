@@ -1,74 +1,77 @@
 # The log
 
-A log is a durable list of JSON values. It is the first piece of Tinderbox, and it depends on nothing: not on flint-lang, and not on another piece.
-
-**Status, 2026-12-02:** built, with one log, in a SQLite file. Richard has not reviewed the rules.
+A log is an append-only, durable sequence of JSON values. It is the first piece of Tinderbox and has no internal dependencies: it imports neither `flint-lang` nor any other Tinderbox package (only the CLI entry point `tinderbox.log.__main__` imports Typer).
 
 ## The port
 
 ```python
-log.append(value) -> int            # the offset of the new entry
+log.append(value) -> int            # appends value and returns its 0-based offset
 log.read(start, limit) -> [Entry]   # Entry(offset, value)
-log.end() -> int                    # the offset that the next entry gets
-log.wait(offset, timeout) -> bool   # True as soon as there is an entry at offset
+log.end() -> int                    # next offset to be assigned (equal to entry count)
+log.wait(offset, timeout) -> bool   # True as soon as an entry exists at offset
 
-follow(log, start, timeout=None)    # each entry from start, with what is added later
+follow(log, start=0, *, timeout=None, batch=100)  # yields entries from start onward, including future appends
 ```
 
-`follow` is written once, over the four functions. A second log, on Kafka, gives the four functions and gets `follow`.
+The `Log` protocol defines four methods (`append`, `read`, `end`, `wait`), and `Entry` pairs an `offset` with its decoded JSON `value` (with `Entry.as_json()` returning `{"offset": self.offset, "entry": self.value}` for JSON-line output). `follow` is implemented once against the `Log` protocol, so any additional backend (such as Kafka) implements the four methods and automatically gets `follow`.
 
-## The rules
+Two validation helpers in `tinderbox.log.port` are shared across backends:
 
-Each log keeps these. `tests/log/log_rules.py` has a test for each, written against the port, so that a second log is held to the same tests.
+- `serialize_entry(value)` encodes `value` to compact UTF-8 JSON and verifies round-trip equality (`LOG-1`), raising `ValueError` on invalid input.
+- `validate_int(name, value, minimum)` validates that `value` is a non-boolean integer greater than or equal to `minimum`, raising `ValueError` otherwise.
 
-| Rule | |
+## Rules
+
+Every `Log` implementation satisfies these rules. `tests/log/log_rules.py` defines a contract test for each rule against the `Log` protocol so any new backend is verified against the same suite.
+
+| Rule | Guarantee |
 |---|---|
-| LOG-1 | An entry is a JSON value. `append` refuses a value that is not one, with a `ValueError`, and writes nothing. The test: the JSON text of the value, read back, is equal to the value. So a tuple, a member whose name is not a string, a number that is not finite, and a string with half a surrogate pair are refused. |
-| LOG-2 | `append` returns the offset of the entry. The first offset is 0, and each next offset is one more. There is no gap. |
-| LOG-3 | When `append` returns, the entry is durable, and each reader has it: another handle, another process, and a process that starts later. |
-| LOG-4 | An entry never changes and is never removed. The port has no function for it. |
-| LOG-5 | `read(start, limit)` returns the entries from the offset `start`, in order, `limit` of them at most. It returns none when `start` is the end or past it. `start` is a whole number of 0 or more, and `limit` of 1 or more. |
-| LOG-6 | `end()` is the offset that the next entry gets. It is the count of the entries. |
-| LOG-7 | `wait(offset, timeout)` returns `True` as soon as the log has an entry at `offset`, and `False` when it has none after `timeout` seconds. |
-| LOG-8 | `follow` gives each entry from its start once, in order, with the entries that are added later by this process or by another. |
-| LOG-9 | Appends at the same time, from several threads or several processes, each get an offset of their own. None is lost. |
-| LOG-10 | Making a log and opening one are two functions. Making refuses a file that is there. Opening refuses a path with no file, and a file that is not a log. |
+| LOG-1 | Every entry is a JSON value. `append` rejects non-JSON values with `ValueError` and writes nothing. Validation checks that deserializing the encoded JSON text reproduces a value equal to the input; tuples, dicts with non-string keys, non-finite numbers, and strings with unpaired surrogates are rejected. |
+| LOG-2 | `append` returns the assigned offset. Offsets start at 0 and increment by 1 with no gaps. |
+| LOG-3 | When `append` returns, the entry is durable and immediately visible to all readers: other handles, other processes, and processes that start later. |
+| LOG-4 | Entries are immutable and cannot be deleted. The `Log` protocol exposes no update or delete operation. |
+| LOG-5 | `read(start, limit)` returns up to `limit` entries starting from offset `start`, in offset order. It returns an empty list if `start` is at or past the end of the log. `start` must be an integer >= 0 and `limit` must be an integer >= 1. |
+| LOG-6 | `end()` returns the next offset to be assigned, which equals the total number of entries. |
+| LOG-7 | `wait(offset, timeout)` returns `True` as soon as an entry exists at `offset`, or `False` if `timeout` seconds elapse first. |
+| LOG-8 | `follow` yields each entry from `start` once in offset order, including entries appended later by the same process or another process. |
+| LOG-9 | Concurrent appends from multiple threads or processes each receive a distinct offset, and no entry is lost. |
+| LOG-10 | Creating a log and opening an existing log are separate operations. Creation fails (`FileExistsError`) if a file already exists at the path; opening fails if no file exists (`FileNotFoundError`) or if the file is not a valid log (`InvalidLogError`). |
 
-A log does not read its entries. What an entry means is its writer's and its readers'.
+The log does not interpret its entries; entry semantics belong to its writers and readers.
 
-## The log in a SQLite file
+## SQLite implementation
 
-`SqliteLog.create(path)` and `SqliteLog.open(path)`. One table, `entry(offset, value)`, with the JSON text of each value. The file is marked as a log (`application_id`) and has a form number (`user_version`), and `open` checks both.
+`SqliteLog` stores the log in a single SQLite file and provides `SqliteLog.create(path, *, poll=0.05)` and `SqliteLog.open(path, *, poll=0.05)` (along with `close()` and context-manager support). It uses one table, `entry(offset, value)`, storing each entry as JSON text. The file header is tagged with an `application_id` (`0x464C4C47`, ASCII `"FLLG"`) and schema version `user_version` (`1`). `SqliteLog.open` checks both and raises `InvalidLogError` if the file is not a valid Tinderbox log of the expected version.
 
-- **LOG-4 is in the file.** Two triggers refuse an `UPDATE` and a `DELETE` of an entry, also for a program that writes to the file without this package.
-- **LOG-9.** Each append is one transaction that takes the write lock, reads the end and inserts there.
-- **LOG-7.** An append through the same object wakes a wait at once. An append by another process is seen at the next look; the looks are 50 ms apart.
+- **LOG-4 enforced in the database:** two SQLite triggers (`entry_never_changes` and `entry_is_never_removed`) abort any `UPDATE` or `DELETE` on `entry`, even from external tools accessing the file directly.
+- **LOG-9 concurrency:** each `append` runs in a `BEGIN IMMEDIATE` transaction that acquires SQLite's write lock, reads the current end offset, and inserts at that offset.
+- **LOG-7 wakeups:** an `append` on the same `SqliteLog` instance wakes waiting threads immediately via a condition variable. Appends from other processes are detected on the next poll (every 50 ms by default, controlled by `poll`).
 
-### What "durable" rests on
+### Durability guarantees
 
-| | |
+| Category | Details |
 |---|---|
-| Run | An entry is there after the process that appended it is killed (`tests/log/test_command_line.py`). |
-| Not run | A loss of power. |
-| Known limit | The file is in WAL mode with `synchronous = FULL`: a commit returns after the operating system's sync. On Linux that sync reaches the disk. On macOS it does not, unless SQLite's `fullfsync` is on, which this log does not set. Measured on this machine, 2026-12-02: 44 µs for an append as built, 3.45 ms with `fullfsync`. |
+| Tested | Appended entries survive killing the writing process (`tests/log/test_command_line.py`). |
+| Not tested | Hardware power loss. |
+| Known limit | The SQLite database uses WAL mode with `PRAGMA synchronous = FULL`, so commits wait for an OS sync before returning. On Linux this reaches disk; on macOS it does not flush drive caches unless SQLite's `fullfsync` pragma is enabled, which `SqliteLog` does not set. Measured on this machine (2026-12-02): 44 µs per append as built, versus 3.45 ms with `fullfsync`. |
 
-## From a shell
+## Command-line interface
 
-One JSON value on each line, in and out. A refusal is one line on the error output and a status of 1.
+The CLI (`python -m tinderbox.log`) reads and writes newline-delimited JSON. Handled errors (`FileExistsError`, `FileNotFoundError`, `InvalidLogError`, `ValueError`) print a single line to stderr and exit with status 1 (argument errors exit with status 2).
 
 ```bash
 python -m tinderbox.log create log.sqlite
 echo '{"a": 1}' | python -m tinderbox.log append log.sqlite     # prints 0
 python -m tinderbox.log end log.sqlite                           # prints 1
 python -m tinderbox.log read log.sqlite --from 0 --limit 10      # {"offset":0,"entry":{"a":1}}
-python -m tinderbox.log follow log.sqlite --from 0 --timeout 5   # ends after 5 seconds with no entry
+python -m tinderbox.log follow log.sqlite --from 0 --timeout 5   # exits after 5 seconds with no new entry
 ```
 
-## What the port does not have
+## Intentionally omitted features
 
-Each is left out until a piece needs it.
+Each feature below is omitted until a higher layer requires it:
 
-- **An append that holds only if the end is where the writer saw it.** The host puts the sends of one record in order (flint-lang's principle 3). Whether it needs this from the log, or does it in one process, is for the step that builds the host.
-- **A name or a key on an entry**, to read the entries of one record without reading the others.
-- **Several entries in one append.**
-- **Functions for `asyncio`.** The four functions block for a short time. A caller that runs an event loop calls them in a thread.
+- **Compare-and-swap (conditional) append:** an append that succeeds only if the log end still matches an expected offset. The host serializes sends per record (`flint-lang` principle 3); whether to enforce this in the log or in a single host process was deferred to the host design (see [host.md](host.md)).
+- **Entry keys or partitions:** indexing entries by record key to avoid scanning unrelated entries.
+- **Batch append:** appending multiple entries in a single call.
+- **Native `asyncio` methods:** the four `Log` methods are short blocking calls; async callers offload blocking waits to a worker thread.

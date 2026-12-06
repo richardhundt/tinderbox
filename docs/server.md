@@ -1,180 +1,184 @@
 # The knowledge server
 
-A knowledge base for agents: entities and relationships held to an ontology, behind the scopes of a role, with sign-in, over REST. Two layers over three pieces.
+A knowledge base for agents: entities and relationships validated against an ontology, enforced behind role scopes, authenticated by bearer tokens or session cookies, and exposed over REST. Built as two layers over three independent pieces.
 
-**Status, 2026-12-02:** built on Richard's word ("Okay, build it"). Richard has not reviewed the rules. On 2026-12-03 the app stopped belonging to this service: sign-in is identity's, the routes below are the plugin `knowledge-routes`, and the scopes of a role moved from `GET /me` to `GET /scopes` ([runtime.md](runtime.md), "Over HTTP").
+## Design goals
 
-## What Richard asked for
+- **Persistent, schema-validated knowledge store behind auth and REST.** The ontology is loaded into the knowledge base and persisted, protected by an authentication and authorization layer, and exposed over a self-documenting REST API.
+- **Loosely coupled pieces with swappable storage.** `KnowledgeBase`, `Gate`, and `Identity` remain independent pieces whose storage backends can be swapped independently.
+- **Two-layer separation between service and HTTP transport.** `tinderbox.service` composes the three pieces (`GatedKnowledge` combining `Gate` and `KnowledgeBase`) with no HTTP dependency. `tinderbox.rest` is a thin FastAPI layer using dependency injection, Pydantic request/response models, OAuth2 password/JWT auth, and `lifespan` wiring—keeping HTTP out of `tinderbox.knowledge`.
 
-- "to build a stand-alone knowledge database, where the ontology is loaded into it and persists, has the auth layer in front of it and presents a REST endpoint for its surface."
-- "My goal is to build this up in loosely coupled pieces that have a *clear separation of concerns* so that we don't end up with the same spaghetti we had before. `GatedKnowledge` must combine `Gate` and `Knowledge` somehow, so a fourth thing that can act as a server for a 'knowledge base for agents' that is practical, has a clean design so that you can swap out storage backends later would be nice."
-- "we'd have the knowledge server be a service component which does the combining but knows nothing about HTTP, and we have a thin HTTP layer which uses FastAPI's DI to get a handle on that service object, handles all the HTTP input/output with a Pydantic typed self-documenting API, and dispatches to the service object. Again, two layers. Separate concerns. Wiring it all together can happen in `lifespan`".
-- On the HTTP module that the knowledge piece had: "I would move it out completely. It is insufficient as an HTTP layer because it is insecure".
-- "FastAPI has building blocks for all this", with its guide to OAuth2 with a password and JWT.
+## Architecture layers
 
-## The layers
-
-| Kind | Package | Its concern | Imports | Keeps a store |
+| Layer | Package | Responsibility | Imports | Owns storage |
 |---|---|---|---|---|
-| Piece | `tinderbox.knowledge` | Entities and links held to an ontology | No package of Tinderbox | Its own |
-| Piece | `tinderbox.gate` | The scopes of each role | No package of Tinderbox | Its own |
-| Piece | `tinderbox.identity` | Who is asking, in which role | No package of Tinderbox | Its own |
-| Service | `tinderbox.service` | The three together: what a read and a write take, who administers | The pieces | None |
-| Surface | `tinderbox.rest` | HTTP in, HTTP out | The service; the pieces' data and errors | None |
+| Piece | `tinderbox.knowledge` | Entities and links validated against an ontology | No other Tinderbox package | Yes |
+| Piece | `tinderbox.gate` | Role definitions and scope grants | No other Tinderbox package | Yes |
+| Piece | `tinderbox.identity` | Principals, keys, role bindings, and JWT tokens | No other Tinderbox package | Yes |
+| Service | `tinderbox.service` | Combines the three pieces: scope-checked reads, writes, and administration | The three pieces | No |
+| Surface | `tinderbox.rest` | Thin HTTP/JSON transport over FastAPI | Services; piece models and exceptions | No |
 
-The service and the surface each have a plugin beside them, so that a [kernel](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md) can mount them from a deployment file and another plugin can add to them.
+Both the service and the HTTP surface provide Firebox plugins so deployments can compose them from YAML and attach additional plugins ([plugins.md](plugins.md)).
 
-Nothing imports upward, and `tests/test_pieces.py` holds each row.
+Dependencies flow strictly downward; `tests/test_pieces.py` enforces each boundary.
 
-A request goes down through them:
+Request flow:
 
-1. **The surface** takes the bearer token from the header and the body as a Pydantic model.
-2. **Identity** reads the token: a principal and one role.
-3. **The gate** gives the scopes of that role, as they are then.
-4. **`GatedKnowledge`** lets the read or the write through to the knowledge base, or refuses it.
-5. **The surface** turns the answer, or the refusal, into a status and a body.
+1. **The HTTP surface** extracts the bearer token (or session cookie) and validates the request body with Pydantic.
+2. **Identity** verifies the token and extracts the principal and active role.
+3. **The gate** resolves the scopes currently granted to that role.
+4. **`GatedKnowledge`** authorizes the read or write and delegates to the knowledge base, or raises `PermissionDeniedError`.
+5. **The HTTP surface** serializes the result or maps the raised exception to an HTTP status code and JSON body.
 
-## The service
+## Service layer
 
 ```python
 with KnowledgeService.open("deployment") as service:
     token = await service.token("desk-agent", key, "Refund/support")
     claims = await service.claims(token.text)
-    seen = await service.seen(claims.role)          # the knowledge, as that role may see it
-    await seen.find("Order")
+    view = await service.for_role(claims.role)      # role-scoped GatedKnowledge view
+    await view.find("Order")
 ```
 
-It knows no HTTP. The HTTP surface uses it, and so do the tools of an agent in the same process, through the same object: [tools.md](tools.md).
+`tinderbox.service` has no HTTP dependency. Both the REST surface and in-process agent tools ([tools.md](tools.md)) operate through the same `KnowledgeService` instance.
 
-| Member | What |
+| Member of `KnowledgeService` | Purpose |
 |---|---|
-| `KnowledgeService(knowledge, gate, identity)` | Made from the three pieces, whatever their stores are. |
-| `create(directory, ontology)`, `open(directory)` | The usual case: a directory with a SQLite file for each store, and the secret. The one place that names SQLite. |
-| `token`, `claims` | Signing in, and reading a token. |
-| `seen(role)` | A `GatedKnowledge`: the knowledge base behind the role's scopes. |
-| `administer(role)` | A `GatedAdministration`: the administration behind the role's scopes. |
-| `administration` | The operator's: the same methods, and nobody is asked. |
+| `KnowledgeService(knowledge, gate, identity, *, closing=None)` | Composes the three pieces over any backing stores, synchronizes `gate.nouns` with `knowledge.ontology`, and registers service-owned nouns. |
+| `create(directory, ontology)`, `open(directory)` | Creates or opens a standard directory-backed deployment with one SQLite file per store and a signing secret. This is the only place coupled to SQLite. |
+| `token(name, key, role=None)`, `claims(token)` | Authenticates a principal and verifies tokens via `Identity`. |
+| `scopes(role)` | Returns the `Scopes` currently held by `role`, raising `RoleRemovedError` if the role's protocol was forgotten. |
+| `for_role(role)` | Returns a `GatedKnowledge` view enforcing `role`'s current scopes. |
+| `administer(role)` | Returns a `GatedAdministration` facade enforcing `role`'s current scopes. |
+| `administration` | Unauthenticated `Administration` facade for local operators who control the deployment files. |
 
-**Another database** is three other stores handed to the pieces:
+**Swapping storage backends** requires only passing alternative stores to the three pieces:
 
 ```python
-KnowledgeService(KnowledgeBase(PostgresStore(...)), Gate(PostgresGrantStore(...), nouns=()), Identity(PostgresPrincipalStore(...), Tokens(secret)))
+KnowledgeService(
+    KnowledgeBase(PostgresStore(...)),
+    Gate(PostgresGrantStore(...), nouns=()),
+    Identity(PostgresPrincipalStore(...), Tokens(secret)),
+)
 ```
 
-### A deployment in a directory
+### Directory layout
 
-| File | Whose |
+| File | Owner |
 |---|---|
-| `knowledge.sqlite` | The knowledge base's: entities, links, and the ontology |
-| `grants.sqlite` | The gate's: grants, and the roles of the protocols that were loaded |
-| `principals.sqlite` | Identity's: principals, the hashes of their keys, their roles |
-| `token.secret` | What tokens are signed with. Made at `create`; only its owner can read it. |
+| `knowledge.sqlite` | `KnowledgeBase`: entities, links, marks, and ontology |
+| `grants.sqlite` | `Gate`: loaded protocol roles and scope grants |
+| `principals.sqlite` | `Identity`: principals, Argon2 key hashes, and role bindings |
+| `token.secret` | JWT signing secret, generated by `create` with mode `0600` (owner read/write only) |
 
-### What a read and a write take
+### Scope enforcement in `GatedKnowledge`
 
-`GatedKnowledge(knowledge, scopes)` has the methods of a knowledge base. What the scopes allow, the knowledge base answers as it would answer anyone. What they do not is `Refused`, a `PermissionError`, raised before the knowledge base is asked.
+`GatedKnowledge(knowledge, scopes)` implements the `Knowledge` protocol over a fixed `Scopes` snapshot. Permitted calls delegate transparently to `knowledge`; disallowed calls raise `PermissionDeniedError` (a `PermissionError`) before querying the store so callers cannot probe whether unreadable entity types or records exist.
 
-| Asked | It takes |
+Subclasses can override `require(verb, noun)` to customize denial handling, `authorize_change(change)` to adjust per-change batch scope checks, or `readable()` to filter which types untyped searches span.
+
+| Operation | Required scopes |
 |---|---|
-| `get`, `find`, `search` of a type | `Type:read` |
-| `search` with no type | Nothing. It is the search of the types that may be read. |
-| `links` | Each link that comes back has two ends that may be read. An end that is named must be one. |
-| `neighbours` | The entity may be read. The neighbours that come back may be read. |
-| `put`, `delete` | `Type:write` |
-| `patch` | `Type:write` and `Type:read`: the whole entity comes back. |
-| `link`, `unlink` | `Source:write` and `Target:read` |
-| `apply` | What each change takes. A patch in a batch takes the write alone: nothing comes back. |
-| `ontology` | Nothing. It is the whole ontology. |
+| `get`, `find`, `search` (with `type`) | Requires `<Type>:read` |
+| `search` (without `type`) | None; searches only readable entity types |
+| `links` | Every returned link must have readable source and target types; any specified `source` or `target` filter requires `<Type>:read` |
+| `neighbours` | Requires `<EntityType>:read`; only readable neighbour types are returned |
+| `put`, `delete` | Requires `<Type>:write` |
+| `patch` | Requires `<Type>:write` and `<Type>:read` (returns the full updated entity) |
+| `link`, `unlink` | Requires `<SourceType>:write` and `<TargetType>:read` |
+| `apply` | Checked up front via `authorize_change()` for every change (`Patch` in a batch requires `<Type>:write` only because nothing is returned); passing `mark` also requires `knowledge.marks:write` |
+| `mark` | Requires `knowledge.marks:read` |
+| `ontology` | None (exposes the full ontology schema) |
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| VIEW-1 | A read takes the scope to read its type. It is refused before the knowledge base is asked, so who may not read a type does not learn which of its entities there are. |
-| VIEW-2 | What the scopes allow is answered as the knowledge base answers it. |
-| VIEW-3 | A search of no type is the search of the types that may be read, in the one order of a search. |
-| VIEW-4 | A link is seen by who may read both of its ends. |
-| VIEW-5 | A write takes the scope to write its type, and gives no read. |
-| VIEW-6 | A link is written by who may write its source and read its target. |
-| VIEW-7 | A batch with one change that is refused is refused whole, and nothing is written. |
-| VIEW-8 | A view has the scopes that it was made with. |
-| VIEW-9 | A merge takes the scope to write its type. A mark is kept by who has `knowledge.marks:write` and read by who has `knowledge.marks:read`, each by its name: a `*` for the noun is every entity type and does not reach the marks. A batch that is refused keeps no mark. |
+| VIEW-1 | Reads require read scope on the target entity type and fail before touching the store, so unauthorized callers cannot detect whether entities exist. |
+| VIEW-2 | Permitted operations return the exact results of the underlying knowledge base. |
+| VIEW-3 | Untyped searches span only readable entity types and return merged results in standard search order. |
+| VIEW-4 | Links are visible only to callers permitted to read both endpoint types. |
+| VIEW-5 | Writes require write scope on the target type and do not imply read permission. |
+| VIEW-6 | Creating or deleting a link requires write scope on the source type and read scope on the target type. |
+| VIEW-7 | A batch containing any unauthorized change fails as a whole before any change is applied. |
+| VIEW-8 | A `GatedKnowledge` view enforces the `Scopes` snapshot it was constructed with. |
+| VIEW-9 | `Merge` requires write scope on its entity type. Marks require explicit `knowledge.marks:write` to store and `knowledge.marks:read` to read; wildcard `*` covers entity types only and never reaches marks. A rejected batch writes no mark. |
 
-### The administration
+### Administration
 
-The administration is behind nouns that are the pieces' own, each with the name of its piece before a dot. The label of an entity type has no dot, so no type can have the name of one, and none is kept back from an ontology.
+Administrative operations are protected by piece-owned nouns prefixed with the owning piece's name and a dot. Because ontology entity-type labels cannot contain dots, piece-owned nouns never collide with entity types.
 
-| Scope | Lets a role |
+| Scope | Grants permission to |
 |---|---|
 | `knowledge.ontology:write` | Replace the ontology |
-| `gate.grants:read` | See the roles, the grants, and what is stale |
-| `gate.grants:write` | Load and forget a protocol; grant and revoke |
-| `identity.principals:read` | See the principals and their roles |
-| `identity.principals:write` | Add, rekey and remove a principal; bind and unbind |
-| `knowledge.marks:read`, `knowledge.marks:write` | Read and keep a mark: the place of whoever writes facts from somewhere else, the [bridge](bridge.md) for one |
+| `gate.grants:read` | List loaded roles, grants, and stale grants |
+| `gate.grants:write` | Load and forget protocols; grant and revoke scopes |
+| `identity.principals:read` | List principals and their bound roles |
+| `identity.principals:write` | Add, rekey, and remove principals; bind and unbind roles |
+| `knowledge.marks:read`, `knowledge.marks:write` | Read and persist marks (for example, the [bridge](bridge.md)'s log offset) |
 
-**A scope names one of these nouns itself.** `*:write` is every entity type and none of these: a noun with a dot is allowed only by a scope that names it ([gate.md](gate.md), SCOPE-4). Otherwise whoever may write every type could grant itself the rest. The runtime has such nouns too, for whoever operates a deployment: `runtime.log`, `runtime.parked`, `runtime.consumers` ([runtime.md](runtime.md)).
+**Owned nouns require explicit grants.** Wildcards such as `*:write` match ontology entity types only and never grant dot-qualified owned nouns ([gate.md](gate.md), SCOPE-4). This prevents a role with write access to all entity types from escalating to grant itself administrative permissions. The runtime registers its own owned nouns in the same way: `runtime.log`, `runtime.parked`, and `runtime.consumers` ([runtime.md](runtime.md)).
 
-A protocol is loaded from its document by flint-lang's loader: refused unless a verdict in it shows the protocol safe.
+Loading a protocol uses flint-lang's `flint.document.load`, which rejects documents lacking a verifier verdict proving the protocol safe.
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| SERVICE-1 | A deployment is a directory with a file for each store and a secret that only its owner reads. It is opened with nothing handed over. A directory that has things is not made into one. Its gate has the entity types as its nouns and is told of the pieces' own; an entity type can have any name. |
-| SERVICE-2 | A principal signs in and sees the knowledge as its role may. A grant that is taken is gone from the next view, with the same token. |
-| SERVICE-3 | The administration is behind the pieces' own nouns, `knowledge.ontology`, `gate.grants` and `identity.principals`, each method behind one. |
-| SERVICE-4 | A star is every entity type and none of the pieces' own nouns; and those nouns say nothing of the knowledge. |
-| SERVICE-5 | The ontology is replaced when what is there fits it, and the nouns of the gate follow. |
-| SERVICE-6 | A protocol is loaded with its verdict. A principal is bound to a role that the gate has. A token whose role is gone is read, and its role is `RoleGone`. |
-| SERVICE-7 | A service is made from the pieces, whatever their stores are; then it does not close them. |
-| SERVICE-8 | The operator's commands do the same from a shell. |
+| SERVICE-1 | A deployment directory contains one SQLite file per store and a mode `0600` signing secret, and opens without extra parameters. Non-empty directories are rejected by `create`. The gate initializes its nouns from the ontology plus the service-owned nouns, leaving all entity-type names unconstrained. |
+| SERVICE-2 | A principal authenticates and accesses the knowledge base under its role's current scopes. Revoking a grant takes effect on the next `for_role()` view without reissuing the token. |
+| SERVICE-3 | Administrative operations are gated by `knowledge.ontology`, `gate.grants`, and `identity.principals` via `GatedAdministration`. |
+| SERVICE-4 | Wildcard `*` scopes cover all entity types and no service-owned nouns; service-owned nouns grant no access to entity data. |
+| SERVICE-5 | Replacing the ontology succeeds only if all existing data conforms to the new schema, and updates `gate.nouns` to match. |
+| SERVICE-6 | Protocol loading requires a passing safety verdict. Principals can only be bound to roles known to the gate. A token whose role was later forgotten still decodes, but resolving its scopes raises `RoleRemovedError`. |
+| SERVICE-7 | `KnowledgeService` accepts pieces backed by any store implementation and does not close caller-owned stores. |
+| SERVICE-8 | The operator CLI exposes the same administrative operations from the shell. |
 
-### The operator's commands
+### Operator CLI
 
-Whoever can write the files of a deployment is its operator. Nothing here asks for a token; this is how the first principal is made.
+Operators with write access to the deployment directory manage it via `python -m tinderbox.service` with no token required (this is how the initial principal is bootstrapped):
 
 ```bash
 python -m tinderbox.service create DIR --ontology ontology.json
 python -m tinderbox.service load DIR refund.protocol.json
 python -m tinderbox.service grant DIR Refund/support Order:read
-python -m tinderbox.service add DIR desk-agent            # prints the key, this once
+python -m tinderbox.service add DIR desk-agent            # prints the key once
 python -m tinderbox.service bind DIR desk-agent Refund/support
 ```
 
-Also: `ontology`, `replace`, `forget`, `roles`, `revoke`, `grants`, `stale`, `rekey`, `remove`, `unbind`, `principals`.
+Additional subcommands: `ontology`, `replace`, `forget`, `roles`, `revoke`, `grants`, `stale`, `rekey`, `remove`, `unbind`, and `principals`.
 
-## The HTTP surface
+## HTTP surface
 
 ```python
 app = create_app(lambda: KnowledgeService.open("deployment"))     # tinderbox.rest
 ```
 
 ```bash
-python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the page of the API
+python -m tinderbox.rest DIR --port 8765          # Uvicorn server; OpenAPI UI at /docs
 ```
 
-- **`lifespan` does the wiring.** The service is made when the app starts and closed when it ends. Nothing is opened at import.
-- **Or a kernel does.** As plugins, `knowledge-server` opens the service and provides its identity, `rest` provides the app with its sign-in, `knowledge-routes` adds these routes, another plugin adds routes of its own, and `webserver` serves it: [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md). Then the app is `app_over(identity, services, routers)`, over a service that its plugin closes.
-- **A route gets what it needs from FastAPI's dependencies:** `Service`, `Caller` (the claims of the token), `Seen` (the knowledge as the caller's role may see it), `Admin`. Each of the last three is behind `OAuth2PasswordBearer`, so a request with no token is 401 before any route.
-- **It decides nothing.** A route hands over what was sent and returns what came back. `errors.py` says which status each named error is.
-- **Signing in is OAuth2's password form** (`OAuth2PasswordRequestForm`): `username` is the principal, `password` its key, and `scope` names the one role. The "Authorize" button of the documentation page works for a principal with one role.
+- **Standalone `lifespan` wiring.** `create_app()` opens `KnowledgeService` on startup and closes it on shutdown; nothing opens at import time.
+- **Firebox plugin wiring.** In a deployment file, `knowledge-server` (`KnowledgeServer`) opens `KnowledgeService` and provides `Identity` and `Gate` (or `identity` / `IdentityPlugin` and `gate` / `GatePlugin` provide standalone instances when no knowledge service is mounted). `rest` (`Rest`) provides `RestApp` with authentication routes, route plugins (`knowledge-routes`, `runtime-routes`, `event-routes`, `trajectory-routes`, or custom plugins) attach routers via `RestApp.include()` and `RestApp.share()`, and `webserver` (`WebServer`) serves `RestApp.serving()` (`DynamicAsgiApp`), which rebuilds via `app_over(identity, gate, services, routers)` whenever plugins change.
+- **FastAPI dependencies (`tinderbox.rest.deps`).** Protected routes declare `Caller` (verified token `Claims`), `Service` (`KnowledgeService`), `ScopedKnowledge` (role-scoped `Knowledge` from `service.for_role()`), `Admin` (`GatedAdministration`), `RoleDep` (`RoleClient`), `OperatorDep` (`OperatorClient`), or `Watcher` (`OperatorClient | RoleClient`). Token extraction runs through `deps.Bearer` (subclassing `OAuth2PasswordBearer`), returning 401 when no token is present. Calling a route whose backing service was not registered on app state raises `MissingServiceError`.
+- **Thin transport layer.** Route handlers perform no domain authorization (aside from browser CSRF origin checks); `errors.py` maps raised exceptions to HTTP status codes.
+- **OAuth2 password flow.** `POST /token` accepts `OAuth2PasswordRequestForm`: `username` is the principal name, `password` is its key, and `scope` names the single role (optional if the principal has only one bound role). OpenAPI's "Authorize" button works directly for single-role principals.
 
-| Route | | Takes |
+| Route | Purpose | Authorization |
 |---|---|---|
-| `POST /token` | A token for a name, a key and a role | The key |
-| `GET /me` | Who is asking, and in which role | A token |
-| `GET /scopes` | The scopes of the caller's role now | A token |
-| `GET /ontology` | The ontology | A token |
-| `GET /entities/{type}` | A list, in PostgREST's syntax | `Type:read` |
-| `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | One entity. The id is the rest of the path, so it may have a `/`; a client escapes it as it escapes any part of a path. | As the table above |
-| `GET`, `PUT`, `DELETE /links` | Links by `type`, `source_type` and `source_id`, `target_type` and `target_id` | As the table above |
-| `GET /search?q=` | The search, with `type`, `limit` and `least` | A token; answers of what may be read |
-| `POST /batch` | A list of changes, whole or not at all: `put`, `patch`, `merge`, `delete`, `link`, `unlink` | What each change takes |
-| `PUT /ontology` | Replace the ontology | `knowledge.ontology:write` |
-| `GET /roles`, `POST /protocols`, `DELETE /protocols/{name}` | The roles; load and forget a protocol | `gate.grants:read`, `gate.grants:write` |
-| `GET /grants`, `GET /grants/stale`, `PUT`, `DELETE /grants` | The grants | `gate.grants:read`, `gate.grants:write` |
-| `GET`, `POST /principals`, `DELETE /principals/{name}` | The principals. The key comes back once, in the answer to `POST`. | `identity.principals:read`, `identity.principals:write` |
-| `POST /principals/{name}/key` | Another key | `identity.principals:write` |
-| `PUT`, `DELETE /principals/{name}/roles` | Bind and unbind | `identity.principals:write` |
+| `POST /token` | Issue a bearer token (`TokenResponse`) | Principal key |
+| `GET /me` | Return authenticated principal, active role, and expiry (`Me`) | Valid token |
+| `GET /scopes` | List scopes currently granted to the caller's role | Valid token |
+| `GET /ontology` | Return the active ontology (`Ontology`) | Valid token |
+| `GET /entities/{type}` | Query entities using PostgREST syntax | Requires `<Type>:read` |
+| `GET`, `PUT`, `PATCH`, `DELETE /entities/{type}/{id}` | Read, replace, patch, or delete one entity (`id` captures the rest of the path, allowing URL-escaped `/`) | Per `GatedKnowledge` table above |
+| `GET`, `PUT`, `DELETE /links` | List, create, or delete links filtered by `type`, `source_type`/`source_id`, `target_type`/`target_id` | Per `GatedKnowledge` table above |
+| `GET /search?q=` | Trigram search with optional `type`, `limit`, and `least` | Valid token; spans readable types |
+| `POST /batch` | Atomically apply `put`, `patch`, `merge`, `delete`, `link`, and `unlink` changes | Scopes required by every change |
+| `PUT /ontology` | Replace the ontology | Requires `knowledge.ontology:write` |
+| `GET /roles`, `POST /protocols`, `DELETE /protocols/{name}` | List roles; load (`LoadedProtocolResponse`) or forget a protocol | Requires `gate.grants:read` / `gate.grants:write` |
+| `GET /grants`, `GET /grants/stale`, `PUT /grants`, `DELETE /grants` | Inspect, grant, or revoke scopes | Requires `gate.grants:read` / `gate.grants:write` |
+| `GET /principals`, `POST /principals`, `DELETE /principals/{name}` | List (`PrincipalResponse`), create (`CreatedPrincipalResponse`, returning the key once), or delete principals | Requires `identity.principals:read` / `identity.principals:write` |
+| `POST /principals/{name}/key` | Rotate a principal's key (`CreatedPrincipalResponse`) | Requires `identity.principals:write` |
+| `PUT /principals/{name}/roles`, `DELETE /principals/{name}/roles` | Bind or unbind a role | Requires `identity.principals:write` |
 
-**The body of `POST /batch`** is a list of changes, applied in order, and the answer is 204. A change is an object with `op`:
+**`POST /batch` payload.** Accepts a JSON array of change objects applied atomically in order, returning `204 No Content`:
 
 ```json
 [
@@ -187,96 +191,110 @@ python -m tinderbox.rest DIR --port 8765          # on uvicorn; /docs has the pa
 ]
 ```
 
-| `op` | Its members | What it does |
+| `op` | Fields | Behavior |
 |---|---|---|
-| `put` | `type`, `properties`, the identity among them | Makes the entity, or replaces each of its properties |
-| `merge` | `type`, `properties`, the identity among them | Sets those properties, and makes the entity when it is not there |
-| `patch` | `type`, `id`, `properties` | Sets those properties of an entity that is there; `null` unsets one |
-| `delete` | `type`, `id` | Removes the entity, and each link from it and to it |
-| `link`, `unlink` | `source` and `target`, each `{type, id}`; `type`, the relationship | Adds or removes a link |
+| `put` | `type`, `properties` (including identity property) | Creates the entity or replaces all of its properties |
+| `merge` | `type`, `properties` (including identity property) | Updates the given properties, creating the entity if absent |
+| `patch` | `type`, `id`, `properties` | Updates properties on an existing entity (`null` removes a property) |
+| `delete` | `type`, `id` | Deletes the entity and all incoming/outgoing links |
+| `link`, `unlink` | `source`, `target` (`{type, id}`); `type` | Creates or deletes a link |
 
-A member that a change does not have is refused. The OpenAPI document of a running deployment has each as a named model (REST-11).
+Extra fields on any change object are rejected.
 
-| Status | When | The error |
+### Response models
+
+Every endpoint across `tinderbox.rest` uses named Pydantic response models so the generated OpenAPI document is self-describing (REST-11):
+
+| Model | Module | Used by |
 |---|---|---|
-| 401, with `WWW-Authenticate: Bearer` | No token, no good token, a wrong name or key | `BadToken`, `BadCredentials` |
-| 403 | The scopes do not allow it; the principal may not act in the role; the role is gone; a write by cookie from a page that is not trusted | `Refused`, `NotBound`, `RoleGone`, `CrossSite` |
-| 404 | No such entity, role or principal | `NotFound`, `UnknownRole`, `UnknownPrincipal` |
-| 409 | The name of a principal is taken | `NameTaken` |
-| 400 | A list's query is not in the syntax or the ontology does not bear it; a role must be named | `QueryParseError`, `QueryValidationError`, `RoleNeeded` |
-| 422 | What was sent does not fit: the ontology, a scope, a protocol document. With `misfits` when an ontology is refused for what is there. | `Unfit`, `DoesNotFit`, `NotAScope`, `UnknownNoun`, `RuleBroken` |
+| `TokenResponse` | `rest/auth.py` | `POST /token` (`access_token`, `token_type`, `expires_in`, `role`) |
+| `PrincipalResponse`, `CreatedPrincipalResponse`, `LoadedProtocolResponse` | `rest/admin.py` | `GET /principals`, `POST /principals`, `POST /principals/{name}/key`, `POST /protocols` |
+| `TurnResponse`, `SendResponse`, `ParkedTurnResponse` | `rest/turns.py` | `GET /turns`, `GET /opening`, `POST /messages`, `GET /parked` |
+| `ConsumerResponse`, `SetAsideResponse`, `RetryResponse` | `rest/consumers.py` | `GET /consumers`, `POST /consumers/{name}/retry` |
+| `TurnIdentifierResponse`, `EventResponse` (with sequence field `place`), `RunResponse` | `rest/trajectories.py` | `GET /trajectories`, `GET /trajectories/events` |
 
-The body of each is `{"error": the name, "why": what it says}`.
+### Error mapping
 
-**An error of a plugin's own gets its status by its base class.** A route that a plugin adds can raise an error class of the plugin's own. The surface answers it with the status of the nearest class, in the error's own line of base classes, that this table knows: a subclass of `PermissionError` gets 403, a subclass of the knowledge base's `NotFound` gets 404, and a subclass of `ValueError` gets 422. The body names the plugin's own class. An error of no such class is a 500 (Kindling's note 025).
+Every handled error returns `{"error": "<ExceptionClassName>", "why": "<message>"}`. `OntologyMigrationError` responses additionally include `"misfits"` listing each incompatible entity or link.
 
-| Rule | |
+| HTTP status | Condition | Exception classes |
+|---|---|---|
+| 401 (with `WWW-Authenticate: Bearer`) | Missing/invalid bearer token or wrong principal/key | `AuthenticationError` (`InvalidTokenError`, `InvalidCredentialsError`) |
+| 403 | Missing scope, unbound role, forgotten role, non-protocol role, or untrusted cookie write | `PermissionError` (`PermissionDeniedError`, `RoleNotBoundError`, `RoleRemovedError`, `UnauthorizedRoleError`, `CrossSiteRequestError`) |
+| 404 | Missing entity, turn/record/parked turn, role, consumer, or principal | `NotFoundError`, `ResourceNotFoundError`, `UnknownRoleError` (gate and runtime), `UnknownConsumerError`, `UnknownPrincipalError` |
+| 409 | Principal name already exists | `PrincipalExistsError` |
+| 400 | Invalid query syntax/field, or multi-role principal omitted `scope` | `QueryParseError`, `QueryValidationError`, `RoleRequiredError` |
+| 422 | Schema mismatch, failed ontology migration (`misfits`), invalid scope/noun/origin/mount path, or invalid protocol document | `RuleBroken`, `ValueError` (`SchemaViolationError`, `OntologyMigrationError`, `InvalidScopeError`, `UnknownNounError`, `InvalidOriginError`, `InvalidMountPathError`, `MountPathConflictError`) |
+
+**Custom plugin exceptions resolve by MRO.** Routes added by custom plugins can raise their own exception classes; `errors.py` maps them using the most specific matching base class in the table above (`PermissionError` → 403, `NotFoundError` → 404, `ValueError` → 422) while placing the plugin's own class name in `"error"`. Unmatched exceptions return 500 (Kindling note 025).
+
+| Rule | Guarantee |
 |---|---|
-| REST-1 | The ontology and one entity. |
-| REST-2 | A list is asked for in PostgREST's syntax, with `select=*` as a client of it sends. |
-| REST-3 | `PUT` replaces, `PATCH` sets, `DELETE` removes. |
-| REST-4 | A write that does not fit the ontology is 422 with what is wrong, and the body cannot name another entity than the path. |
-| REST-5 | Links by their type and either end. |
-| REST-6 | The search gives entities with their scores, the best first. |
-| REST-7 | A batch is made whole or not at all. |
-| REST-8 | Each request is answered through the scopes of its role as they are then: a grant that is taken is gone from the next request, and a role that is gone is 403. |
-| REST-9 | Signing in is OAuth2's password form, and every other route takes the token. A wrong key and a name that there is not are 401 in the same words. |
-| REST-10 | The administration over HTTP: protocols and grants, principals and their keys, the ontology. |
-| REST-11 | The API says what it is: every body and answer is a named model, and no route but the sign-in is open. |
-| REST-12 | The service is opened when the app starts and closed when it ends. |
-| REST-13 | The id of one entity is the rest of the path: an id with a `/` in it, escaped by the client, is read, written and removed by its route as any other is. |
+| REST-1 | `GET /ontology` returns the ontology, and `GET /entities/{type}/{id}` returns one entity. |
+| REST-2 | `GET /entities/{type}` supports PostgREST query syntax, including `select=*`. |
+| REST-3 | `PUT` replaces, `PATCH` updates a subset of properties, and `DELETE` removes an entity. |
+| REST-4 | Writes violating the ontology return 422 with diagnostics, and `PUT` rejects a body whose identity property disagrees with the path `id`. |
+| REST-5 | `GET /links` filters by link type and/or either endpoint. |
+| REST-6 | `GET /search` returns matching entities with scores, highest score first. |
+| REST-7 | `POST /batch` applies all changes atomically or applies none. |
+| REST-8 | Every request evaluates the role's current scopes from the gate: revoked grants disappear on the next request, and a forgotten role returns 403 (`RoleRemovedError`). |
+| REST-9 | `POST /token` uses the OAuth2 password form, and all other routes require authentication. Unknown principals and wrong keys return 401 with identical error text. |
+| REST-10 | All administrative operations (protocols, grants, principals, key rotation, ontology replacement) work over HTTP. |
+| REST-11 | Every request and response body is a named Pydantic model in OpenAPI, and no route except sign-in is unauthenticated. |
+| REST-12 | `create_app` opens `KnowledgeService` on startup and closes it on shutdown. |
+| REST-13 | Entity `id` captures the remainder of the path (`{id:path}`), so URL-escaped `/` characters inside IDs work across `GET`, `PUT`, `PATCH`, and `DELETE`. |
 
-## For a page in a browser
+## Browser clients
 
-Richard, 2026-12-03, of an application with no backend of its own between the page and this API: "a CORS plugin and session handling starts making sense because the browser will be talking directly to the REST surface." And before: "it's not too hard to have a JWT token in a cookie which a browser can then use."
+Browser frontends can talk directly to the REST surface without a custom backend proxy by storing the JWT in an `HttpOnly` cookie and enabling CORS.
 
-Two plugins, each named by a deployment that wants it ([plugins.md](plugins.md)):
+Two optional plugins enable browser access ([plugins.md](plugins.md)):
 
 ```yaml
 - id: session
-  name: session                        # POST /session, DELETE /session, and the cookie
+  name: session                        # POST /session, DELETE /session, and cookie auth
 - id: cors
   name: cors
   config:
-    origins: ["http://localhost:5173"] # the pages of other origins that may call the app
+    origins: ["http://localhost:5173"] # allowed cross-origin browser frontends
 ```
 
 ```js
-// a page at http://localhost:5173, the app at http://localhost:8765
+// Browser client at http://localhost:5173 calling API at http://localhost:8765
 await fetch(api + "/session", { method: "POST", credentials: "include", body: new URLSearchParams({ username, password }) });
-const events = new EventSource(api + "/events", { withCredentials: true });   // the browser sends the cookie
+const events = new EventSource(api + "/events", { withCredentials: true });   // browser attaches cookie automatically
 ```
 
-| Route | | Takes |
+| Route | Purpose | Authorization |
 |---|---|---|
-| `POST /session` | Sign in to a cookie: the form of `POST /token`. Answers who signed in, as `GET /me` does, and not the token. | The key |
-| `DELETE /session` | The browser drops the cookie | Nothing |
+| `POST /session` | Sign in using the same OAuth2 form as `POST /token`, setting the token in an `HttpOnly` cookie and returning `Me` (not the token) | Principal key (plus trusted-origin check) |
+| `DELETE /session` | Clear the session cookie (`204 No Content`) | Trusted-origin check |
 
-- **The cookie holds the token of `POST /token`.** A page cannot read it (`HttpOnly`), a page of another site does not send it (`SameSite=Strict`), and it ends when the token does. It is held back to HTTPS when it was set over HTTPS.
-- **A request with an `Authorization` header is signed by the header.** With no header, and in a deployment with `session`, it is signed by the cookie. One dependency reads the token for every route (`deps.Bearer`), so an `EventSource`, which can send no header, opens `GET /events`.
-- **A write by cookie is taken from a page that the deployment trusts:** one of the app's own origin, or of an origin of `cors`. A browser sends a cookie whoever wrote the page, and `SameSite` holds back another site only: a page at another port of the same host is the same site. The browser says where a page is from in `Sec-Fetch-Site`, an older one in `Origin`, which is held against `Host`. A request with neither was not sent by a browser. What is refused is 403, `CrossSite`.
-- **`cors` is Starlette's own middleware,** for the origins of its settings: any method, any header, and the cookie. There is no `*`.
-- **`RestApp.wrap(middleware)`** is how a plugin puts something around the app, until it is unmounted.
+- **Cookie attributes (`Sessions.set_cookie`, `Sessions.clear_cookie`).** Stores the JWT issued by `Identity` in an `HttpOnly`, `SameSite=Strict` cookie scoped to the app's mount path (`/` at the root), expiring with the token (`max_age`), and marked `Secure` when requested over HTTPS.
+- **Header-first authentication (`deps.Bearer`).** If an `Authorization` header is present, it takes precedence. Otherwise, if `session` is mounted, `deps.Bearer` reads the token from the session cookie on HTTP requests—allowing browser `EventSource` connections (which cannot send custom headers) to open `GET /events` and `GET /trajectories/events`.
+- **CSRF protection (`Sessions.is_trusted_origin`, `Sessions.require_trusted_origin`).** Because browsers attach cookies automatically and `SameSite` does not distinguish ports on the same host, state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated by cookie—as well as `POST /session` and `DELETE /session`—are allowed only from the app's own origin or an origin listed in `cors`. `is_trusted_origin()` checks `Origins`, then `Sec-Fetch-Site` (`same-origin` or `none`), and falls back to comparing `Origin` against `Host` for older browsers. Requests with neither header are treated as non-browser clients. Untrusted browser writes fail with 403 (`CrossSiteRequestError`).
+- **CORS (`Cors`).** Installs Starlette's `CORSMiddleware` for the configured `origins`, permitting credentials, all methods, and all headers. Wildcards (`*`), paths, queries, or fragments are rejected with `InvalidOriginError` at config validation.
+- **Middleware registration.** `RestApp.wrap(middleware)` wraps the application in Starlette middleware until unmount.
 
-**One refusal is the surface's.** Every other refusal is a service's or a piece's ([PRINCIPLES.md](../PRINCIPLES.md), tripwire 2). `CrossSite` is about a header of HTTP that no service sees, as the 401 for a request with no token is.
+**One refusal belongs to the HTTP surface.** Every other authorization refusal comes from a service or piece ([PRINCIPLES.md](../PRINCIPLES.md), tripwire 2). `CrossSiteRequestError` inspects HTTP headers (`Origin`, `Sec-Fetch-Site`, `Host`) that backend services never see—just like the 401 returned when no token is provided.
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| SESSION-1 | `POST /session` takes the form of `POST /token` and answers who signed in. The token is in a cookie and not in the answer: a page cannot read it, another site's page does not send it, it is of the path that its app is served under, `/` at the top (MOUNT-2), it ends when the token does, and it is held back to HTTPS when it came over HTTPS. A wrong key is 401 and no cookie. |
-| SESSION-2 | The cookie signs a request that has no `Authorization` header, on each route, the stream of events too; a header signs before the cookie. `DELETE /session` has the browser drop it. A cookie with no good token is 401. |
-| SESSION-3 | A write by cookie is taken from a page of the app's own origin or of an origin of `cors`, and from what is no browser; otherwise it is 403, `CrossSite`, and nothing is written. Signing in and out are held to the same. A read is not asked, and neither is a write that a header signs. |
-| SESSION-4 | `session` needs the app, shares the sessions with it by the name of its cookie and adds the two routes, until it is unmounted. Without it a cookie signs nothing. A subclass changes what reads and writes the cookie. |
-| CORS-1 | A page of an origin that the deployment names may call the app: the browser's question before a request is answered, and each answer to that origin says that the page may read it with the cookie, an error's too. No other origin is told so. |
-| CORS-2 | `cors` needs the app, shares its origins with it and puts the middleware around it, until it is unmounted. What is put around the app has each answer after the routes; the first that is put is the outermost. An origin is a scheme, a host and a port: a `*`, a path and no origin at all are refused when the deployment is read. |
+| SESSION-1 | `POST /session` accepts the `POST /token` form and returns `Me` without exposing the token in the body. The token is stored in an `HttpOnly`, `SameSite=Strict` cookie scoped to the app's mount path (MOUNT-2), expiring with the token, and marked `Secure` over HTTPS. Wrong credentials return 401 and set no cookie. |
+| SESSION-2 | The session cookie authenticates any HTTP route (including SSE streams) when no `Authorization` header is present; an `Authorization` header takes precedence. `DELETE /session` clears the cookie. Invalid cookie tokens return 401. |
+| SESSION-3 | Cookie-authenticated writes (plus `POST /session` and `DELETE /session`) succeed only from the app's own origin, a configured `cors` origin, or a non-browser client; untrusted origins fail with 403 (`CrossSiteRequestError`) without mutating state. Safe reads (`GET`, `HEAD`, `OPTIONS`) and header-authenticated writes are exempt. |
+| SESSION-4 | `session` requires `RestApp`, shares `Sessions` configured with `cookie`, and adds `POST /session` and `DELETE /session` until unmounted. Without `session`, cookies are ignored. Subclasses can override `SessionRoutes.sessions()` to customize cookie handling. |
+| CORS-1 | Configured origins pass CORS preflight checks and receive credentialed CORS response headers (including on error responses). Unlisted origins do not. |
+| CORS-2 | `cors` requires `RestApp`, shares `Origins`, and wraps the app in `CORSMiddleware` until unmounted. Wrapped middleware executes around every response with the first wrapped middleware outermost. Origins must be bare `scheme://host[:port]`; `*`, paths, and empty origin lists raise `InvalidOriginError` at config load. |
 
-**Two traps of a browser, which are not ours to change:**
+**Two browser cookie behaviors to keep in mind:**
 
-- **`localhost` and `127.0.0.1` are two sites.** A page at `http://localhost:5173` that calls `http://127.0.0.1:8765` is another site's page, so the cookie is neither kept nor sent. Name the same host for both.
-- **Cookies are kept by host and not by port.** Two deployments on one host with sessions take two names for the cookie (`cookie:` in the settings of `session`).
+- **`localhost` and `127.0.0.1` are distinct sites.** A frontend on `http://localhost:5173` calling `http://127.0.0.1:8765` is cross-site, so the browser will not store or send a `SameSite=Strict` cookie. Use the same hostname for both.
+- **Cookies are scoped by host, not port.** Running two session-enabled deployments on different ports of the same host requires setting distinct `cookie` names in `session`'s config.
 
-## An app under a path of another
+## Mounted sub-applications
 
-A group of a deployment ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups") can have an app of its own, with its own sign-in, and the app above serves it under a path. Richard, 2026-12-04: "The effect is the same: prefix or path mount still ends up describing prefixed routes. I'm leaning to the mounting side deciding so that a plugin doesn't need to know where it is mounted or reserve a namespace."
+A plugin group ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups") can define its own `RestApp` and `Identity` and be mounted under a path prefix of a parent `RestApp`. The mounting side chooses the path prefix so child deployments stay path-agnostic and do not need to reserve a namespace.
 
 ```yaml
 - {id: identity, name: identity, config: {directory: who}}
@@ -284,66 +302,66 @@ A group of a deployment ([kernel.md](https://github.com/richardhundt/firebox/blo
 - {id: rest, name: rest}
 - {id: webserver, name: webserver}
 - id: acme
-  name: mount                     # a group of entries, whose app is served under a path of the app above
+  name: mount                     # isolated group mounted under a parent path prefix
   config:
     path: /acme
     root: tenants/acme
-    include: desk.yml             # names a `rest` of its own, its routes, its identity and its gate; no path
+    include: desk.yml             # defines its own rest, routes, identity, and gate; no path
 - id: globex
   name: mount
   config: {path: /clients/globex, root: tenants/globex, include: desk.yml}
 ```
 
-`/turns` of the desk of `acme` is then `/acme/turns`, its sign-in `/acme/token`, and what it says of itself `/acme/openapi.json` and `/acme/docs`. A key and a token of one desk are nothing to the other or to the app above: each has its own identity.
+With this configuration, `acme`'s `/turns` is served at `/acme/turns`, its token endpoint at `/acme/token`, and its OpenAPI docs at `/acme/openapi.json` and `/acme/docs`. Because each group has its own `Identity`, keys and tokens from one tenant are invalid on every other tenant and on the parent app.
 
-| | |
+| Component | Behavior |
 |---|---|
-| `mount` | `tinderbox.rest.MountedGroup`: the plugin `group` with a `path`. It needs the app above. Every service that one of its entries provides is the group's own (`isolate = True` in the plugin's class), so the group's app, sign-in and runtime are not those of the app above. A plain `group` entry shares what its entries provide with the whole deployment unless it says `isolate`. |
-| `RestApp.mount(path, app)` | The same from code, until its block is left: for a plugin of a deployment's own that mounts groups while the deployment runs. An app that is mounted or taken away after the app above was built is there, or gone, at the next request. |
-| A path | Begins with a slash, does not end with one, and has no part that is empty or of dots. One path, one app. |
-| The cookie of a session | Is of the path that its app is served under: a browser sends the cookie of `/acme` to that app and to no app beside it. |
-| What is around the app above | Is around each app under it too: `cors` at the top lets its origins call every desk. A desk can name `cors` and `session` of its own as well. |
+| `mount` (`tinderbox.rest.MountedGroup`) | Subclasses Firebox's `GroupOf` with `path` and `isolate = True`. Requires the parent `RestApp`. All services provided inside the group stay isolated to that group, keeping each tenant's `RestApp`, `Identity`, `Gate`, and `Runtime` separate from the parent and sibling groups. |
+| `RestApp.mount(path, app)` | Programmatic context manager mounting a child `RestApp` (`app.serving()`, a `DynamicAsgiApp`) under `path` until exit. Mounting or unmounting takes effect on the next request without restarting the server. |
+| Path validation | Mount paths must begin with `/`, not end with `/`, and contain no empty, `.`, or `..` segments; invalid paths raise `InvalidMountPathError` and duplicate paths raise `MountPathConflictError`. |
+| Session cookie isolation | `Sessions.path()` reads `root_path` so each mounted app sets its cookie `Path` to its mount prefix (`/acme`), preventing browsers from sending one tenant's cookie to sibling tenants. |
+| Middleware inheritance | Middleware wrapped around the parent app (such as top-level `cors`) applies to all mounted sub-applications as well; sub-applications may also configure their own `cors` and `session`. |
 
-| | |
+| Rule | Guarantee |
 |---|---|
-| MOUNT-1 | An app is served under a path of another, with its own sign-in: its routes are over its own services, a token of it is nothing to an app beside it or above it, and it describes itself under its path. |
-| MOUNT-2 | The cookie of a session is of the path that its app is served under: it is sent there and nowhere beside, and signing out of one app drops that app's cookie. |
-| MOUNT-3 | An app is mounted and taken away while the app above is served, and is there or gone at the next request. A path is of the form `/acme`, and is taken once. |
-| MOUNT-4 | The entry that mounts a group says the path, and the entries of the group do not. It is mounted after the app above, wherever it is listed. A path that is none, a path that two entries name, and a group with no app of its own fail the entry's plugin: under a strict start they start nothing. |
-| MOUNT-5 | A stream of a mounted app ends when the deployment stops, and the server does not wait for it. |
+| MOUNT-1 | A sub-application is served under its parent's path prefix with its own authentication and services; tokens from one sub-application are rejected by sibling and parent apps, and its OpenAPI docs reflect its mount path. |
+| MOUNT-2 | A mounted app's session cookie is scoped to its mount path: the browser sends it only to that app, and `DELETE /session` clears only that app's cookie. |
+| MOUNT-3 | Sub-applications can be mounted and unmounted dynamically while the parent app is serving, taking effect on the next request. Paths must match `/acme` form (`InvalidMountPathError`) and must be unique (`MountPathConflictError`). |
+| MOUNT-4 | The parent `mount` entry specifies `path`, keeping child deployment files path-agnostic. `MountedGroup` mounts after the parent `RestApp` regardless of entry order. Missing/invalid paths, conflicting paths, or groups without their own `RestApp` fail the plugin's mount (under `--strict`, nothing starts). |
+| MOUNT-5 | Stopping a deployment terminates open SSE streams inside mounted sub-applications immediately without waiting for Uvicorn's shutdown grace. |
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| The secret that signs tokens is a file in the directory, mode 0600, made at `create`. | Nothing to configure, and it survives a restart. It is in no store, so a store can move to another database. The cost: whoever reads the directory can make tokens. FastAPI's guide keeps it in configuration; `KnowledgeService(…, Identity(store, Tokens(secret)))` takes it from wherever a deployment keeps it. |
-| The administration's nouns must be named; `*` does not reach them. | So "may write every type" is not "may grant itself anything". Since 2026-12-04 the form says it: such a noun has its owner before a dot, and a `*` is every entity type. |
-| The id of one entity is the rest of the path (2026-12-04). | An id is any text, a protocol's key among them, and a path with `%2F` in it is a path with a `/` by the time a route is looked for. The cost: `/entities/Order/` is the entity with the empty id and no more the list, and `PUT` there makes it; nothing can stand under an entity's path, as `/entities/{type}/{id}/links` would. |
-| An app is mounted whole, with its own sign-in, and a router is not given a prefix (2026-12-04). | Richard's lean: whoever mounts decides, and a plugin does not know where it is served. A prefix on a router would put two tenants' routes in one app with one identity. The cost: the app above needs an identity and a gate of its own, also when it only serves others. |
-| The operator's commands ask for no token. | Somebody makes the first principal. Whoever can write the files could change them anyway. |
-| `load` takes a protocol's document and asks flint-lang's loader, which wants a verdict. | The founding note: a protocol is loaded only with a safe verdict. The gate itself only needs the names of the roles. |
-| `GatedAdministration` is a second class with the same methods, as `GatedKnowledge` is. | Every refusal is in the service, so a second surface is held to the same rules. The cost: each method is written twice. |
-| A role that is gone is 403, `RoleGone`, and the token is still read. | The token says truly who is asking. What changed is the gate. |
-| The token request is the OAuth2 form, with the role in `scope`. | It is what `OAuth2PasswordBearer` and the documentation page expect. The cost: `scope` carries a role, where OAuth2 means a permission by it. |
-| A plain `ValueError` is 422. | Each refusal of the pieces for what was sent is a `ValueError` with a name. The cost: a fault of ours that raises one is answered 422 and not 500. |
-| A write by cookie is checked by where its page is from, and no token is handed to the page for it. | The browser says it (`Sec-Fetch-Site`), so there is nothing for a page to keep and send back. The cost: a browser too old to send it is held to `Origin` against `Host`, which a proxy that rewrites `Host` breaks. |
-| The cookie is taken on every route, a write too. | A page that was loaded again has the cookie and nothing else: were the cookie for reads only, it could not write until its person signed in again. |
-| Signing in to a cookie is a route of its own, `POST /session`. | `POST /token` answers as OAuth2 says, with the token in the body; a page that wants no token in its hands asks the other. |
-| The cookie is `Secure` when the request came over HTTPS, and there is no setting for it. | A deployment on this machine has no HTTPS, and one behind a proxy is told by the proxy. The cost: behind a proxy that does not say, the cookie is not held back. |
-| `cors` allows every method and every header to an origin that it names. | The origin is what is trusted; a list of headers beside it is one more thing to keep in step with the routes. |
-| The routes of the knowledge base moved here as they were. | They were written against the `Knowledge` interface. The knowledge piece has no HTTP now. |
+| **Store the JWT signing secret in `token.secret` (mode `0600`) created by `create`.** | Zero configuration, survives restarts, and stays outside the databases so stores can swap independently. Trade-off: anyone with read access to the directory can mint tokens. Callers needing external secret management can instantiate `KnowledgeService(..., Identity(store, Tokens(secret)))` directly. |
+| **Require explicit grants on dot-qualified owned nouns; exclude them from `*`.** | Prevents `*:write` from implying administrative privileges. Since 2026-12-04, the `<owner>.<noun>` syntax enforces this structurally. |
+| **Capture entity IDs with `{id:path}`** (2026-12-04). | Entity IDs can be arbitrary strings (including protocol keys) and `%2F` decodes to `/` before routing. Trade-off: `/entities/Order/` addresses the empty ID rather than the list endpoint, and sub-resources such as `/entities/{type}/{id}/links` cannot live under an entity path. |
+| **Mount complete sub-applications with their own `Identity` rather than prefixing routers.** | Lets the mounting side choose the path while keeping child plugins path-agnostic and preserving per-tenant identity isolation. Trade-off: even a parent app that only mounts tenants must configure its own `Identity` and `Gate` (`IdentityPlugin`, `GatePlugin`). |
+| **Keep `python -m tinderbox.service` unauthenticated.** | Needed to bootstrap the initial principal; anyone with write access to the directory can already modify the stores directly. |
+| **Validate protocols via `flint.document.load` in `Administration.load()`.** | Enforces the founding requirement that only verifier-certified protocols are loaded, even though `Gate` itself only stores role names. |
+| **Mirror `Administration` with a separate `GatedAdministration` class (like `GatedKnowledge`).** | Keeps all authorization enforcement in the service layer so alternative surfaces inherit identical rules. Trade-off: each administrative method is wrapped explicitly. |
+| **Return 403 (`RoleRemovedError`) for tokens whose role was forgotten while still decoding the token.** | Token verification confirms caller identity; the gate reflects that the role no longer exists. |
+| **Carry the target role in OAuth2's `scope` form field.** | Matches FastAPI's `OAuth2PasswordBearer` and OpenAPI UI expectations. Trade-off: reuses OAuth2's `scope` field for a role name rather than a list of permissions. |
+| **Map unhandled `ValueError` subclasses to HTTP 422.** | Piece-level validation failures all inherit from `ValueError`. Trade-off: an internal bug raising `ValueError` returns 422 rather than 500. |
+| **Enforce CSRF via `Sec-Fetch-Site` / `Origin` checks rather than CSRF tokens.** | Modern browsers send `Sec-Fetch-Site` automatically, avoiding extra client-side token plumbing. Trade-off: legacy browsers fall back to comparing `Origin` against `Host`, which proxies rewriting `Host` can break. |
+| **Accept the session cookie on writes as well as reads.** | After a page reload, a browser client holds only the `HttpOnly` cookie; restricting cookies to reads would force re-authentication before every write. |
+| **Separate cookie login (`POST /session`) from bearer token login (`POST /token`).** | `POST /token` follows OAuth2 and returns the raw token in JSON; browser clients that want the token hidden from JavaScript use `POST /session`. |
+| **Derive the cookie's `Secure` attribute from the request scheme with no config toggle.** | Local development runs over HTTP, while TLS-terminating proxies signal HTTPS. Trade-off: behind a proxy that does not forward scheme headers, cookies will not carry `Secure`. |
+| **Allow all HTTP methods and headers for configured `cors` origins.** | The allowlisted origin is the trust boundary; maintaining a duplicate header allowlist would drift from routes. |
+| **Move knowledge HTTP routes out of `tinderbox.knowledge` into `tinderbox.rest`.** | Preserves clean separation against the `Knowledge` protocol so `tinderbox.knowledge` has zero HTTP dependency. |
 
 ## Known limits
 
-- **Three ids that a path does not carry.** A client takes `.` and `..` out of a path before it sends it, so an entity with such an id is not reached by its route: `/entities/Order/.` asks for the list. The empty id is the path with a slash at its end, `/entities/Order/`. And what stands in front of a deployment may change a path on its way: some proxies make `//` one slash, and some refuse `%2F`. An id in a query or a body has none of this: such an entity is read by a list, `?order_id=in.("..")`, and written by `POST /batch`.
-- **The app above signs nobody of a mounted app in.** Each app has its own identity; there is no sign-in at the top that is good under a path, and no list of what is mounted.
-- **A route of the app above beside a mounted path is found first.** An app at `/acme` is not reached for a path that the app above has itself.
-- **No access to one's own data.** A scope is for a whole type. Parked by Richard.
-- **The host does not use any of this.** Who may submit as a role is still the host's own question.
-- **One process.** The gate's nouns are set in the process that replaced the ontology; another process over the same directory has the old ones until it starts again.
-- **A session is for one role.** A person with two roles signs in again, with the key, to change. Nothing changes the role of a session.
-- **The OpenAPI document does not say that a cookie signs a request.** It names the bearer token only.
-- **Nothing that connects other than by HTTP is signed by the cookie:** a WebSocket would be, by any site's page, and there is none.
-- **HTTP, not HTTPS.** A key and a token travel as they are; what encrypts the connection stands in front.
-- **No list of what happened:** who read what, who granted what. The knowledge base has no history either.
-- **SQLite only is built.** The service is made from pieces over any store; no second store exists.
+- **Three edge-case entity IDs in URL paths.** HTTP clients normalize `.` and `..` segments before sending (`/entities/Order/.` hits the list route), the empty ID maps to `/entities/Order/`, and some reverse proxies collapse `//` or reject `%2F`. Queries and batch writes have no path limitations: read such entities via `GET /entities/Order?order_id=in.("..")` and mutate them via `POST /batch`.
+- **No federated sign-in across mounted sub-applications.** Each mounted app has its own `Identity`; parent tokens are not accepted by child apps, and there is no discovery endpoint listing mounted sub-applications.
+- **Parent routes take precedence over mounted prefixes.** If the parent app defines a route matching a path inside a mounted prefix (such as `/acme`), the parent route matches first.
+- **No row-level / per-principal ownership scopes.** Scopes grant access to entire entity types; row-level access is deferred.
+- **The host does not enforce identity or scopes.** `tinderbox.host` validates protocol roles only; caller authentication and authorization happen in `tinderbox.runtime` and `tinderbox.rest`.
+- **Single-process ontology updates.** Updating `gate.nouns` after replacing the ontology updates only the current process; any other process reading the same directory keeps old nouns until restarted.
+- **One active role per browser session.** A principal bound to multiple roles must sign in again via `POST /session` with its key to switch roles.
+- **OpenAPI documents bearer auth only.** The generated OpenAPI schema does not advertise cookie authentication.
+- **Cookie auth applies to HTTP requests only.** `deps.Bearer` intentionally ignores cookies on non-HTTP connections such as WebSockets to avoid cross-site WebSocket hijacking.
+- **Plain HTTP only.** TLS termination belongs in a reverse proxy in front of Uvicorn; keys and tokens travel in cleartext if served directly over HTTP.
+- **No audit log.** Neither reads/writes nor grant changes are recorded in an audit trail (the knowledge base stores current state only).
+- **Only SQLite stores are implemented.** Although `KnowledgeService` is backend-agnostic, no non-SQLite store backend is bundled yet.

@@ -1,70 +1,75 @@
-# The tools of an MCP server
+# MCP server tools
 
-The plugin `mcp` offers the tools of one MCP server to the roles that its entry names. It tells the server with each call which turn makes it.
+The `mcp` plugin (`tinderbox.mcp:McpTools`) exposes the tools of a single MCP server to configured protocol roles and attaches the calling turn's metadata to every tool call in MCP `_meta`.
 
-**Status, 2026-12-05:** built by Claude on Richard's word ("Yes, build both"), after the shape that this document was first. "What differs from the shape" is at the end. Kindling's iteration 5 is its first user ([its scope](../apps/kindling/docs/iteration-5.md)). Richard has not reviewed the rules. Richard named MCP as an extension on 2026-12-02 ("Extensions could include A2A, MCP, AG-UI, transaction signing and more"), and [runtime.md](runtime.md) already says where it goes: "a plugin for an MCP server would do the same with Pydantic AI's toolset for it."
+## Purpose
 
-## What it is for
+Tinderbox's two-phase agent turn preserves write-model/read-model separation between protocols and the knowledge base, where knowledge-base writes happen only through protocol messages. It does not preclude tools with side effects outside the knowledge base. MCP servers provide that extension point—for example, giving agents sandboxed workspace or shell tools (as in `knap`, which ran shells in Docker containers further sandboxed with bubblewrap and git worktrees).
 
-Richard, 2026-12-05: "the 2-phase thing guards the write-model read-model separation for the protocol and knowledge base interaction. It doesn't preclude skills which have side effects outside of that context." And: "The escape hatch with MCPs gives you a way to give agents tools which do other things outside of the knowledge base. In `knap` these ran shells in docker containers which were additionally sandboxed with bubblewrap and git worktrees."
+Tinderbox therefore supports two categories of agent tools:
 
-So Tinderbox has two kinds of tools:
-
-| Kind | What it may do | Where it comes from |
+| Tool category | Scope and side effects | Plugin |
 |---|---|---|
-| Knowledge tools | Read the knowledge base, through the scopes of the turn's role. A write to the knowledge base comes from a message. | `knowledge-tools` ([tools.md](tools.md)) |
-| Tools of an MCP server | Anything outside the knowledge base: the files of a workspace, a shell. The server confines what its tools do. | The plugin of this shape |
+| Knowledge tools | Read-only access to the knowledge base under the active turn role's gate scopes. Knowledge-base writes occur only through protocol messages. | `knowledge-tools` ([tools.md](tools.md)) |
+| MCP server tools | Arbitrary actions outside the knowledge base (workspace files, shell commands, external systems). Sandboxing is enforced by the MCP server. | `mcp` (this document) |
 
-## What knap did
+## Lessons from `knap`
 
-knap is the software factory on the platform. I read its documents for this shape, and none of its code is used.
+`knap` is the software-factory prototype in `flint-platform` (reviewed for design context only; no code was copied):
 
-- **The server is a process of its own, reached over HTTP.** The deployment names it by its URL. Its tools join the catalogue under the server's name: `shell/read_file`.
-- **The server owns one workspace for each task.** A call must reach the workspace of the task whose turn made the call.
-- **The caller's identity travels in MCP's `_meta`.** knap asked the platform to forward the turn's identity there, because the alternatives were worse: a task id as an argument of every tool puts plumbing into the model's hands, and a process for each turn pays a cold start each time.
-- **The sandbox is the server's.** On macOS knap confines commands with `sandbox-exec`, on Linux with bubblewrap, and it refuses to start without one.
+- **Separate server process over HTTP:** deployments configured the server by URL, and its tools joined the catalog under the server name (e.g. `shell/read_file`).
+- **Per-task workspaces:** the server owned one isolated workspace per task, so every tool call had to be routed to the calling task's workspace.
+- **Turn identity in MCP `_meta`:** `knap` forwarded turn metadata in `_meta` rather than adding a task ID argument to every tool (which leaks plumbing to the model) or spawning a fresh server process per turn (which incurs cold-start overhead on every turn).
+- **Server-owned sandboxing:** `knap` confined commands with `sandbox-exec` on macOS and `bubblewrap` on Linux, refusing to start without a sandbox.
 
-## What Pydantic AI gives
+## Pydantic AI integration
 
-The installed Pydantic AI (2.77) has `pydantic_ai.mcp.MCPToolset`. It is a toolset like any other, so `Toolsets.offer` takes it as it is. It connects to a URL, to a command over standard input and output, or to a server object in the same process. Its hook `process_tool_call` receives the run's context, which in Tinderbox carries the turn, and it can add request metadata to the call: that metadata is MCP's `_meta`.
+Pydantic AI (`>=2.77`) provides `pydantic_ai.mcp.MCPToolset`, which implements `AbstractToolset` and integrates directly with `Toolsets.offer`. It connects to an HTTP URL, spawns a stdio subprocess, or wraps an in-process server. Its `process_tool_call` hook receives `RunContext[TurnContext]` and can inject request metadata, which the MCP transport forwards as `_meta`.
 
-The client needs the package `fastmcp`. It comes with Tinderbox's extra: `pip install 'tinderbox[mcp]'`.
+The plugin requires Tinderbox's optional MCP extra (`pydantic-ai-slim[mcp]>=2.77`, using `fastmcp`'s `StdioTransport`):
 
-## The plugin
+```bash
+pip install 'tinderbox[mcp]'
+```
+
+## Plugin API and configuration
 
 ```python
 class McpConfig(PluginConfig):
     roles: list[str]
-    """The roles that the server's tools are offered to: `Work/worker`."""
+    """Protocol-qualified roles receiving the server's tools (e.g., `Work/worker`)."""
     url: str | None = None
-    """The server, over HTTP."""
+    """HTTP URL of a remote MCP server."""
     module: str | None = None
-    """Or a Python module that is the server, run by the deployment's own interpreter as `python -m`."""
+    """Python module to run as a stdio MCP server via `python -m` using the deployment's interpreter."""
     command: list[str] | None = None
-    """Or the server as any program: the program and its arguments."""
+    """Command and arguments to spawn as a stdio MCP server."""
     env: dict[str, str] = {}
-    """What is added to the environment of a server that the plugin starts."""
+    """Environment variables for a spawned stdio server (does not inherit the deployment's environment)."""
     prefix: str | None = None
-    """What each tool's name begins with, for the model: `shell` gives `shell_read_file`."""
+    """Optional prefix prepended to tool names exposed to the model (e.g., `shell` -> `shell_read_file`)."""
     timeout: float = 60.0
-    """Seconds that one call may take."""
+    """Timeout in seconds for server initialization and each tool call."""
 
 
 class McpTools(Plugin[McpConfig]):
-    """Offers the tools of one MCP server to some roles."""
+    """Firebox plugin that exposes one MCP server's tools to configured roles."""
 
     needs = (Toolsets,)
 
     async def mount(self, ctx: Context) -> None: ...
 
     def toolset(self, root: Path) -> AbstractToolset[TurnContext]:
-        """The toolset of the server.  A subclass makes another."""
+        """Build the `MCPToolset` for this entry, spawning stdio servers with `root` as working directory."""
 
-    def meta(self, turn: TurnContext) -> dict[str, Any]:
-        """What a call tells the server about the turn that makes it."""
+    async def call(self, ctx: RunContext[TurnContext], call_tool: CallToolFunc, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Invoke `call_tool` with turn metadata attached in MCP `_meta`."""
+
+    def meta(self, context: TurnContext) -> dict[str, Any]:
+        """Build the MCP `_meta` payload containing protocol name, role, and enactment keys under `tinderbox`."""
 ```
 
-In a deployment file:
+Example deployment entry:
 
 ```yaml
 - id: shell
@@ -75,19 +80,19 @@ In a deployment file:
     prefix: shell
 ```
 
-| Piece | What it does |
+| Aspect | Behavior |
 |---|---|
-| `mcp` | The entry point of `tinderbox.mcp:McpTools`. One entry is one server. |
-| `mount` | Makes the toolset and offers it to each role of `roles`, until the plugin is unmounted. A role that the runtime does not have fails the plugin, as for `knowledge-tools`. |
-| `url`, `module` or `command` | Exactly one of them. With `module` or `command` the plugin starts the server as a process, speaks to it over its standard input and output, and ends it when the plugin is unmounted. The process runs in the deployment's root directory. |
-| `env` | A server that the plugin starts does not inherit the deployment's environment, so a secret of the deployment does not reach it. It has the small default environment that the MCP client gives a server, and what `env` adds. |
-| `meta(turn)` | Each call carries, in MCP's `_meta` under the key `tinderbox`: the protocol's name, the role, and the keys of the turn's enactment. A server that owns a workspace for each task finds the task there. |
-| A tool that fails | The model sees the failure and can go on, as with a knowledge tool that refuses. |
-| The trajectory | A call of an MCP tool is in the turn's trajectory like every tool call ([trajectory.md](trajectory.md)). So what an agent did outside the knowledge base is kept, though it is not in the log. |
+| Entry point `mcp` | Maps to `tinderbox.mcp:McpTools`. Each plugin entry manages one MCP server. |
+| `mount(ctx)` | Builds the toolset via `toolset(ctx.root)`, registers it for `config.roles` via `Toolsets.offer` (failing immediately if any role is unknown to the runtime), and enters the toolset to start or connect to the server until unmount. |
+| `url`, `module`, or `command` | `McpConfig.one_server` requires exactly one of the three (and rejects an empty `command`). `module` and `command` spawn a stdio subprocess (`StdioTransport` with `keep_alive=False`) in the deployment's root directory and terminate it on unmount. |
+| `env` | Spawned stdio servers do not inherit the deployment's environment, keeping deployment secrets out of tool servers. They receive only the MCP client's minimal default environment plus `config.env`. |
+| `meta(context)` | Attaches `{"tinderbox": {"protocol": ..., "role": ..., "keys": ...}}` to every tool call in MCP `_meta` via `call(...)` so workspace-owning servers can route each call to the right enactment. |
+| Tool failures | Exceptions raised by an MCP tool are returned to the model as tool errors so the turn can continue, consistent with refused knowledge tools. |
+| Trajectory recording | MCP tool calls and results appear in the turn's trajectory alongside all other tool calls ([trajectory.md](trajectory.md)), recording external actions even though they are not protocol log entries. |
 
-## What a server reads
+## Reading turn metadata on the server
 
-A server finds the turn in the request's metadata, under the key `tinderbox`. With `fastmcp` 4 a tool reads it from its context, and it is a plain dictionary:
+The MCP server receives turn metadata in request `_meta` under the key `"tinderbox"`. In `fastmcp` 4, a tool reads it from `Context` as a plain dictionary:
 
 ```python
 from fastmcp import Context, FastMCP
@@ -102,50 +107,50 @@ def whoami(ctx: Context) -> dict:
     return {"protocol": turn["protocol"], "role": turn["role"], "keys": turn["keys"]}
 ```
 
-| Key | What it holds |
+| Key | Value |
 |---|---|
-| `protocol` | The protocol's name, `Work`. It is not the protocol's hash, which an entry of the log and a turn carry. |
-| `role` | The role's name within the protocol: `worker`. |
-| `keys` | The keys of the turn's enactment, as an object: `{"taskId": "T-1"}`. |
+| `protocol` | Protocol name (e.g. `"Work"`), not the content hash carried in log entries and turns. |
+| `role` | Role name within the protocol (e.g. `"worker"`). |
+| `keys` | Enactment entry keys as a dict (e.g. `{"taskId": "T-1"}`). |
 
-The metadata says nothing about which ask of a turn a call belongs to. A turn that failed and is asked again reaches the server with the same three values, so the server finds whatever the failed ask left behind (Kindling's notes 023 and 027).
+Metadata does not include an attempt counter. If a turn fails and is dispatched again, the retry reaches the server with the same `protocol`, `role`, and `keys`, allowing the server to resume in the same workspace (Kindling notes 023 and 027).
 
 ## Rules
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| MCP-1 | The plugin offers the tools of its server to each role that its entry names and to no other, until it is unmounted. |
-| MCP-2 | An agent at such a role calls a tool of the server while it works, and the result reaches the model. |
-| MCP-3 | Each call carries the protocol, the role and the enactment's keys of the turn in `_meta`. Two tasks that are worked at the same time each reach the server with their own keys. |
-| MCP-4 | A tool that raises is a failed call that the model sees, and the turn goes on. |
-| MCP-5 | An entry that names more than one of `url`, `module` and `command`, or none, is refused when the deployment is read, and so is an empty `command`. A role that the runtime does not have fails the plugin, and so does a server that cannot be started. Under a strict start that starts nothing. |
-| MCP-6 | A server that the plugin starts has ended soon after the plugin is unmounted. |
-| MCP-7 | A server that the plugin starts has what `env` names in its environment, and does not have a variable of the deployment's own environment. |
+| MCP-1 | `McpTools` offers its server's tools to every role listed in `config.roles` and to no other roles, for the lifetime of the mounted plugin. |
+| MCP-2 | An agent acting as a configured role can invoke the server's tools during Work and receive their results. |
+| MCP-3 | Every tool call carries the turn's `protocol`, `role`, and enactment `keys` in `_meta["tinderbox"]`. Concurrent turns for different enactments each reach the server with their own keys. |
+| MCP-4 | If an MCP tool raises an exception, the failure is returned to the model as a tool error and the turn continues. |
+| MCP-5 | A config entry specifying zero or more than one of `url`, `module`, and `command`—or an empty `command`—is rejected when reading the deployment (`BadEntry`). An unknown runtime role or a server that fails to start fails plugin mount (and halts startup under `--strict`). |
+| MCP-6 | A stdio server subprocess started by `McpTools` terminates promptly when the plugin is unmounted. |
+| MCP-7 | A spawned stdio server receives the variables specified in `config.env` and does not inherit variables from the deployment's process environment. |
 
-The tests use a real MCP server: a small one in the tests' own directory, which the plugin starts as a process. One test runs a turn through the agent harness with a model of the tests. No test calls a model endpoint.
+Tests run against a real local MCP server in the test suite spawned as a subprocess, including an end-to-end agent turn using Pydantic AI's `FunctionModel`. No test contacts a real model endpoint.
 
-## Choices that Claude made
+## Design choices
 
-1. **It is a piece of Tinderbox, as an optional extra:** `tinderbox.mcp`, installed with `pip install 'tinderbox[mcp]'`. Every application that gives an agent a workspace needs it, and the client's package is not needed otherwise. *The other way:* Kindling writes the plugin itself first, as it did with its `Parts` plugin, to show what the seam is like from outside.
-2. **The plugin does not sandbox anything.** What a tool may touch is the server's to enforce, as in knap. The plugin's document says so plainly.
-3. **No tool is marked as reading or writing.** The platform gave each tool an effect (`read` or `write`) and let a role be limited to reads. Tinderbox has no such setting. A role either gets a server's tools or does not. *Cost:* a reviewer cannot be given the read tools of a server without its write tools, unless the server is run twice.
-4. **`_meta` carries the turn's protocol, role and keys, and no principal.** An actor at a role has no principal of its own in Tinderbox.
-5. **No authentication towards the server** beyond what the URL and the environment carry. A server on another machine needs more, and that is not designed.
+1. **Optional package extra (`tinderbox.mcp` via `pip install 'tinderbox[mcp]'`).** Any application giving agents workspace tools needs MCP integration, while deployments without MCP avoid pulling in the MCP client dependencies. *Alternative considered:* implementing the plugin inside Kindling first (like Kindling's `Parts` plugin) to test the extension seam externally.
+2. **No sandboxing inside `McpTools`.** Enforcing filesystem or process isolation is the MCP server's responsibility, matching `knap`.
+3. **No read/write tool effect tagging.** Unlike `flint-platform` (which tagged tools with `read`/`write` effects and restricted roles accordingly), Tinderbox grants all tools of a configured server to its listed roles. *Trade-off:* giving a reviewer only read tools requires running a separate read-only server entry.
+4. **No principal in `_meta`.** `_meta["tinderbox"]` carries `protocol`, `role`, and `keys` only, because actors in Tinderbox do not own individual principals.
+5. **No built-in server authentication** beyond what the server URL or environment variables carry. Remote authenticated MCP servers are not yet designed.
 
-## What it does not do
+## Out of scope
 
-- It does not read the server's resources or prompts, only its tools.
-- It does not restart a server that died: the plugin fails, and a supervisor restarts it by its policy.
-- It does not limit what a server does. A deployment that names an MCP server trusts it as it trusts a plugin.
+- Exposes MCP tools only; MCP resources and prompts are not read.
+- Does not restart a crashed MCP server internally; the plugin fails and any restart policy belongs to the supervisor.
+- Does not restrict what a server can do; configuring an MCP server grants it the same trust level as a plugin.
 
-## What differs from the shape
+## Changes from the initial design
 
-| Shape | As built |
+| Initial design | Implemented behavior |
 |---|---|
-| `url` or `command` | A third way, `module`: a Python module run by the deployment's own interpreter. A deployment written in Python names its server this way, and does not depend on which `python` is first on the path. |
-| A wrong entry "fails the plugin" | An entry that names two servers or none is refused earlier, when the deployment is read (`BadEntry`). |
-| "The environment of that process, added to the deployment's own" | The server does not inherit the deployment's environment (MCP-7). The MCP client gives a started server a small default environment on purpose, and I kept that: a tool server has no need of the deployment's secrets. |
-| "A relative path in `command` and in `env` is taken from the deployment's root" | The process runs in the deployment's root directory, so a relative path in its arguments is taken from there by the program itself. |
-| Six rules | Seven. MCP-7 is the environment. |
-| Nothing on how the process ends | The MCP client keeps a started server alive between sessions unless it is told not to. The first run of MCP-6 found the server still running after the unmount. The plugin now starts it with `keep_alive=False`. |
-| "A tool that raises is a failed call that the model sees" | The same. In the installed Pydantic AI the model gets the error's text as the tool's result, marked as to be tried again. |
+| `url` or `command` only | Added `module` to launch a Python module via `sys.executable -m`, avoiding dependence on which `python` appears first in `PATH`. |
+| Invalid server config "fails the plugin" | `McpConfig.one_server` rejects missing/conflicting server fields or an empty `command` earlier, during deployment config parsing (`BadEntry`). |
+| Subprocess inherits deployment environment plus `env` | Subprocess does **not** inherit the deployment environment (MCP-7). Keeping the MCP client's minimal default environment prevents leaking deployment secrets to tool servers. |
+| Relative paths in `command` and `env` resolved against deployment root | The subprocess launches with `cwd` set to the deployment root directory, so relative arguments resolve naturally. |
+| Six rules | Expanded to seven rules by adding MCP-7 for environment isolation. |
+| Process teardown unspecified | `StdioTransport` defaults to keeping subprocesses alive across sessions; the first MCP-6 run left the server alive after unmount. `McpTools` now sets `keep_alive=False`. |
+| Raised tool error returned as a failed call | Preserved; in Pydantic AI (`>=2.77`), the model receives the error message as a retryable tool result. |

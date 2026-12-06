@@ -1,139 +1,141 @@
-# Tools for an agent
+# Knowledge tools for agents
 
-The knowledge service as tools of the agent harness. An agent reads the knowledge base through the scopes of the role whose turn it is.
+Read-only knowledge base tools for the agent harness (`tinderbox.tools`). An agent queries the knowledge base through the gate scopes granted to the active turn's role.
 
-**Status, 2026-12-03:** built on Richard's word ("Yes, the tools"). The plugin, later the same day, with the runtime ("Build it"). Richard has not reviewed the rules.
+## Purpose
 
-## What it is for
-
-Richard's intent names "tools" and "knowledge management for the agents". Until this, the two halves of Tinderbox did not touch: the agent harness took tools, and the knowledge service had no agent that used it. These tools join them.
+`tinderbox.tools` connects the agent harness (`AgentActor`, which accepts Pydantic AI toolsets) to `KnowledgeService`, giving agents scoped, read-only knowledge access.
 
 ```python
 service = KnowledgeService.open("kb")
 support = AgentActor(refund, model, toolsets=[KnowledgeTools(service)])
 ```
 
-| Tool | Its arguments | What the model gets |
+| Tool | Arguments | Return value |
 |---|---|---|
-| `knowledge_types` | None | The types that its role may read, with their properties, the relationships between them, and the enumerations that they use. The model is told to call this first. |
-| `knowledge_get` | `type`, `id` | One entity, by its type and its id. |
-| `knowledge_find` | `type`; `query`, an object of PostgREST's conditions with `order`, `limit`, `offset` and `select`. With no `query`: the first entities by their id, `limit` of the plugin at most (20). | The entities of one type. |
-| `knowledge_search` | `text`; `type`, to look in one type only; `limit`, 10 unless given | Entities by a text: a part of one, or one with a mistake in it. Each with its `score`. |
-| `knowledge_neighbours` | `type`, `id`; `relationship`, which must be named; `incoming`, false unless given | The entities one link away: the ones that this entity links to, or with `incoming` the ones that link to it. |
+| `knowledge_types` | None | Entity types the role may read, along with their properties, relationships whose source and target are both readable, and enumerations used by those types. Tool instructions direct the model to call this first. |
+| `knowledge_get` | `type`, `id` | Single entity identified by type and ID. |
+| `knowledge_find` | `type`; optional `query` (mapping of PostgREST conditions plus `order`, `limit`, `offset`, and `select`). Omitting `query` returns the first entities sorted by ID up to the toolset's configured `limit` (default `20`). | Matching entities of one type. |
+| `knowledge_search` | `text`; optional `type` to restrict to one entity type; `limit` (default `10`). | Matching entities found by trigram/fuzzy text search (tolerates substrings and typos), each paired with a `score`. |
+| `knowledge_neighbours` | `type`, `id`, `relationship` (required), `incoming` (default `False`). | Entities one link away: outgoing targets by default, or incoming sources when `incoming=True`. |
 
-A relationship has a direction, from its source to its target, and `incoming` says which end the entity is. With `placed_by` from an order to its customer:
+Relationships are directed from source to target, and `incoming` selects which direction to traverse. For a `placed_by` relationship from `Order` to `Customer`:
 
 ```python
-knowledge_neighbours(type="Order", id="O-9", relationship="placed_by")                      # the customer of the order
-knowledge_neighbours(type="Customer", id="C-1", relationship="placed_by", incoming=True)    # the orders of the customer
+knowledge_neighbours(type="Order", id="O-9", relationship="placed_by")                      # customer of the order
+knowledge_neighbours(type="Customer", id="C-1", relationship="placed_by", incoming=True)    # orders of the customer
 ```
 
-| Tool | What comes back |
+| Tool | Result shape |
 |---|---|
-| `knowledge_get` | An entity: `{"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Ada"}}`. A property that is not set is not there. |
-| `knowledge_find`, `knowledge_neighbours` | A list of entities in that form. |
-| `knowledge_search` | A list of `{"entity": {...}, "score": 0.6}`: the share of the text's trigrams that one property has, 1 for the whole text. |
-| `knowledge_types` | `{"types": [...], "relationships": [...], "enumerations": {...}}`, as the ontology has them, of what the role may read. |
+| `knowledge_get` | Entity dict: `{"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Ada"}}`. Unset properties are omitted. |
+| `knowledge_find`, `knowledge_neighbours` | List of entity dicts in the same format. |
+| `knowledge_search` | List of `{"entity": {...}, "score": 0.6}`, where `score` is the fraction of the query text's trigrams present in a text property (`1.0` for an exact substring match). |
+| `knowledge_types` | `{"types": [...], "relationships": [...], "enumerations": {...}}`, formatted as in the ontology and filtered to what the role may read. |
 
-A model is told the arguments by each tool's schema. They are written here for whoever writes a prompt about which relationship to follow, or scripts a model in a test.
+Pydantic AI exposes each tool's parameter schema to the model automatically. The tables above serve prompt authors specifying relationship names and test authors scripting `FunctionModel` stubs.
 
-As a plugin, in a deployment file:
+In a deployment file, attach the tools via the `knowledge-tools` plugin:
 
 ```yaml
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Refund/support]        # the roles that get the tools
+    roles: [Refund/support]        # protocol-qualified roles that receive the toolset
 ```
 
-The plugin offers the tools to those roles, and the agent of each is made with them ([runtime.md](runtime.md)). The entry of the agent names no tools.
+The plugin offers the toolset to each listed role, and the runtime constructs each role's agent with those toolsets ([runtime.md](runtime.md)). The agent's own plugin entry does not list tools.
 
-**Each tool here reads.** An agent changes the knowledge base by the one message that its turn sends, and by nothing else: the protocol's enactment is what causes a write. So there is no knowledge tool that writes, and the two-phase rule of the harness stands: while the model works it reads the knowledge base, and then its answer is decoded as one message that the engine allows.
+**Every knowledge tool is strictly read-only.** Agents mutate the knowledge base only by sending protocol messages through the log, which the bridge then projects into the knowledge base. This preserves the harness's two-stage invariant: during Work the model reads the knowledge base, and during Decide its output is constrained to a single protocol message validated by the engine.
 
-**The rule is about the knowledge base, not about every tool.** Richard, 2026-12-05: "the 2-phase thing guards the write-model read-model separation for the protocol and knowledge base interaction. It doesn't preclude skills which have side effects outside of that context." A tool that acts outside the knowledge base, on the files of a workspace or in a shell, comes from an MCP server, and that server confines it.
+**This read-only rule applies to the knowledge base, not to all external tools.** The two-phase turn guards write-model/read-model separation between the protocol and the knowledge base; it does not preclude tools with side effects outside that context. Tools acting outside the knowledge base—such as workspace file edits or shell commands—are provided by MCP servers, which enforce their own sandboxing ([mcp.md](mcp.md)).
 
-## It is a surface
+## Architecture: an in-process surface
 
-`tinderbox.tools` is the second surface over the knowledge service; the first is HTTP. It is a way in for an agent in the same process, and it decides nothing: what a role may read is the gate's and the service's to say, and a tool only asks.
+`tinderbox.tools` is the second surface over `KnowledgeService` (the first is HTTP). It gives in-process agents access to the service without making authorization decisions of its own: the gate and `KnowledgeService` enforce all permissions.
 
-| Step of a call | Who |
+| Call step | Component |
 |---|---|
-| Which role is this call made as? | The tools: the role of the turn, `Protocol/role`, from what the harness hands a tool. |
-| What may that role read now? | The service, which asks the gate at each call. |
-| The read | `GatedKnowledge`, then the knowledge base. |
-| What the model is told | The tools: a result, a failed call, or a call to try again. |
+| Resolve caller role | `KnowledgeTools.role(ctx)` reads `Protocol/role` from `ctx.deps` (`TurnContext`). |
+| Resolve current role scopes | `KnowledgeTools.scoped_knowledge(ctx)` calls `KnowledgeService.for_role()`, which queries the gate on every call and returns a `GatedKnowledge` view. |
+| Execute the read | `GatedKnowledge` checks scopes and delegates to `KnowledgeBase`. |
+| Translate errors for the model | `KnowledgeTools.run_read()` returns the result or raises `ToolFailed` / `ModelRetry`. |
 
-The tools are made once and serve every turn and every role of the protocol.
+A single `KnowledgeTools` instance can be shared across every turn and every role in a deployment. Subclasses can override `role`, `scoped_knowledge`, or `run_read`.
 
-## As a plugin
+## Plugin configuration
 
-`knowledge-tools` is `tinderbox.tools.KnowledgeToolsFor`. It needs the knowledge service and the runtime's `Toolsets`, and it is where the two services meet: neither knows the other.
+The `knowledge-tools` entry point maps to `tinderbox.tools:KnowledgeToolsPlugin` with configuration model `KnowledgeToolsConfig`. It declares `needs = (KnowledgeService, Toolsets)`, bridging the two services without either importing the other.
 
-| Setting | |
+| Field | Description |
 |---|---|
-| `roles` | The roles that get the tools, each by the name of its protocol. It must be given. |
-| `prefix`, `descriptions`, `limit` | As `KnowledgeTools` takes them. |
+| `roles` | Required list of protocol-qualified role names (`Protocol/role`) that receive the toolset. |
+| `prefix` | Prefix prepended to tool names (default `"knowledge_"`). |
+| `descriptions` | Optional mapping overriding entries in `DESCRIPTIONS` (`types`, `get`, `find`, `search`, `neighbours`). |
+| `limit` | Default maximum number of entities returned by `knowledge_find` when the model omits a limit (default `20`). |
 
-Each role must be one of the runtime's and one that the gate has. The first is the runtime's to refuse. For the second, the plugin asks the knowledge service for the scopes of each role when it is mounted, and a role that the gate does not have is the service's error then, `RoleGone`. So a deployment whose protocol was not loaded into the gate does not start. Load it first: `python -m tinderbox.service load DIR document.json`.
+Every configured role must exist in both the runtime and the gate. `Toolsets.offer` rejects unknown runtime roles; `KnowledgeToolsPlugin.mount` then calls `service.scopes(role)` for each role so any role missing from the gate fails startup immediately with `RoleRemovedError`. Load protocol definitions into the gate before starting the deployment: `python -m tinderbox.service load DIR document.json`.
 
-A role that the gate has and that was granted nothing gets the tools, and each call is refused. That is a grant away from working, and the model is told at each call.
+A role registered in the gate with zero grants still mounts successfully and receives the toolset; every read call returns a permission denial to the model until grants are added.
 
-## What the model is told when a read does not go through
+## Error handling for the model
 
-| What happened | The model sees | By |
+`KnowledgeTools.run_read` translates service and query exceptions into Pydantic AI tool responses:
+
+| Condition | Model-visible error | Mechanism |
 |---|---|---|
-| The role may not read the type, or the role is gone | A failed call with the reason: `no scope lets a caller read Ticket: it takes Ticket:read`. It need not try again. | Pydantic AI's `ToolFailed` |
-| The entity is not there | A failed call: `there is no Order 'O-9'` | `ToolFailed` |
-| The query is not in the syntax, the type has no such property, or a search has fewer than three characters | What is wrong, and a request to call again | Pydantic AI's `ModelRetry` |
+| Missing scope (`PermissionDeniedError`) or removed role (`RoleRemovedError`) | Non-retryable tool failure carrying the service reason (e.g. `no scope lets a caller read Ticket: it takes Ticket:read`). | Pydantic AI `ToolFailed` |
+| Missing entity (`NotFoundError`) | Non-retryable tool failure (e.g. `there is no Order 'O-9'`). | Pydantic AI `ToolFailed` |
+| Invalid PostgREST query syntax, unknown property, or search text shorter than three characters (`ValueError`) | Error description prompting the model to fix its arguments and call again. | Pydantic AI `ModelRetry` |
 
 ## Rules
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| TOOL-1 | There are five tools, and each one reads: after every tool was called, the knowledge base is as it was. Each tool says what it is and what each of its arguments is. |
-| TOOL-2 | Each tool gives what the knowledge base has: an entity, a list by conditions and order, a search of one type or of all, the neighbours in either direction. With no limit named, a list gives as many as the tools were made with. |
-| TOOL-3 | A call is answered through the scopes of the turn's role, as they are then. The same tools serve another role with that role's scopes; a grant that is taken is gone from the next call; a role that is gone is told so. |
-| TOOL-4 | What may not be read and what is not there is a failed call that the model sees. A query that does not fit is tried again, with what is wrong. A type that there is not is refused like one that may not be read. |
-| TOOL-5 | The types are the ones that the role may read. A relationship is named when both of its ends may be read, and an enumeration when a readable type uses it. |
-| TOOL-6 | The names of the tools and what the model is told of each are the deployment's: `prefix=` and `descriptions=`. A description for a tool that there is not is refused. |
-| TOOL-7 | A subclass says which role a call is made as. |
-| TOOL-8 | In the agent harness the model reads while it works, is told what it may not read, and then decides. The decision still shows the tools, closed. |
-| TOOL-9 | The plugin offers one toolset, over the knowledge service of the deployment and with the settings of its entry, to each role that the entry names and to no other, until it is unmounted. A role that the runtime does not have, a role that the gate does not have, and a description of a tool that there is not each fail the plugin: under a strict start they start nothing. |
-| TOOL-10 | The example deployment, `examples/returns-desk/tinderbox.yml`, runs the returns desk to its end with a model of the tests at support: the agent reads the types that its role may read and the shop's policy with the tools that were offered to its role, is told what it may not read, and decides. The run ends by itself when each return is done. |
+| TOOL-1 | There are five tools (`knowledge_types`, `knowledge_get`, `knowledge_find`, `knowledge_search`, `knowledge_neighbours`), and all five are strictly read-only: calling every tool leaves the knowledge base unchanged. Every tool exposes a description for itself and each of its arguments. |
+| TOOL-2 | Each tool returns the knowledge base data accurately: single entity lookup, filtered/ordered lists, scoped or global text search, and outgoing or incoming neighbours. When `knowledge_find` receives no explicit limit, it returns at most the toolset's configured `limit`. |
+| TOOL-3 | Every call executes under the active turn role's current gate scopes via `KnowledgeService.for_role()`. One `KnowledgeTools` instance serves multiple roles with their respective scopes; revoking a grant takes effect on the very next call; a removed role receives `RoleRemovedError` as a tool failure. |
+| TOOL-4 | `PermissionDeniedError`, `RoleRemovedError`, and `NotFoundError` are surfaced to the model as `ToolFailed`. Malformed or invalid queries (`ValueError`) raise `ModelRetry` with the reason. Querying a non-existent entity type is denied identically to an unauthorized type. |
+| TOOL-5 | `knowledge_types` returns only entity types the role may read, relationships whose source and target types are both readable, and enumerations referenced by at least one readable type. |
+| TOOL-6 | Deployments customize tool names and descriptions via `prefix=` and `descriptions=`. Passing a description key for a non-existent tool raises `ValueError`. |
+| TOOL-7 | Subclasses can override `KnowledgeTools.role` to control which role identity a call executes as. |
+| TOOL-8 | Inside `AgentActor`, the model reads with `KnowledgeTools` during Work, receives tool failures when denied, and then runs Decide with the same tools listed and closed by `ClosedToolset`. |
+| TOOL-9 | `KnowledgeToolsPlugin` offers one `KnowledgeTools` instance backed by the deployment's `KnowledgeService` and entry configuration to each configured role (and no others) until unmounted. An unknown runtime role, an unregistered gate role (`RoleRemovedError`), or an unknown description key fails plugin mount (and halts startup under `--strict`). |
+| TOOL-10 | The example deployment `examples/returns-desk/tinderbox.yml` runs the returns desk to completion with a test model at `support`: the agent inspects readable types and shop policy through the offered tools, receives permission failures for unreadable types, decides, and exits cleanly once every return finishes. |
 
-## A run against a model
+## Manual model run
 
-By hand, 2026-12-03, on the endpoint that Richard allowed for such runs; no test reaches a model. `examples/returns-desk/agent_desk.py --knowledge DIR` makes a knowledge base with an order for each return and the shop's policy, grants `Refund/support` the scopes to read both, and gives the model these tools in place of the two functions.
+Tested manually on 2026-12-03 against a local model endpoint (no automated test calls it). `examples/returns-desk/agent_desk.py --knowledge DIR` populates a knowledge base with orders and the shop's return policy, grants `Refund/support` read scopes for both, and equips the agent with `KnowledgeTools` instead of the custom Python tool functions:
 
-| | |
+| Metric | Result |
 |---|---|
-| Returns | 4, each ended; the command ended with 0 |
-| Tool calls | 25: `knowledge_types` 7, `knowledge_get` 14, `knowledge_find` 3, `knowledge_search` 1 |
-| What the model did first | Called `knowledge_types`, then read the policy `returns` and the order by its id |
-| The one refund over 200.00 | Escalated to finance, with the price of the order as the knowledge base has it |
+| Returns | 4 of 4 completed; process exited with code 0 |
+| Tool calls | 25 total: `knowledge_types` (7), `knowledge_get` (14), `knowledge_find` (3), `knowledge_search` (1) |
+| First action | Called `knowledge_types`, then fetched the `returns` policy and the relevant order by ID |
+| Order over 200.00 | Escalated to finance using the order price read from the knowledge base |
 
-One run of one model. It shows that the descriptions are enough for that model to find its way; it does not show how often.
+This single run shows that the default tool descriptions were sufficient for that model to discover the schema and retrieve the needed entities, without measuring consistency across models or runs.
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| A package of its own, `tinderbox.tools`, as a surface. | It needs the actors' turn, the knowledge service and Pydantic AI together. No piece may hold that: the knowledge base knows no agent, and the actors know no knowledge base. |
-| The role is read from the turn at each call. | One set of tools serves every role, and a model cannot name its own role. The cost: the tools read the form of the actors' turn. |
-| The scopes are asked at each call, not once for a turn. | A grant that is taken is gone at once. The cost: one read of the gate's store for each call. |
-| A refusal is told to the model, and does not end the turn. | The model can go on with what it may read. A turn that ended at each refusal would fail for a model that only looked around. |
-| `ToolFailed` for what will not change, `ModelRetry` for what the model can put right. | They are Pydantic AI's own two answers, and a failed call does not use up the model's retries. |
-| Lists are asked for in PostgREST's syntax, as a mapping of text. | It is the syntax that the knowledge base already answers, and models have seen it. The description gives the operators. |
-| What the model is told of a tool is replaced by `descriptions=`; what it is told of an argument is in the method's docstring. | The first is the text that a deployment most wants to change. The cost: an argument's text is changed by a subclass. |
-| A list gives twenty entities when the model names no limit. | A model's context is small beside a list of a hundred. |
-| No tool lists links by their type alone. | `knowledge_neighbours` answers what an agent asks. |
-| The plugin names roles, and an agent's entry names no tools. | Tools are offered to roles through the runtime's `Toolsets`, so what brings tools knows no agent. The cost: to see what an agent has, you read the tools' entry. |
-| The plugin asks the knowledge service for each role's scopes at mount, and does not refuse anything itself. | A role that the gate does not have is a deployment set up wrong, and the service's own error says so before anything starts. The surface still decides nothing. |
+| Dedicated surface package `tinderbox.tools`. | Bridges `TurnContext`, `KnowledgeService`, and Pydantic AI without coupling `tinderbox.knowledge` to agents or `tinderbox.actors` to the knowledge base. |
+| Role identity is read from `TurnContext` on every call. | Allows one shared toolset across all roles and prevents the model from choosing its own caller role. Trade-off: `tinderbox.tools` depends on `TurnContext`'s shape. |
+| Scopes are queried from the gate on every call rather than cached per turn. | Revoked grants take effect immediately. Trade-off: one gate store read per tool call. |
+| Denials and missing entities return `ToolFailed` instead of aborting the turn. | Lets the model continue with the data it is allowed to read instead of failing a turn whenever an agent explores available types. |
+| `ToolFailed` for permanent failures; `ModelRetry` for fixable query errors. | Matches Pydantic AI's distinction so non-retryable permission or lookup errors do not consume model retry budgets. |
+| PostgREST query syntax as a string-to-string dict for `knowledge_find`. | Reuses the knowledge base's existing query parser and a syntax LLMs already recognize; the tool description documents supported operators. |
+| Tool-level descriptions are overridden via `descriptions=`; argument descriptions come from method docstrings. | Covers the most common deployment customization directly. Trade-off: changing argument text requires subclassing `KnowledgeTools`. |
+| Default `knowledge_find` limit of 20 entities. | Avoids flooding model context windows when the model omits a limit. |
+| No standalone link-listing tool. | `knowledge_neighbours` directly answers the entity-centric traversal questions agents ask. |
+| Roles are configured on `knowledge-tools`, not on each agent entry. | Tools register via `runtime.Toolsets`, keeping tool plugins independent of specific actor plugins. Trade-off: inspecting an agent's tools requires reading the tool plugin entries. |
+| Plugin checks each role's scopes via `KnowledgeService` during `mount`. | Catches missing gate registrations at startup using the service's own `RoleRemovedError` while keeping authorization logic inside the service. |
 
 ## Known limits
 
-- **A whole type, not one's own data.** The tools give a role every entity of a type that it may read. An agent that should see only the order of its own return sees every order. Parked by Richard.
-- **Nothing ties a read to a turn afterwards.** What an agent read before it decided is in the conversation, and in no record that is kept.
-- **The plugin asks the gate once, when it is mounted.** A role that is taken from the gate later still has the tools, and is told at each call that it is gone.
-- **The model's own role cannot be widened by a tool,** and cannot be narrowed either: a tool has no argument for it.
-- **One run against one model.**
+- **Type-level scoping only (no row-level isolation).** A role granted read access to an entity type can read every entity of that type (e.g. every order, not just the order for the current return). Row-level scoping is deferred.
+- **Reads are not recorded as provenance outside the conversation.** What an agent read appears in its trajectory/conversation history, not in a dedicated audit link to the resulting log entry.
+- **Gate registration is checked only at mount time.** If a role is removed from the gate later, the plugin stays mounted and subsequent tool calls fail with `RoleRemovedError`.
+- **No role widening or narrowing per call.** Tools expose no argument for overriding the turn's role.
+- **Verified manually on only one model.**

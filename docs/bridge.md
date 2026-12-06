@@ -1,23 +1,21 @@
 # The bridge
 
-It follows the host's log and writes the facts of each message to the knowledge base. It is the last piece of the first picture: what happens in a protocol becomes something that an agent can read.
+The bridge (`tinderbox.bridge`) tails the host's log and projects facts from sent protocol messages into the knowledge base, making protocol outcomes readable by agents.
 
-**Status, 2026-12-03:** built on Richard's word ("Build it"), after the shape was shown and he had taken Claude's lean for both of its open questions. Richard has not reviewed the rules.
+## Purpose
 
-## What it is for
-
-Until this, the knowledge base had only what an operator put there. A role's record has what that role sent and received in one enactment; nothing told an agent what became of another return of the same order. Now:
+Without the bridge, the knowledge base contains only data written directly by operators. A role's local record shows only what that role sent and received in a single enactment; nothing lets an agent query the outcome of another return for the same order. With the bridge configured:
 
 ```yaml
 - id: bridge
   name: bridge
   config:
-    as: bridge                        # the role that it writes as
+    as: bridge                        # role identity used to write through the gate
     facts:
-      Refund:                         # a protocol, by its name
-        RequestReturn:                # a message
+      Refund:                         # protocol name
+        RequestReturn:                # message name
           - entity: Return
-            id: returnId              # the identity, from a parameter of the message
+            id: returnId              # entity identity from a message parameter
             set: {item: item, reason: reason}
           - link: of_order
             from: {Return: returnId}
@@ -28,7 +26,7 @@ Until this, the knowledge base had only what an operator put there. A role's rec
           - {entity: Return, id: returnId, set: {settlement: settlement}}
 ```
 
-After a return was approved and refunded, the knowledge base has:
+After a return is approved and refunded, the knowledge base contains:
 
 ```json
 {"type": "Return", "id": "R-1",
@@ -36,146 +34,149 @@ After a return was approved and refunded, the knowledge base has:
                 "decision": "approved", "label": "DHL-RET-R-1", "settlement": "refunded"}}
 ```
 
-and a link `of_order` from it to `Order` `O-1`. An agent reads it with the knowledge tools, as its role may ([tools.md](tools.md)).
+along with an `of_order` link from `Return` `R-1` to `Order` `O-1`. Agents read these entities and links through the knowledge tools under their role's scopes ([tools.md](tools.md)).
 
-## Which facts a message makes
+## Declaring message facts
 
-Richard, 2026-12-03, took Claude's lean: the deployment says it, by protocol and message, in the deployment file. It is not in the protocol, so flint-lang is not touched, and the ontology stays the deployment's.
+Message-to-fact mappings are declared in the deployment file, keyed by protocol and message name (`Facts.from_mapping`). Keeping fact mappings in the deployment leaves flint-lang protocols untouched and keeps the ontology deployment-specific.
 
-| Line | What it does |
+| Fact type | Model | Behavior |
+|---|---|---|
+| `entity`, `id`, `set` | `EntityFact` | Creates the entity with the given type and identity if it does not exist, and merges each property in `set` from the named message parameter without erasing other existing properties. |
+| `link`, `from`, `to` | `LinkFact` | Adds a directed link of type `link` between two existing entities, each specified as `{EntityType: parameter_name}`. Both endpoints must exist. |
+
+**Fact values come strictly from message parameters, never literal constants.** A Flint protocol binds each message parameter at most once per enactment. Because every projected property value comes from a bound parameter, re-applying an entry or applying entries out of order produces the exact same knowledge base state. Literal constants (such as `status: approved`) are disallowed because two messages setting the same property to different constants would depend on application order.
+
+**Startup validation (`Facts.validate`):** before the bridge runs, `Bridge.check()` calls `Facts.validate(protocols, ontology)` and raises `InvalidFactsError` if any declaration is invalid: an unknown protocol or message, a parameter not bound by the message (e.g. `NIL`-adorned), an unknown entity type or property, an identity property duplicated inside `set`, or a relationship that does not connect the declared source and target entity types.
+
+**Programmatic customization:** `Facts.for_message(protocol, message)` looks up the declared facts for a message, and `Bridge.changes(entry, ontology)` converts a log entry into `Change` operations (`Merge` and `Join`). A deployment needing derived values (such as combining two parameters) can subclass `Bridge`, override `changes`, and return custom `Change` objects; the knowledge base still validates every write against the ontology.
+
+## Log consumption and marks
+
+| Aspect | Behavior |
 |---|---|
-| `entity`, `id`, `set` | The entity of that type and identity is made when it is not there, and each property under `set` gets the value of its parameter. What the entity had stays. |
-| `link`, `from`, `to` | The link of that type is added between two entities, each named by its type and the parameter of its identity. Both must be there. |
+| Eligible entries | Only entries recording a **sent** message (`form == FORM` and `kind == SENT`) for a configured protocol produce facts. Receipt entries, parked/released turn entries, and unconfigured protocols/messages are skipped so each message produces its facts once. |
+| Parameter lookup | Parameters are collected from the message's `keys`, `in`, and `out` mappings. |
+| Atomic commit | Each entry's changes and the updated cursor mark are committed in a single knowledge-base transaction (`KnowledgeBase.apply(..., mark=...)`). |
+| No-op entries | Entries that produce no facts advance the cursor in memory and flush on the next write or at the end of the batch. |
+| Graceful shutdown | When `stop()` is called, `run()` drains every entry currently in the log before exiting so a stopping deployment leaves all sent messages projected. |
 
-**A value is a parameter of the message, never a constant.** A message binds each of its parameters once in an enactment. So a fact that is written twice, or late, is the same fact, and the order in which entries are applied does not change what the knowledge base ends with. That is why there is no line like `status: approved`: two messages that set one property to two constants would depend on their order.
-
-**What is checked when the bridge is made,** so that a deployment set up wrong does not start (`BadFacts`): the protocol and the message are there; each parameter is one that the message binds, not one that it leaves unbound; the entity type and each property are the ontology's; the identity is given by `id` and not set a second time; the relationship joins those two types.
-
-**In code.** The step from an entry to changes is one method, `Bridge.changes(entry, ontology)`. The lines above are its default. A deployment that needs more, a value made from two parameters, say, writes a subclass, and what it gives is held to the ontology like any write.
-
-## What it does with the log
-
-| | |
-|---|---|
-| Which entries make facts | The entry of a message that a role **sent**. The entry of its receipt does not, nor a parked or a released turn: each message makes its facts once. |
-| Which values | The parameters of the message: its keys, what it read, what it supplied. |
-| One write | The changes of an entry and the place after it, together. |
-| Entries that make no fact | They move the place, which is written with the next write, or at the end of what was read. |
-| When it is stopped | It first comes to the end of the log: a deployment that stops leaves the facts of each message that was sent. |
-
-**The mark.** How far the bridge has come is a document in the knowledge base, under a name, written in the same step as the facts:
+**Cursor persistence (the mark).** The bridge persists its position as a JSON document in the knowledge base under a configured mark name (default `"host-log"`), committed atomically alongside each entry's facts:
 
 ```json
-{"offset": 9336, "digest": "…", "set_aside": [{"offset": 412, "error": "NotFound", "why": "there is no Order 'O-9'"}]}
+{"offset": 9336, "digest": "…", "set_aside": [{"offset": 412, "error": "NotFoundError", "why": "there is no Order 'O-9'"}]}
 ```
 
-The bridge reads it at each start. The knowledge store keeps it and does not read it: it does not know that the number is an offset, or that there is a log ([knowledge.md](knowledge.md)). The log knows nothing of the bridge. This is what Richard asked for of every reader of the log: "each store keeps its own offset and the log knows nothing about it". `digest` is of the entry before the offset; a mark whose log ends before it, or has another entry there, is `MarkDoesNotFit`, and the bridge does not start.
+On startup, the bridge loads its mark and verifies that `digest` matches the canonical SHA-256 digest of the log entry at `offset - 1`. Each store keeps its own offset: the knowledge store persists the mark as opaque JSON with no awareness of logs or offsets ([knowledge.md](knowledge.md)), and the log knows nothing about the bridge. If the log ends before `offset` or has a different entry at `offset - 1`, startup raises `MarkMismatchError` and refuses to run.
 
-## An entry that cannot be applied
+## Handling rejected entries
 
-Richard took Claude's lean here too: it is set aside, and the stream goes on.
+Entries that fail to apply are set aside rather than halting the stream.
 
-| | |
+| Aspect | Behavior |
 |---|---|
-| What cannot be applied | What the knowledge base refuses: a value that the ontology does not take, a link to an entity that is not there, a scope that the bridge's role lacks. |
-| What happens | Its offset, the name of the error and what the error says are kept in the mark. A line is written at the level of an error: `NOT APPLIED the entry at offset 412 (NotFound: there is no Order 'O-9')`. |
-| Later entries | Applied as usual. A later fact of the same entity may then be set aside as well, when the entity was not made. |
-| Tried again | At each start, and by `bridge.retry()`, the earliest first. What goes through leaves the list. An operator has it done over HTTP: `POST /consumers/{name}/retry`. |
-| Any other error | A fault: a store that cannot be written. It ends the run. Under the kernel the bridge's plugin is then `failed`, and the deployment stops when it runs with `--strict` or under a supervisor with `give_up: stop`. |
+| Set-aside errors (`NOT_APPLIED`) | Non-fatal knowledge-base rejections: `SchemaViolationError` (and other `ValueError`s), `NotFoundError` (and other `LookupError`s, such as linking to a missing entity), and `PermissionDeniedError` / `RoleRemovedError` (`PermissionError`). |
+| Recording a failure | The bridge records `SetAside(offset, error_class_name, message)` in the mark, advances past the entry, and invokes `Bridge.on_set_aside(entry, error)` (which logs an `ERROR` line by default: `NOT APPLIED the entry at offset 412 (NotFoundError: there is no Order 'O-9'): it is set aside, and tried again at the next start`). |
+| Subsequent entries | Processing continues normally. Later facts targeting an entity that failed to be created may also be set aside until the earlier entry succeeds. |
+| Retries | Set-aside entries are retried earliest-first on every startup and whenever `Bridge.retry()` is called. Entries that succeed are removed from `set_aside`. Operators can trigger retries via `OperatorClient.retry` or `POST /consumers/{name}/retry`. |
+| Fatal errors | Any exception outside `NOT_APPLIED` (such as a storage I/O failure) terminates `run()`. Under Firebox, the plugin enters the `failed` state, stopping the deployment under `--strict` or a supervisor with `give_up: stop`. |
 
-## The consistency model
+## Consistency model
 
-**The dispatcher does not wait for the bridge.** Both follow the log, and neither knows the other. So an agent can be asked before the facts of the entry that caused its turn are written. Its own record is complete; what can lag is what it reads of other roles and other enactments. A missing fact never changes what a role may send; it can change which message an agent picks.
+**The dispatcher does not wait for the bridge.** Both tail the host log independently without coordinating. Consequently, an agent can be dispatched before the bridge has projected the facts of the log entry that triggered its turn. The agent's own role record is always up to date; only cross-role or cross-enactment facts in the knowledge base may lag. A lagging projection never alters which messages a role is legally permitted to send, though it can influence which message an agent chooses.
 
-This has a decision record, at Richard's word, with the strengthening that was left out: [0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md).
+See ADR [0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md) for the full decision record and the stronger-consistency options deferred.
 
-## Through the gate
+## Gate authorization (`GatedBridge`)
 
-As a plugin the bridge writes through the gate of the knowledge service, as the role that its entry names under `as`, `bridge` when it names none. The role need be no role of a protocol. The operator grants it what its facts take:
+When mounted as a plugin, `BridgePlugin` constructs a `GatedBridge` that writes through `KnowledgeService.for_role(role)` as the role configured under `as` (default `"bridge"`). This role does not need to belong to any protocol. Operators grant the scopes required by its declared facts and mark:
 
 ```bash
-python -m tinderbox.service grant kb bridge Return:write     # to make and add to a return
-python -m tinderbox.service grant kb bridge Order:read       # to link a return to its order
+python -m tinderbox.service grant kb bridge Return:write     # create/merge Return entities
+python -m tinderbox.service grant kb bridge Order:read       # link Return entities to Order targets
 python -m tinderbox.service grant kb bridge knowledge.marks:read
-python -m tinderbox.service grant kb bridge knowledge.marks:write      # to keep its place
+python -m tinderbox.service grant kb bridge knowledge.marks:write      # persist cursor mark
 ```
 
-A role that lacks one is the service's refusal when the plugin is mounted: the plugin is failed, and a strict start starts nothing ([plugins.md](plugins.md), "A wrong deployment"). The scopes are asked for each batch, so a grant that is taken is gone from the next write, and the entry is set aside.
+During `BridgePlugin.mount`, `GatedBridge.check()` validates both the fact mappings (`InvalidFactsError`) and every required scope (`PermissionDeniedError`): `knowledge.marks:read`, `knowledge.marks:write`, `write` on every mutated entity type (and link source type), and `read` on every link target type. Any missing scope fails plugin mount (and halts startup under `--strict`; see [plugins.md](plugins.md), "A wrong deployment"). During `run()`, `GatedBridge.get_knowledge()` re-fetches scopes from `KnowledgeService.for_role()` on each batch, so revoking a grant takes effect on the next batch and causes rejected writes to be set aside.
 
-`marks` is the service's own noun, like `grants`. A `*` for the noun is every entity type and does not reach it: whoever may write every type may not for that move the bridge's place.
+`knowledge.marks` is a service-owned noun (like `gate.grants`). Entity-type wildcards such as `*:write` never match owned nouns, so a principal granted write access to all entity types cannot alter a bridge's cursor mark.
 
-## The classes
+## Classes and plugin API
 
 ```python
 class Bridge:
     def __init__(self, log, knowledge, protocols, facts, *, name="host-log", idle=0.5, batch=100)
-    async def seen(self) -> Knowledge                      # a step: the knowledge base for a batch
-    def changes(self, entry, ontology) -> list[Change]     # a step: the changes of an entry
-    def aside(self, kept, error) -> None                   # a step: an entry was set aside
-    async def run(self) -> None                            # from its mark, until stop
-    def stop(self) -> None
-    async def position(self) -> Position                   # the offset, the digest, what is set aside
-    async def retry(self) -> list[int]                     # the offsets that went through this time
-    async def rewind(self, offset=0) -> None               # apply again from there
+    async def get_knowledge(self) -> Knowledge             # hook: Knowledge handle for the current batch
+    def changes(self, entry, ontology) -> list[Change]     # hook: map one log entry to KB changes
+    def on_set_aside(self, entry, error) -> None           # hook: called when an entry is set aside
+    async def check(self) -> None                          # validate facts (and scopes in GatedBridge)
+    async def run(self) -> None                            # tail from persisted mark until stop()
+    def stop(self) -> None                                 # drain tail and exit run()
+    async def position(self) -> Position                   # persisted offset, digest, and set_aside
+    async def retry(self) -> list[int]                     # retry set-aside entries; return applied offsets
+    async def rewind(self, offset=0) -> None               # reset cursor to offset and replay from there
 ```
 
-| Plugin | Class | Needs | Provides | Settings |
+| Plugin | Class | Needs | Provides | Config fields (`BridgeConfig`) |
 |---|---|---|---|---|
-| `bridge` | `tinderbox.bridge.BridgePlugin` | `Log`, `Runtime`, `KnowledgeService` | `Bridge` | `as`, `facts`, `mark` |
+| `bridge` | `tinderbox.bridge:BridgePlugin` | `Log`, `Runtime`, `KnowledgeService` | `Bridge` | `as` (`role`), `facts`, `mark` |
 
-**A rewind** puts the bridge at an offset of the log, and each entry from there on is applied again. It is for a deployment whose facts were changed: a bridge with new facts goes on from its mark, and what is before the mark stays as it was until the bridge is put at the start.
+`GatedBridge(log, service, role, protocols, facts, **more)` subclasses `Bridge` to resolve a role-scoped `GatedKnowledge` view per batch via `get_knowledge()` and verify required scopes in `check()`. `BridgePlugin.bridge(log, service, protocols)` can be overridden in subclasses to return a custom `Bridge` or `GatedBridge` subclass.
 
-**Two bridges** on one knowledge base have two marks, each under its name (`mark`).
+**Rewinding.** Calling `rewind(offset)` repositions the bridge to `offset` (verifying `0 <= offset <= log.end()`) so every entry from `offset` onward is re-applied. Use this after updating a deployment's fact mappings: a restarted bridge otherwise resumes from its existing mark and leaves prior entries untouched.
 
-**To an operator it is a consumer of the log.** The plugin attaches the bridge to the runtime by the id of its entry, until it is unmounted. An operator of the runtime then sees how far it has come and what it set aside, and has it retry and rewind while the deployment runs: `GET /consumers`, `POST /consumers/{name}/retry`, `POST /consumers/{name}/rewind` ([runtime.md](runtime.md), "The consumers of the log").
+**Multiple bridges.** Two bridges writing to the same knowledge base maintain independent cursors by configuring distinct `mark` names.
 
-It is a **surface**, as the tools are: it is where the runtime's log and the knowledge service meet. It decides nothing: which facts a message makes is the deployment's to say, and whether they are written is the knowledge service's.
+**Operator visibility.** `BridgePlugin` attaches the bridge to `Runtime` as a log consumer under its plugin entry ID until unmounted. Operators inspect progress and set-aside entries and trigger retries or rewinds programmatically via `OperatorClient.consumers()`, `OperatorClient.retry()`, and `OperatorClient.rewind()`, or over HTTP via `GET /consumers`, `POST /consumers/{name}/retry`, and `POST /consumers/{name}/rewind` ([runtime.md](runtime.md), "The consumers of the log").
 
-## What the knowledge piece got
+Like `tinderbox.tools`, `tinderbox.bridge` is a **surface** connecting the runtime log and `KnowledgeService` without owning policy: the deployment declares which facts to project, and `KnowledgeService` enforces schema and authorization.
 
-| | |
+## Supporting additions to `tinderbox.knowledge`
+
+| Addition | Description |
 |---|---|
-| A mark | `KnowledgeBase.apply(changes, mark=(name, document))` keeps a JSON document under a name in the same step as the changes, and `mark(name)` gives it back. The store has a table for it. The file form of the SQLite store is 3: a knowledge base of form 2 is refused and is made again. |
-| A merge | `Merge(type, properties)`, the change `{"op": "merge"}`: set some properties of an entity, which is made when it is not there. `Put` puts each property in the place of what was there, and `Patch` needs the entity to be there. It is a change like the others, also over HTTP in a batch. |
+| Marks | `KnowledgeBase.apply(changes, mark=(name, document))` stores a JSON document atomically with a batch of changes, and `KnowledgeBase.mark(name)` retrieves it. Backed by a dedicated SQLite table (file format version 3; version 2 files are rejected and must be recreated). |
+| `Merge` change | `Merge(type, properties)` (`{"op": "merge"}`) creates an entity if absent and merges the specified properties without overwriting unrelated properties—unlike `Put` (full replacement) or `Patch` (requires existing entity). Supported in HTTP batch endpoints as well. |
 
 ## Rules
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| FACT-1 | A fact is an entity with its properties, or a link between two. A message that the deployment names nothing for makes no fact. What is neither kind, has another member, or names two entities at one end is refused where the deployment file is read. |
-| FACT-2 | Facts that do not fit the protocols and the ontology are refused: a protocol, a message or a parameter that is not there, a parameter that the message leaves unbound, an entity type, a property or a relationship that the ontology does not have, the identity set a second time. |
-| BRIDGE-1 | The facts of each message are in the knowledge base: each value is the one that its message bound, each return is linked to its order, and the bridge is at the end of the log with a digest of the last entry and nothing set aside. |
-| BRIDGE-2 | A message makes its facts once, from the entry of its send. The entry of its receipt, a parked and a released turn, a message with no facts named, and an entry of a protocol that the bridge was not given make none, and the bridge passes them. |
-| BRIDGE-3 | An entry that is applied again, or late, gives the same facts: the whole log a second time, and the entries in the reverse order. |
-| BRIDGE-4 | An entry that cannot be applied is set aside with its offset and the reason, that is said, and the stream goes on. It is tried again when asked and at each start, the earliest first; what goes through leaves the list. |
-| BRIDGE-5 | A bridge goes on from its mark and reads nothing below the entry before it. The facts and the mark are never apart: a bridge whose write fails, at any of them, leaves exactly the facts of the entries before its mark, and the next comes to the same end. |
-| BRIDGE-6 | A mark that is not of this log is refused: the log ends before it, or has another entry before it. A rewind puts the bridge at a place of this log. |
-| BRIDGE-7 | A rewind applies the log again from an offset: after the facts were changed, each message makes what is named for it now. It keeps what was set aside before the offset and drops what was set aside from it on. It moves a bridge that runs. |
-| BRIDGE-8 | The steps are the deployment's to change: which changes an entry makes, written in code, and what is done when an entry is set aside. Two bridges have two marks. A bridge that is asked to stop first comes to the end of the log. Facts that do not fit are refused when a run begins. |
-| BRIDGE-9 | A deployment writes the facts of its messages through the gate, as the role of its entry. A grant that is taken is gone from the next write, and the entry is set aside in the service's words; granted again and tried again, the facts are there. Started again, it goes on from its mark. The bridge is a consumer of the runtime's log by the id of its entry, until it is unmounted. |
-| BRIDGE-10 | A role that lacks a scope that the facts or the mark take, facts that do not fit, and a deployment with no knowledge service leave the bridge's plugin unmounted: under a strict start they start nothing. A `*` for the noun does not reach the marks. |
+| FACT-1 | A fact is either an `EntityFact` (`entity`, `id`, `set`) or a `LinkFact` (`link`, `from`, `to`). Messages without declared facts produce no changes. Malformed fact entries—neither kind, extra keys, or endpoints naming other than one entity—are rejected during parsing (`Facts.from_mapping`). |
+| FACT-2 | `Facts.validate` raises `InvalidFactsError` for any fact referencing an unknown protocol, message, or parameter; an unbound (`NIL`) parameter; an unknown ontology entity type, property, or relationship; or an entity's identity property repeated inside `set`. |
+| BRIDGE-1 | Every sent message's declared facts appear in the knowledge base with the exact values bound by that message, links connect the expected entities, and the bridge finishes at the log end with the last entry's digest and no set-aside entries. |
+| BRIDGE-2 | Each message produces facts once from its `SENT` entry. Receipt entries, parked/released turn entries, messages without declared facts, and entries from unconfigured protocols produce no facts and are skipped. |
+| BRIDGE-3 | Re-applying entries or applying them out of order—including replaying the entire log or applying entries in reverse order—produces the identical knowledge base state. |
+| BRIDGE-4 | An entry that raises a `NOT_APPLIED` error (`SchemaViolationError`, `NotFoundError`, `PermissionDeniedError`, etc.) is recorded in `set_aside` with its offset and reason, reported via `on_set_aside`, and skipped so later entries proceed. Set-aside entries are retried earliest-first on startup and on `retry()`, leaving the list once applied. |
+| BRIDGE-5 | On restart, the bridge resumes from its persisted mark without re-reading entries earlier than `offset - 1`. Facts and mark updates are atomic: a write failure at any point leaves exactly the facts preceding the persisted mark, and restarting reaches the same final state. |
+| BRIDGE-6 | A mark whose offset exceeds the log end or whose preceding entry digest does not match raises `MarkMismatchError` at startup. `rewind` validates that the target offset lies within the log. |
+| BRIDGE-7 | `rewind(offset)` replays entries from `offset` onward (applying updated fact mappings), retains set-aside entries strictly before `offset`, drops set-aside entries at or after `offset`, and repositions a running bridge safely. |
+| BRIDGE-8 | Subclasses can override `changes` and `on_set_aside`. Multiple bridges maintain independent marks. Calling `stop()` drains remaining log entries before `run()` exits. Invalid facts are rejected before `run()` processes any entries. |
+| BRIDGE-9 | `BridgePlugin` writes through the gate as its configured `as` role (`GatedBridge`). Revoking a grant takes effect on the next batch and sets aside failing entries with the service's `PermissionDeniedError`; restoring the grant and retrying applies them. Restarting resumes from the mark. The bridge is registered as a runtime log consumer under its plugin entry ID until unmounted. |
+| BRIDGE-10 | Missing required scopes (`PermissionDeniedError`), invalid facts (`InvalidFactsError`), or a missing `KnowledgeService` prevent `BridgePlugin` from mounting (halting startup under `--strict`). Entity-type wildcards (`*`) do not match `knowledge.marks`. |
 
-[knowledge.md](knowledge.md) has STORE-10, KB-10 and KB-11 for the mark and the merge, and [server.md](server.md) VIEW-9 for their scopes. TOOL-10 runs the example deployment with its bridge.
+See [knowledge.md](knowledge.md) (STORE-10, KB-10, KB-11) for mark and merge rules, [server.md](server.md) (VIEW-9) for mark scopes, and [tools.md](tools.md) (TOOL-10) for the end-to-end returns-desk deployment using the bridge.
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| **Only parameters, no constants.** | See above: it is what makes "at least once" and "late" safe. The cost: a status that is a word of the deployment's cannot be written; it is read from which properties are there. A subclass can still write one, and then order matters for it. |
-| **An entity line merges, by a new change of the knowledge base.** | The bridge would else read each entity to choose between making and adding, and the two would not be one step. The cost: the knowledge base has one change more. |
-| **It writes as a role of its own.** | "One gate" stays true. Writing as the sender's role would hand the scope to write to every token of that role. |
-| **`marks` is a noun of the service, out of reach of `*`.** | The place of the bridge is not knowledge. Whoever may write every type should not be able to move it by the way. |
-| **The whole entry is set aside, not the one line of it.** | An entry is one write. The cost: a link whose target is missing keeps the entity of the same entry from being made, and then each later fact of that entity is set aside too, until the retry. |
-| **Facts are added and set, never removed.** | It matches the log. A fact that was wrong is put right by the operator. |
-| **A changed mapping is applied by a rewind, and by nothing else.** | Applying again is safe, and when it happens is the operator's to say. The cost: a rewind reads the log from the offset, and there is no command for it yet. |
-| **A stopping bridge comes to the end of the log first.** | A deployment that ends then has the facts of what was sent. The cost: with much left to apply it can take longer than the kernel's grace, and is then cancelled; the rest comes at the next start. |
-| **It is a surface.** | It joins the two services, and a service may not import a service. The word fits loosely: its caller is the log. |
+| **Message parameters only, no literal constants.** | Guarantees idempotent and order-independent projection for retries and replays. Trade-off: deployments cannot write synthetic status strings; callers infer state from which properties are populated (or use a `Bridge` subclass where ordering matters). |
+| **Dedicated `Merge` operation for `EntityFact`.** | Avoids read-modify-write races between checking existence and updating properties, keeping each entry atomic. Trade-off: adds one change type to `tinderbox.knowledge`. |
+| **Writes under its own dedicated role (`as`).** | Preserves the single-gate model without granting write scopes to protocol actor roles. |
+| **`knowledge.marks` is an owned noun excluded from `*`.** | Cursor state is operational metadata rather than domain knowledge, so broad entity write scopes cannot corrupt bridge offsets. |
+| **Entire entry is set aside on failure, not individual facts.** | Each log entry commits in one atomic transaction. Trade-off: a missing link target blocks the same entry's entity creation and can cascade to subsequent updates on that entity until retried. |
+| **Additive facts only (no deletes).** | Mirrors the append-only host log; operators correct erroneous facts directly. |
+| **Mapping changes apply only via explicit `rewind`.** | Replay is safe, and letting operators decide when to re-project avoids unexpected full-log scans on restart. Trade-off: requires reading from the rewind offset and has no standalone CLI subcommand yet. |
+| **Graceful shutdown drains the log tail first.** | Ensures a cleanly stopped deployment has projected every sent message. Trade-off: a large backlog can exceed the kernel's shutdown grace period and be cancelled, with remaining entries applied on next startup. |
+| **Implemented as a surface package.** | Connects `tinderbox.runtime` and `tinderbox.service` without allowing services to import one another. |
 
 ## Known limits
 
-- **An agent can be asked before the facts of the entry that caused its turn are written.** See "The consistency model" and record 0001.
-- **An operator is not told of what is set aside; it asks.** The line in the program's log says it once, and `GET /consumers` whenever it is asked. No command reaches the bridge of a deployment that does not run; a start tries again.
-- **Only messages that a role of this deployment sent make facts.** A message received from another host has no entry of a send here; there is no transport yet.
-- **A fact is one parameter.** Nothing combines two, or changes a value on the way, but a subclass.
-- **The knowledge base is not made from the log alone.** An operator writes to it too, so it cannot be thrown away and made again from the log; what the bridge wrote can, by a rewind.
-- **A knowledge base of the form before this one is refused.** It is made again: `python -m tinderbox.service create`.
+- **Eventual consistency with agent dispatch.** An agent can execute before the bridge projects the triggering log entry (see "Consistency model" and ADR 0001).
+- **Pull-based visibility for set-aside entries.** Failures are logged once via `on_set_aside` and queried on demand through `OperatorClient.consumers()` / `GET /consumers`. No offline CLI inspects or retries a stopped deployment's bridge; restarting retries automatically.
+- **Projects locally sent messages only.** Messages received from remote hosts have no local `SENT` entry (cross-host transport is not yet built).
+- **One-to-one parameter mapping in YAML.** Combining or transforming parameters requires a `Bridge` subclass overriding `changes`.
+- **Knowledge base is not purely log-derived.** Because operators also write directly to the knowledge base, it cannot simply be dropped and rebuilt from the log; only bridge-projected facts can be replayed via `rewind`.
+- **SQLite store format version 3 required.** Pre-bridge version 2 knowledge bases are rejected and must be recreated with `python -m tinderbox.service create`.

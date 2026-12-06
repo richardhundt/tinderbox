@@ -1,95 +1,93 @@
 # Trajectories
 
-What an agent did inside a turn, kept beside the log: each thing that the model was sent and answered, as events of AG-UI, under the name of the turn.
+Trajectories store what an agent did inside a turn alongside the durable log: every prompt, reasoning trace, tool call, tool result, and engine refusal, persisted as AG-UI events keyed by the turn. The decision to keep trajectories separate from the host log is recorded in [record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md).
 
-**Status, 2026-12-04:** built on Richard's word ("Build it, with the retention setting"). The decision that it is not in the log is [record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md). Richard has not reviewed the rules.
+## Purpose
 
-## What it is for
+A task's history has two distinct parts:
 
-A task's history has two parts.
-
-| | The record | The trajectory |
+| Aspect | Protocol record | Agent trajectory |
 |---|---|---|
-| What | What the roles said to each other: each message, and each turn that was parked or released | What an agent did inside one turn before it sent its message: what the model was told and asked, each tool call with its arguments and its result, what the model wrote and thought, each decision that the engine refused |
-| Where | The host's log ([host.md](host.md)) | Here |
-| What is decided from it | Everything: it is the state of the protocol | Nothing |
+| Contents | Inter-role messages, plus parked and released turn entries | Internal agent activity during a turn before sending a message: system and user prompts, tool calls with arguments and results, model text and reasoning, and decisions rejected by the engine |
+| Storage | The host log ([host.md](host.md)) | The trajectory store |
+| Protocol impact | Authoritative: defines protocol state and drives all decisions | None |
 
-Richard, 2026-12-04, asked what defines a task's history: "The `knap` project used the AG-UI features baked into `flint-platform` to get detailed trajectories (tool call, intermediate outputs, etc.)." Without this, a page that shows a task shows "with the worker" for as long as the agent works; in a run by hand that was four minutes and eleven requests.
+Following `knap`'s use of AG-UI events to capture tool calls and intermediate outputs, trajectories expose live and historical agent activity. Without them, a UI showing a task can only display "with the worker" for the entire duration of an agent's work—four minutes and eleven model requests in a manual run.
 
-**It is telemetry.** Richard, 2026-12-04: "This is really closer to telemetry or logging than event sourcing." So:
+**Trajectories are telemetry, not event sourcing.** Accordingly:
 
-- Nothing reads it to decide: no record, no turn, no fact, no scope.
-- What cannot be kept fails no turn (TRAJ-9).
-- It can be pruned, and the file can be deleted while the deployment does not run. What is lost is how a message came to be, never what was said.
-- It keeps everything unless a deployment says for how long: Richard, on the retention, "if this will serve as episodic memory by default it might be desirable to have it retained indefinitely".
+- No component reads trajectories to make protocol decisions: no record, turn, fact, or scope depends on them.
+- Storage or listener failures never fail a turn (`TRAJ-9`).
+- Completed runs can be pruned, and the trajectory file can be deleted while the deployment is stopped. Deleting it loses only how a message was produced, never what was sent.
+- By default, runs are retained indefinitely unless a retention period is configured, supporting future use as episodic memory.
 
-## A turn, a run, an event
+## Turns, runs, and events
 
-| | Is | Named by |
+| Concept | Definition | Identifier |
 |---|---|---|
-| **Turn** | A role's turn in one enactment | The hash of the protocol, the role, and the value of each entry key: what an entry of the log and a parked turn have |
-| **Run** | One ask of a turn. A turn that failed and is asked again has a second run. | A number that the store gives, never twice |
-| **Event** | One of AG-UI's events, as JSON | Its place among all events of the store, never given twice |
+| **Turn** (`TurnName`) | One role's turn in one enactment | Protocol content hash, local role name, and enactment entry-key values (matching host log entries and parked turns) |
+| **Run** (`Run`) | One dispatch attempt for a turn; retrying a failed turn creates a new run | Monotonic run ID assigned by the store, never reused |
+| **Event** (`StoredEvent`) | One JSON-serialized AG-UI event | Monotonic sequence number (`place`) across all events in the store, never reused |
 
-A run begins with `RUN_STARTED` and ends with `RUN_FINISHED` or `RUN_ERROR`; the store makes those three. What is between them the actor of the agent tells:
+Each run begins with `RUN_STARTED` and ends with `RUN_FINISHED` or `RUN_ERROR`; the store synthesizes these three lifecycle events. The agent actor emits the intermediate events:
 
-| AG-UI's event | When |
+| AG-UI event | When emitted |
 |---|---|
-| `STEP_STARTED`, `STEP_FINISHED` | A step of the turn, `work` or `decide`, begins and ends, however it ends |
-| `TEXT_MESSAGE_START`, `_CONTENT`, `_END` | One whole text: `system` for what the model is told in a step, `user` for what it is asked, `assistant` for what it wrote. The decision is the last text of `assistant`: the transaction, as JSON. |
-| `REASONING_START`, `REASONING_MESSAGE_START`, `_CONTENT`, `_END`, `REASONING_END` | What the model thought before an answer, when the model says so |
-| `TOOL_CALL_START`, `_ARGS`, `_END` | A tool that the model calls, with its arguments whole |
-| `TOOL_CALL_RESULT` | What the tool gave, or why its call did not go through |
-| `CUSTOM`, with the name `refused` | A decision that the engine did not accept: `value.why` is what the model was told |
+| `STEP_STARTED`, `STEP_FINISHED` | When a turn step (`work` or `decide`) starts and finishes, regardless of how it terminates |
+| `TEXT_MESSAGE_START`, `_CONTENT`, `_END` | One complete message: `system` for step instructions, `user` for the prompt, `assistant` for the model's output. The final `assistant` message is the decision transaction as JSON. |
+| `REASONING_START`, `REASONING_MESSAGE_START`, `_CONTENT`, `_END`, `REASONING_END` | Model reasoning emitted before an answer, if the model provides thinking parts |
+| `TOOL_CALL_START`, `_ARGS`, `_END` | Each tool invocation with its complete arguments |
+| `TOOL_CALL_RESULT` | The tool's return value or error feedback |
+| `CUSTOM` (`name: "refused"`) | A candidate decision rejected by the engine; `value.why` holds the feedback sent back to the model |
 
-**Nothing is sent letter by letter.** A text is its three events because that is AG-UI's form, and `_CONTENT` has the whole of it. The model is asked as it was before, and not as a stream: Pydantic AI's own event stream would ask every model for a streamed answer, so the run is gone through step by step instead ([actors.md](actors.md), AGENT-15).
+**No token-by-token streaming.** Each text message is emitted as a start/content/end triplet to conform to AG-UI's schema, with the full text in `_CONTENT`. The actor drives Pydantic AI step by step rather than subscribing to Pydantic AI's streaming event API, because streaming would force streaming requests against every model endpoint ([actors.md](actors.md), `AGENT-15`).
 
-**The run is joined to the log by what both have.** When the runtime knows what came of an ask, the run ends with it:
+**Correlating runs with the log.** When a dispatch completes, the runtime emits `DispatchFinished` and the recorder closes the open run with its outcome:
 
 ```json
 {"type": "RUN_FINISHED", "threadId": "sha256:3917…/worker/{\"taskId\":\"T-1\"}", "runId": "7",
  "result": {"cause": 1, "attempt": 1, "offset": 2, "message": "Patch1"}}
 ```
 
-| Member | |
+| Field | Description |
 |---|---|
-| `cause` | The offset of the entry that changed the role's record; `null` for a turn that was there when the deployment began, and for one that the operator released. The message's envelope has the same. |
-| `attempt` | 1, or more for a turn that failed before |
-| `offset`, `message` | Where the message that was sent is in the log, and its name |
-| `refused` | In place of `message`: what the engine said of an answer that it did not accept |
-| `error`, `why`, `again` | For an ask that failed, and then the event is `RUN_ERROR` with `code` and `message`: the name of the error, what it said, and the seconds until the next ask, `null` when the turn is parked |
+| `cause` | Log offset of the entry that triggered the turn, or `null` for turns already enabled at startup or released by an operator. Matches the sent message's envelope. |
+| `attempt` | 1-based dispatch attempt number (greater than 1 on retries). |
+| `offset`, `message` | Log offset and message name of an accepted send. |
+| `refused` | Present instead of `message` if the engine rejected the actor's transaction; contains the engine's rejection outcome. |
+| `error`, `why`, `retry_after` | Present on a failed dispatch, which closes the run with `RUN_ERROR`: `code` is the exception class name (`error`), `message` is the exception text (`why`), and `metadata` carries the remaining fields (`cause`, `attempt`, and `retry_after`—seconds until the next retry, or `null` if parked or faulted). |
 
-A run that a process left open when it stopped is ended as `RUN_ERROR` with the code `Cut` when the deployment next starts (TRAJ-4).
+Any run left open when a deployment stopped is closed on the next startup as `RUN_ERROR` with `code: "Cut"` (`CUT`, `TRAJ-4`).
 
-## As plugins
+## Plugin configuration
 
 ```yaml
 - id: trajectory
   name: trajectory
   config:
-    file: desk.trajectories          # made when it is not there
-    roles: [Refund/support]          # left out: every role that an agent acts as
-    longest: 4000                    # the most characters kept of what a tool gave; left out: all of it
-    retention: {days: 30}            # left out: everything is kept
+    file: desk.trajectories          # created automatically if absent
+    roles: [Refund/support]          # omitted: records all agent-backed roles
+    max_result_chars: 4000           # maximum characters retained per tool result; omitted: keep full result
+    retention: {days: 30}            # omitted: retain indefinitely
 - id: trajectories
-  name: trajectory-routes            # GET /trajectories and GET /trajectories/events
+  name: trajectory-routes            # mounts GET /trajectories and GET /trajectories/events
 ```
 
-| Name | Class | Needs | Provides |
+| Plugin name | Class | Needs | Provides |
 |---|---|---|---|
 | `trajectory` | `tinderbox.runtime.TrajectoryFile` | `Runtime` | `Recorder` |
-| `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | Nothing |
+| `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | None |
 
-A deployment that does not name `trajectory` keeps nothing, and its agents work as before. A run is removed when it ended longer ago than the retention, at the start and each time a run ends; a run that is open is never removed.
+A deployment without `trajectory` records nothing and runs its agents unchanged. If `retention.days` is configured, completed runs older than that window are pruned on startup and after each finished run; open runs are never pruned.
 
-## Over HTTP
+## HTTP API
 
-| Route | What | Answers |
+| Route | Behavior | Responses |
 |---|---|---|
-| `GET /trajectories?role=&keys=` | Each run of one turn, in order, with its events. `role` is by the name of its protocol, `Refund/support`; `keys` is a JSON object. | 200; 404 for a role that the runtime does not have; 422 |
-| `GET /trajectories/events?from=&role=&keys=` | Every event as server-sent events, from a place on: `earliest`, `latest`, which is where a stream with no `from` starts, or a place. With `role` and `keys`, of that turn alone. The `id` of an event is its place, and `Last-Event-ID` goes on after it. | 200 as a stream; 422 |
+| `GET /trajectories?role=&keys=` | Returns all runs of a turn in chronological order, each with its events. `role` is protocol-qualified (e.g., `Refund/support`); `keys` is a JSON object of enactment entry keys. | `200`; `404` for an unknown role; `422` for malformed parameters |
+| `GET /trajectories/events?from=&role=&keys=` | Streams recorded and live events as Server-Sent Events (SSE) starting from sequence number `from` (`earliest`, `latest` [default], or an integer `place`). When both `role` and `keys` are given, filters to that turn. Each SSE `id` is the event's `place`; reconnecting clients resume after it via `Last-Event-ID`. | `200` (`text/event-stream`); `422` for invalid cursors or partial turn filters |
 
-Both take **`trajectory.events:read`**; otherwise 403, `Refused`. An event has what a tool gave the agent, read through the agent's scopes, so who holds this scope sees what the agent saw: it is as strong a grant as `runtime.log:read`.
+Both routes require **`trajectory.events:read`** and return `403` (`PermissionDeniedError`) otherwise. Because trajectory events can contain tool outputs fetched under an agent's scopes, this permission is as sensitive as `runtime.log:read`.
 
 ```
 GET /trajectories/events?from=41
@@ -100,20 +98,20 @@ data: {"place": 41, "run": 7, "at": 1764843000.2,
 id: 41
 ```
 
-**A page** asks for the runs of the turn that it shows, and then follows the stream from the place after the last event that it has. A place that was pruned is passed over.
+**Frontend pattern.** A UI fetches historical runs for a turn via `GET /trajectories`, then subscribes to `GET /trajectories/events` starting after the last `place` it received. Sequence numbers belonging to pruned runs are skipped automatically.
 
-## The classes
+## Classes and extension points
 
-| Class | Where | What |
+| Symbol | Module | Role |
 |---|---|---|
-| `TurnName`, `Run`, `Kept` | `tinderbox.trajectory` | The name of a turn; a run with its events; one event as it is kept |
-| `Trajectories`, `SqliteTrajectories` | `tinderbox.trajectory` | The port, and the store in one SQLite file. A piece: it imports no other package of Tinderbox. |
-| `Observe`, `AgUi` | `tinderbox.actors` | Who an agent's actor tells; and what makes AG-UI's events from a run of Pydantic AI, one method for each thing that a subclass might say otherwise |
-| `AgentEvent`, `AskEnded`, `Runtime.observed` | `tinderbox.runtime` | The two events that the runtime fires ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"): what an agent did in a turn, and what came of an ask. `observed` fires the first, and is what the actor of an agent is handed. |
-| `Recorder` | `tinderbox.runtime` | A listener of those two that keeps what it hears, and lets many readers follow it. Steps that a subclass can change: `kept`, `fitted`, `outcome`. |
+| `TurnName`, `Run`, `StoredEvent`, `CUT` | `tinderbox.trajectory` | Canonical turn identifier, run container, single persisted event (with wire sequence field `place`), and `"Cut"` error code for interrupted runs. |
+| `Trajectories`, `SqliteTrajectories`, `InvalidTrajectoryStoreError` | `tinderbox.trajectory` | Storage port, single-file SQLite implementation, and error raised when opening a file that is not a valid trajectory store. Piece layer: imports no other Tinderbox package. |
+| `Observe`, `AgUi` | `tinderbox.actors` | Callback type invoked by an agent actor with `(turn, event)`, and translator producing AG-UI events from Pydantic AI messages (one method per event category for subclassing). |
+| `AgentEvent`, `DispatchFinished`, `Runtime.emit_agent_event` | `tinderbox.runtime` | Two `Told` events emitted on the runtime's event bus ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"): per-step agent activity and completed dispatch outcomes. `Runtime.emit_agent_event` fires `AgentEvent` and is passed as the agent actor's `observe` callback. |
+| `Recorder` | `tinderbox.runtime` | Subscribes `on_agent_event` to `AgentEvent` and `on_dispatch_finished` to `DispatchFinished`, persists to a `Trajectories` store, prunes expired runs according to `retention`, truncates tool outputs to `max_result_chars`, and fans out live events to followers. Subclass hooks: `should_record(protocol, role)`, `truncate_event(event)`, `build_outcome(result)`. |
 
 ```python
-recorder = Recorder(runtime, SqliteTrajectories.create("desk.trajectories"), keep=timedelta(days=30))
+recorder = Recorder(runtime, SqliteTrajectories.create("desk.trajectories"), retention=timedelta(days=30))
 with recorder.listening(runtime.events):
     await runtime.run()
 recorder.runs("Refund/support", {"returnId": "R-1"})
@@ -121,56 +119,58 @@ recorder.runs("Refund/support", {"returnId": "R-1"})
 
 ## Rules
 
-| | |
+`tests/trajectory/test_trajectory.py` verifies the trajectory store and recorder rules (`TRAJ-1` to `TRAJ-13`).
+
+| Rule | Guarantee |
 |---|---|
-| TRAJ-1 | The first event of a turn that has no open run opens one, which begins with `RUN_STARTED`: the turn as the thread, and the number of the run. Each event has a place, and a read is from a place on. |
-| TRAJ-2 | What came of an ask ends the run: `RUN_FINISHED` with it, or `RUN_ERROR` with the name of the error and what it said. A turn with no open run has nothing to end, and nothing is kept. |
-| TRAJ-3 | A turn has its runs in order, each with its events, and no other turn's. A turn that is asked again has a new run. The keys name the turn whatever their order. |
-| TRAJ-4 | A run that nobody ended is ended as cut off, and the turn's next ask is a new run. |
-| TRAJ-5 | A prune removes each run that ended before a time, whole. A run that is open stays. A place and the number of a run are never given a second time. |
-| TRAJ-6 | The file is made or opened, and a file that is something else is refused. |
-| TRAJ-7 | What an agent did is kept under its turn, and the run ends with the entry that caused the ask, which ask it was, and the offset of the message that was sent. A function at a role has no run. |
-| TRAJ-8 | An ask that failed ends its run as an error, with when it is asked again; the next ask is a new run, and so is the ask after a release. |
-| TRAJ-9 | A listener that fails fails no turn: what it raised is in the log of the program, and each other listener is told. |
-| TRAJ-10 | The recorder keeps the turns of the roles that it is given, of what a tool gave so many characters at most, and a run for so long after it ended; with nothing given, every role, the whole, and for ever. A reader that waits is woken by an event. |
-| TRAJ-11 | The plugin keeps a file beside the log, ends what a stopped deployment left open, and closes the file when it is unmounted. A role that the runtime does not have fails the plugin: under a strict start it starts nothing. |
-| TRAJ-12 | `GET /trajectories` gives the runs of one turn to who holds `trajectory.events:read`, and is 403 otherwise. The gate is told of the noun. |
-| TRAJ-13 | `GET /trajectories/events` is every event as a stream from a place that the reader names, of one turn when one is named; `Last-Event-ID` goes on after it; a place that was never kept is 422 before any stream; an open stream ends when the deployment stops. |
+| TRAJ-1 | The first event for a turn with no open run creates a new run starting with `RUN_STARTED` (with the turn as `threadId` and the run ID as `runId`). Each stored event receives a monotonic sequence number (`place`), and reads start from a given `place` onward. |
+| TRAJ-2 | Dispatch completion closes the turn's open run with `RUN_FINISHED` (carrying the outcome) or `RUN_ERROR` (carrying `code` and `message`). If the turn has no open run, finishing is a no-op and writes nothing. |
+| TRAJ-3 | `runs()` returns all runs of a turn in chronological order, each with its events and none from other turns. Re-dispatching a turn creates a new run. Entry keys identify the same turn regardless of key order. |
+| TRAJ-4 | `cut()` closes every run left open as interrupted (`CUT`), and the turn's next dispatch opens a new run. |
+| TRAJ-5 | `prune(before)` deletes every run that ended before `before` along with all its events, leaving open runs untouched. Sequence numbers (`place`) and run IDs are never reused. |
+| TRAJ-6 | Creating and opening a SQLite trajectory store are separate operations (`create` fails if the file exists; `open` fails if the file is missing or raises `InvalidTrajectoryStoreError` if the file is not a valid trajectory store). |
+| TRAJ-7 | Agent activity is recorded under its turn, and the run ends with the causing entry offset, attempt number, and sent message offset. Plain function actors emit no `AgentEvent` and create no run. |
+| TRAJ-8 | A failed dispatch closes its open run as `RUN_ERROR` with `retry_after`; the subsequent retry (or a dispatch after operator release) creates a new run. |
+| TRAJ-9 | A failing telemetry listener never fails the turn: the exception is logged to the application logger, and all other listeners are still notified. |
+| TRAJ-10 | `Recorder` records only configured `roles`, truncates `TOOL_CALL_RESULT` content to at most `max_result_chars`, and prunes runs older than `retention`; if omitted, it records all roles, keeps full tool outputs, and retains runs indefinitely. Waiting followers wake immediately when an event is stored. |
+| TRAJ-11 | `TrajectoryFile` manages a trajectory file beside the log, closes runs left open by a prior stopped process on mount, and closes the store on unmount. Configuring an unknown role fails the mount (under a strict start, nothing starts). |
+| TRAJ-12 | `GET /trajectories` returns the runs of a turn to callers holding `trajectory.events:read` and returns `403` otherwise. `TrajectoryRoutes` registers the `trajectory.events` noun with the gate. |
+| TRAJ-13 | `GET /trajectories/events` streams events from the requested `place` onward (optionally filtered to one turn); `Last-Event-ID` resumes after that `place`; requesting a `place` past the store's end returns `422` before starting the stream; open streams terminate cleanly when the deployment stops. |
 
-AGENT-15, what the actor of an agent tells, is in [actors.md](actors.md).
+`AGENT-15`, specifying what the agent actor emits via `Observe`, is documented in [actors.md](actors.md).
 
-## A run against a model
+## Manual run against a model
 
-Tried by hand on 2026-12-04, with Kindling's agent at the worker and an endpoint of Richard's; no test reaches a model. One task, one pass:
+Tested manually on 2026-12-04 with Kindling's worker agent against a local model endpoint (automated tests never call real model endpoints). One task, one pass:
 
-| | |
+| Metric | Observation |
 |---|---|
-| Time | 135 seconds, 11 requests to the model |
-| Events kept | 116: 10 tool calls with their arguments and results, 11 texts of the model's thinking, the two steps, what it was told and asked, and its decision |
-| Seen while it worked | A tool call every 12 to 20 seconds, on `GET /trajectories`, asked every two seconds |
-| The end | `RUN_FINISHED` with `{"cause": 1, "attempt": 1, "offset": 2, "message": "Patch1"}`; the entry at offset 2 was the worker's `Patch1`, with the envelope `{"cause": 1}` |
-| What a tool gave | Up to 34,000 characters for one search: what `longest` is for |
-| The reviewer, with no scope for it | 403 |
+| Duration and calls | 135 seconds, 11 model requests |
+| Events stored | 116 events: 10 tool calls with arguments and results, 11 reasoning blocks, both steps (`work` and `decide`), system/user prompts, and the final decision |
+| Live visibility | One tool call visible every 12–20 seconds when polling `GET /trajectories` every 2 seconds |
+| Final event | `RUN_FINISHED` with `{"cause": 1, "attempt": 1, "offset": 2, "message": "Patch1"}`, matching log entry offset 2 (`Patch1`, envelope `{"cause": 1}`) |
+| Tool output size | Up to 34,000 characters for a single search result, motivating `max_result_chars` |
+| Access control | Reviewer without `trajectory.events:read` received `403` |
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| **AG-UI's events are the form.** | It is what the page of `knap` read, and a common form for what an agent does. The cost: one more dependency, `ag-ui-protocol` (MIT, needs Pydantic only), and a text is three events. |
-| **The actor goes through a run step by step, and does not listen to Pydantic AI's event stream.** | A listener on that stream makes Pydantic AI ask the model for a streamed answer: another request to every endpoint, and the function model of the tests cannot answer it. Step by step, what is told is whole: a model's answer when it has answered, a tool's result when the tool has run. The cost: nothing letter by letter, and Pydantic AI's own AG-UI adapter is not used; `AgUi` makes the events. |
-| **The recorder listens to two events of the runtime.** | The shape that was shown had an `Observers` port, and the first build a `Runtime.observe`. Since the kernel has events (2026-12-04) it is `ctx.on(AgentEvent, ...)` and `ctx.on(AskEnded, ...)`, and any other plugin hears the same. |
-| **The first event opens a run; the runtime's word ends it.** | The actor does not know which ask it is, and the dispatcher does. One ask is under way at a time for a turn, so the two meet in the open run. |
-| **The outcome of an ask is in the run's last event.** | A page then needs nothing else to join a run to the log. |
-| **What a tool gave is kept whole unless `longest` says otherwise.** | Richard's "episodic memory by default". The cost: a search of 34,000 characters is kept as it is. |
-| **A commit is not synced to the disk each time.** | What a crash loses is telemetry. The log syncs each entry. |
-| **Who reads holds one scope for all of it.** | Narrower, by role or by project, has no user yet. |
+| **Use AG-UI events as the wire format.** | Matches what `knap`'s frontend consumes and provides a standard schema for agent execution traces. *Trade-off:* adds the `ag-ui-protocol` dependency (MIT, Pydantic-only) and encodes each text message as three events. |
+| **Step through Pydantic AI runs instead of subscribing to its event stream.** | Subscribing to Pydantic AI's event stream forces streaming model requests on every endpoint, which breaks non-streaming test `FunctionModel`s. Stepping emits complete model responses and tool results as each step completes. *Trade-off:* no token-by-token streaming, and `AgUi` builds events directly instead of using Pydantic AI's AG-UI adapter. |
+| **Subscribe `Recorder` to runtime `AgentEvent` and `DispatchFinished` events.** | Earlier designs used a dedicated `Observers` port or `Runtime.observe`. With firebox events (2026-12-04), `ctx.on(AgentEvent, ...)` and `ctx.on(DispatchFinished, ...)` let any plugin observe the same stream. |
+| **Open a run on the first `AgentEvent` and close it on `DispatchFinished`.** | The actor does not know its dispatch attempt metadata, whereas the dispatcher does. Because single-flight dispatch allows at most one active dispatch per turn, both events naturally correlate on the turn's open run. |
+| **Embed the dispatch outcome in the run's terminal event.** | Clients can correlate a trajectory run directly to its log entry without a separate lookup. |
+| **Store full tool outputs unless `max_result_chars` is set.** | Preserves complete tool outputs by default for potential episodic-memory use. *Trade-off:* a 34,000-character search output is stored verbatim unless capped. |
+| **Use `PRAGMA synchronous = NORMAL` instead of per-commit fsync.** | Crash loss affects only telemetry; the authoritative protocol log remains fully fsynced. |
+| **Use a single scope (`trajectory.events:read`) for all trajectory reads.** | Finer-grained scopes (by role or project) have no consumer yet. |
 
 ## Known limits
 
-- **A store that the log cannot make again.** That is the decision ([record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md)), with what would reopen it: something that must be decided from a trajectory.
-- **Only an agent tells.** A decision model and a function have no trajectory. A function of a deployment's own can call `Runtime.observed`, or fire `AgentEvent`.
-- **Keeping is in the turn's way.** An event is written before the model is asked again: a write to SQLite, about a millisecond. A store that is slow slows the agent; one that fails does not fail it.
-- **An agent does not read its own trajectories.** As episodic memory it would need a tool, and scopes for it. If an agent reads them, they sway which message it picks, as the knowledge base does, and never what it may send.
-- **No tokens and no cost.** AG-UI's events have a place for usage; nothing fills it.
-- **One process writes the file.** A reader in another process is not woken.
-- **Retention is by time only,** not by size or by count.
+- **Cannot be rebuilt from the log.** By design ([record 0002](contributing/decisions/0002-a-trajectory-is-not-in-the-log.md)); this decision would be revisited only if a protocol feature needed to make decisions from trajectories.
+- **Only agent actors emit trajectory events automatically.** Decision actors and plain function actors produce no runs unless custom code invokes `Runtime.emit_agent_event` or fires `AgentEvent`.
+- **Synchronous SQLite writes sit in the turn path.** Each event is written to SQLite (roughly 1 ms) before the next model request. A slow store slows the agent, though a failing store never fails the turn.
+- **Agents do not yet query their own trajectories.** Using trajectories as episodic memory requires a dedicated tool and scopes; even then, reading past trajectories can only inform an agent's choice of message, never alter protocol-enabled moves.
+- **No token or cost accounting.** AG-UI events do not currently carry token usage metadata from Tinderbox.
+- **Single-writer process.** Followers in other processes are not woken by in-process event pulses.
+- **Time-based retention only.** Pruning supports age thresholds only, not maximum storage size or run count.

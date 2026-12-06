@@ -1,19 +1,18 @@
-# Tinderbox's plugins
+# Tinderbox plugins
 
-What Tinderbox adds to [firebox](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), the kernel that mounts it: its plugins by name, the plugins of the knowledge server with their rules, its events, and the choices and limits that are Tinderbox's and not the kernel's.
+Tinderbox builds on [firebox](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), the plugin kernel that mounts and orchestrates deployments. This document lists Tinderbox's registered plugins, the HTTP and knowledge-server plugin contracts, Tinderbox's events, and the design choices and limits specific to Tinderbox rather than the kernel.
 
-**Status, 2026-12-05.** The kernel was built on 2026-12-02 as `tinderbox.kernel`, on Richard's word ("Yes, build it, but can we have YAML for the config?"), and is a project of its own, firebox, since 2026-12-04 ("I'm actually thinking of hoisting the kernel into its own top-level package. It's so useful and general."). Its document was split that day: what any application on firebox needs is in firebox's [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), with the kernel's rules (KERNEL-1 to 43 and CONFIG-1 to 10 in firebox 0.4.0), and what is about Tinderbox is here. Firebox is on PyPI since the same day, with its source at [richardhundt/firebox](https://github.com/richardhundt/firebox); Tinderbox requires `firebox>=0.4` and has no copy of it. Richard has not reviewed the rules.
+General kernel documentation and rules (KERNEL-1 to 43 and CONFIG-1 to 10) live in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), while Tinderbox-specific plugins and conventions remain here. Firebox is published on PyPI with source at [richardhundt/firebox](https://github.com/richardhundt/firebox); Tinderbox depends on `firebox>=0.6` and maintains no vendored copy.
 
-Firebox 0.2.0 and 0.3.0 let a deployment change while it runs, make a service for each consumer, and add a `supervisor` plugin that restarts failed plugins. Firebox 0.4.0 runs each plugin's transitions as a task of its own, and a start no longer refuses a plugin that cannot be mounted ("A wrong deployment"). No part of Tinderbox itself changes the plugins of a running kernel, and no deployment file here but Kindling's has a `supervisor` entry. "Known limits" says what a change to a running deployment does today.
+Firebox 0.2.0 and 0.3.0 added live deployment reconfiguration, per-consumer service instances, and a `supervisor` plugin that restarts failed plugins. Firebox 0.4.0 executes each plugin transition in its own task, and startup no longer aborts when a plugin fails to mount unless `--strict` is passed ("Failing and misconfigured deployments"). No built-in Tinderbox plugin mutates a running kernel's plugin list, and only Kindling's deployment file configures `supervisor`. "Known limits" describes current support for live reconfiguration.
 
-## What Richard said
+## Extension model
 
-- "If it doesn't have a feature, it should be easy to add plugins (see Cordis from DeepSeek). Extensions could include A2A, MCP, AG-UI, transaction signing and more."
-- "can we have YAML for the config? I actually have a real example. I have the DeepSeek harness installed. There's a Cordis patch file in ~/.dsh/profiles/superagent/"
-- On a plugin that changes what a core part does: "if you're going to be overriding core parts that change protocol dispatch behaviour, you're on your own and assumed to have a good reason for it."
-- On who answers for a plugin: "The developer remains accountable. Know what the plugin does, or don't install it."
+- **Plugin-first extensibility.** Capabilities outside the core—such as A2A, MCP, AG-UI, or transaction signing—are added as plugins rather than built into the kernel (inspired by Cordis).
+- **YAML deployment configuration.** Deployments are declared in YAML files with optional patch overlays.
+- **Explicit accountability.** Plugins can intercept or override core dispatch behavior when needed, and the deployment author remains accountable for understanding and trusting every installed plugin.
 
-## A deployment of Tinderbox
+## A Tinderbox deployment
 
 ```yaml
 # tinderbox.yml
@@ -26,7 +25,7 @@ Firebox 0.2.0 and 0.3.0 let a deployment change while it runs, make a service fo
 - id: knowledge-routes
   name: knowledge-routes
 - id: about
-  name: about:About          # a plugin of the deployment's own
+  name: about:About          # a deployment-specific plugin
   config:
     title: The shop's knowledge
 - id: webserver
@@ -34,9 +33,9 @@ Firebox 0.2.0 and 0.3.0 let a deployment change while it runs, make a service fo
 ```
 
 ```bash
-python -m firebox plan tinderbox.yml     # what would be mounted, in which order
-python -m firebox run tinderbox.yml --strict   # mount, run until it is stopped (Ctrl-C or SIGTERM), unmount
-python -m firebox run tinderbox.yml            # the same, but a plugin that is not mounted, or that fails later, does not end the run
+python -m firebox plan tinderbox.yml           # print planned plugins in mount order
+python -m firebox run tinderbox.yml --strict   # mount, run until Ctrl-C or SIGTERM, unmount
+python -m firebox run tinderbox.yml            # keep running even if a plugin fails to mount or faults later
 ```
 
 ```python
@@ -44,136 +43,147 @@ class About(Plugin[AboutConfig]):
     needs = (RestApp,)
 
     async def mount(self, ctx: Context) -> None:
-        await ctx.enter(ctx.get(RestApp).include(router))      # taken away again at unmount
+        await ctx.enter(ctx.get(RestApp).include(router))      # removed automatically on unmount
 ```
 
-**No piece imports the kernel.** A package becomes mountable by a plugin *beside* it, in a service or a surface: `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, `tinderbox.runtime.ProtocolRuntime`. So the knowledge base, the gate, identity, the log, the host and the actors do not know that there is a kernel (`tests/test_pieces.py`).
+**No core piece imports the kernel.** Each mountable package exposes its Firebox adapter at the service or surface layer—for example `tinderbox.service.KnowledgeServer`, `tinderbox.rest.Rest`, `tinderbox.rest.WebServer`, and `tinderbox.runtime.ProtocolRuntime`. The underlying pieces (knowledge base, gate, identity, log, host, and actors) have no dependency on Firebox (`tests/test_pieces.py`).
 
-## The plugins by name
+## Registered plugin entry points
 
-Each is an entry point of the group `firebox.plugins` in Tinderbox's project file, so a deployment file names it by the short name.
+Every built-in plugin is registered under the `firebox.plugins` entry-point group in `pyproject.toml`, allowing deployment files to reference it by short name.
 
-| Names | What they mount | Document |
-|---|---|---|
-| `knowledge-server`, `identity`, `gate`, `rest`, `knowledge-routes`, `session`, `cors`, `webserver` | The knowledge server and its HTTP surface | Below, and [server.md](server.md) |
-| `mount` | A group with an app of its own, served under a path of the app above | [server.md](server.md), "An app under a path of another" |
-| `sqlite-log`, `sqlite-state`, `memory-state`, `runtime`, `function`, `agent`, `decision` | The log, the state, the runtime and the actors of its roles | [runtime.md](runtime.md) |
-| `runtime-routes`, `event-routes` | The routes over the runtime | [runtime.md](runtime.md) |
-| `ask-limits` | A limit on how many actors work at the same time, for one role and for all roles together. Without it there is no limit. | [limits.md](limits.md) |
-| `knowledge-tools` | The knowledge tools of an agent | [tools.md](tools.md) |
-| `mcp` | The tools of an MCP server, for the roles that the entry names. It needs the extra `tinderbox[mcp]`. | [mcp.md](mcp.md) |
-| `bridge` | The bridge between the log and the knowledge base | [bridge.md](bridge.md) |
-| `trajectory`, `trajectory-routes` | What an agent did inside a turn, and the routes over it | [trajectory.md](trajectory.md) |
-| `group` | firebox's own: some entries mounted as a group | [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups" |
+| Entry point | Class | Needs | Provides | Config fields | Reference |
+|---|---|---|---|---|---|
+| `knowledge-server` | `tinderbox.service:KnowledgeServer` | — | `KnowledgeService`, `Identity`, `Gate` | `directory` (created by `python -m tinderbox.service create`) | [server.md](server.md) |
+| `identity` | `tinderbox.rest:IdentityPlugin` | — | `Identity` | `directory` (created by `python -m tinderbox.identity create`; for deployments without `knowledge-server`) | [server.md](server.md), [identity.md](identity.md) |
+| `gate` | `tinderbox.rest:GatePlugin` | — | `Gate` | `directory` (created by `python -m tinderbox.gate create`; for deployments without `knowledge-server`) | [server.md](server.md), [gate.md](gate.md) |
+| `rest` | `tinderbox.rest:Rest` | `Identity`, `Gate` | `RestApp` | `title`, `summary` | [server.md](server.md) |
+| `knowledge-routes` | `tinderbox.rest:KnowledgeRoutes` | `KnowledgeService`, `RestApp` | — | — | [server.md](server.md) |
+| `runtime-routes` | `tinderbox.rest:RuntimeRoutes` | `Runtime`, `RestApp` | — | — | [runtime.md](runtime.md) |
+| `event-routes` | `tinderbox.rest:EventRoutes` | `Runtime`, `RestApp` | — | — | [runtime.md](runtime.md) |
+| `trajectory-routes` | `tinderbox.rest:TrajectoryRoutes` | `Recorder`, `RestApp` | — | — | [trajectory.md](trajectory.md) |
+| `session` | `tinderbox.rest:SessionRoutes` | `RestApp` | — | `cookie` | [server.md](server.md) |
+| `cors` | `tinderbox.rest:Cors` | `RestApp` | — | `origins` | [server.md](server.md) |
+| `webserver` | `tinderbox.rest:WebServer` | `RestApp` | — | `host`, `port` | [server.md](server.md) |
+| `mount` | `tinderbox.rest:MountedGroup` | `RestApp` (+ group needs) | — | `path`, `root`, `include`, `entries`, `isolate` | [server.md](server.md), "Mounted sub-applications" |
+| `sqlite-log` | `tinderbox.runtime:LogFile` | — | `Log` | `file` | [runtime.md](runtime.md) |
+| `sqlite-state` | `tinderbox.runtime:StateFile` | — | `StateStore` | `file` | [runtime.md](runtime.md) |
+| `memory-state` | `tinderbox.runtime:StateInMemory` | — | `StateStore` | — | [runtime.md](runtime.md) |
+| `runtime` | `tinderbox.runtime:ProtocolRuntime` | `Log`, `StateStore` | `Runtime`, `Toolsets` | `protocols`, `retry` (`attempts`, `delay`, `factor`, `max_delay`) | [runtime.md](runtime.md) |
+| `function` | `tinderbox.runtime:FunctionRole` | `Runtime` | — | `role`, `function` | [runtime.md](runtime.md) |
+| `agent` | `tinderbox.runtime:AgentRole` | `Runtime`, `Toolsets` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `limits`, `attempts`, `settings` | [runtime.md](runtime.md) |
+| `decision` | `tinderbox.runtime:DecisionRole` | `Runtime` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` | [runtime.md](runtime.md) |
+| `trajectory` | `tinderbox.runtime:TrajectoryFile` | `Runtime` | `Recorder` | `file`, `roles`, `max_result_chars`, `retention` | [trajectory.md](trajectory.md) |
+| `concurrency-limits` | `tinderbox.limits:ConcurrencyLimits` | `Runtime` | — | `max_concurrent`, `roles` | [limits.md](limits.md) |
+| `knowledge-tools` | `tinderbox.tools:KnowledgeToolsPlugin` | `KnowledgeService`, `Toolsets` | — | `roles`, `prefix`, `descriptions`, `limit` | [tools.md](tools.md) |
+| `mcp` | `tinderbox.mcp:McpTools` | `Toolsets` | — | `roles`, `url` / `module` / `command`, `env`, `prefix`, `timeout` (requires the `tinderbox[mcp]` extra) | [mcp.md](mcp.md) |
+| `bridge` | `tinderbox.bridge:BridgePlugin` | `Log`, `Runtime`, `KnowledgeService` | `Bridge` | `as`, `facts`, `mark` | [bridge.md](bridge.md) |
 
-## The plugins of the knowledge server
+Firebox itself also registers `group`, which mounts a nested set of entries as a plugin group ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Groups").
 
-| Name | Class | Needs | Provides | Settings |
-|---|---|---|---|---|
-| `knowledge-server` | `tinderbox.service.KnowledgeServer` | Nothing | `KnowledgeService`, `Identity`, `Gate` | `directory`: a deployment that `python -m tinderbox.service create` made |
-| `identity` | `tinderbox.rest.IdentityOf` | Nothing | `Identity` | `directory`: an identity that `python -m tinderbox.identity create` made; for a deployment with no knowledge server |
-| `gate` | `tinderbox.rest.GateOf` | Nothing | `Gate` | `directory`: a gate that `python -m tinderbox.gate create` made; for a deployment with no knowledge server |
-| `rest` | `tinderbox.rest.Rest` | `Identity`, `Gate` | `RestApp` | `title`, `summary` |
-| `knowledge-routes` | `tinderbox.rest.KnowledgeRoutes` | `KnowledgeService`, `RestApp` | Nothing | None |
-| `runtime-routes` | `tinderbox.rest.RuntimeRoutes` | `Runtime`, `RestApp` | Nothing | None |
-| `event-routes` | `tinderbox.rest.EventRoutes` | `Runtime`, `RestApp` | Nothing | None |
-| `session` | `tinderbox.rest.SessionRoutes` | `RestApp` | Nothing | `cookie` |
-| `cors` | `tinderbox.rest.Cors` | `RestApp` | Nothing | `origins` |
-| `webserver` | `tinderbox.rest.WebServer` | `RestApp` | Nothing | `host`, `port` |
+## Knowledge server and HTTP plugins
 
-**Changed on 2026-12-03** (with the routes over the runtime, [runtime.md](runtime.md)): the app does not belong to the knowledge service any more. `rest` provides an app with sign-in and no other route, and needs an `Identity`; the knowledge routes are a plugin of their own, `knowledge-routes`. So a deployment has the routes of what it names.
+**Changed on 2026-12-03** (when runtime HTTP routes were added; [runtime.md](runtime.md)): the HTTP application is no longer owned by the knowledge service. `rest` provides a `RestApp` containing only authentication routes and requires `Identity` and `Gate`; `knowledge-routes` attaches the knowledge-base and administration endpoints separately. A deployment exposes only the route groups it configures.
 
-`RestApp` is how a plugin adds routes: `rest.include(router)` is a context manager, so `await ctx.enter(...)` takes the routes away at unmount. `rest.share(Service, it)` hands the routes the service that they are over, and `rest.wrap(middleware)` puts a middleware around the app, as `cors` does. `rest.build()` gives the app with the routes that are there at the call. `rest.serving()` gives an app that follows the `RestApp`: it is built again after a change, so a route that a plugin adds or takes away later is there or gone at the next request. `WebServer` serves that one (PLUGIN-5). A route of a plugin is behind a token when it takes `Seen`, `Admin` or `Caller` of `tinderbox.rest.deps`.
+Plugins extend the HTTP surface through `RestApp`:
 
-**No secret in a file.** A setting names where a secret is. The knowledge server's signing secret is a file in its directory, and the setting is the directory.
+- `rest.include(router)` — context manager registering a FastAPI `APIRouter` until unmount.
+- `rest.share(ServiceType, instance)` — context manager exposing a service on app state for FastAPI dependency injection until unmount.
+- `rest.wrap(middleware)` — context manager wrapping the application in Starlette middleware (used by `cors`).
+- `rest.mount(path, sub_app)` — context manager mounting an isolated sub-application under a path prefix (used by `mount`).
+- `rest.build()` — returns a point-in-time `FastAPI` snapshot with all currently attached routes, services, middleware, and sub-applications.
+- `rest.serving()` — returns a `DynamicAsgiApp` wrapper that tracks `RestApp.version` and rebuilds the `FastAPI` snapshot whenever plugins attach or detach routes, so changes take effect on the next request without restarting the server. `WebServer` serves `rest.serving()` (PLUGIN-5).
 
-`examples/knowledge-server/` has a deployment with a plugin of its own, `about.py`, which adds one route.
+A plugin's routes require authentication when they declare a dependency from `tinderbox.rest.deps` (`Caller`, `ScopedKnowledge`, `Admin`, `RoleDep`, `OperatorDep`, or `Watcher`).
 
-| Rule | |
+**Secrets stay out of deployment files.** Configuration fields point to where secrets live rather than containing secret values: `knowledge-server` configures the deployment directory containing `token.secret`, and model entries configure `key_env` pointing to an environment variable.
+
+`examples/knowledge-server/` demonstrates a deployment with a custom plugin (`about.py`) that adds a single authenticated route.
+
+| Rule | Guarantee |
 |---|---|
-| PLUGIN-1 | A deployment file mounts the knowledge service, the app, and a plugin of the deployment's own. The plugin's route has the plugin's settings and is behind a token. At unmount the route is taken away and the stores are closed. |
-| PLUGIN-2 | The web server serves the app with each plugin's routes, on the port of its settings, until it is stopped. Then `run` returns and everything is unmounted. |
-| PLUGIN-3 | The plan of the example names its five plugins in order. A deployment whose knowledge base is not there fails when it is mounted, and says so. |
-| PLUGIN-4 | The web server ends within the grace with a request still open: it hands the kernel's grace to uvicorn as the time that an open request has at shutdown. |
-| PLUGIN-5 | The web server serves the app as it is at each request. When the kernel replaces, removes or adds a plugin that adds routes, the next request has the new routes, and the server is not started again. `RestApp.build()` gives the app as it is at the call. |
+| PLUGIN-1 | A deployment file mounts the knowledge service, `rest`, and a deployment-specific plugin. The custom plugin's route reads its plugin settings and requires a bearer token. Unmounting removes the route and closes all backing stores. |
+| PLUGIN-2 | `WebServer` serves the application with every mounted plugin's routes on its configured port until stopped, after which `run` returns and all plugins unmount cleanly. |
+| PLUGIN-3 | Planning the example deployment lists its five plugins in dependency order. A deployment pointing at a missing knowledge-base directory fails during mount with a clear error. |
+| PLUGIN-4 | `WebServer` shuts down within the kernel's grace period even when a request is still open, forwarding the kernel's grace duration to Uvicorn as `timeout_graceful_shutdown`. |
+| PLUGIN-5 | `WebServer` serves the live `RestApp` state on every request. When the kernel adds, removes, or replaces a route plugin, the next request sees the updated routes without restarting the server. `RestApp.build()` returns a fixed snapshot as of the call. |
 
-`tests/rest/test_plugins.py` holds them.
+These rules are verified in `tests/rest/test_plugins.py`.
 
-## Tinderbox's events
+## Tinderbox events
 
-Firebox has the five ways of firing an event ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"). These are the events that Tinderbox's parts fire:
+Firebox provides five event dispatch modes ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Events"). Tinderbox emits seven event types:
 
-| Event | Kind | Fired by | When |
+| Event | Kind | Emitted by | Trigger |
 |---|---|---|---|
-| `TurnParked` | `Told` | The runtime | A turn is parked |
-| `AgentEvent` | `Told` | The runtime | An agent did something inside a turn |
-| `AskEnded` | `Told` | The runtime | An ask of an actor ended |
-| `AppClosing` | `Told` | The web server | The app is about to close |
-| `Asking` | `Around` | The runtime | Around each ask of an actor |
-| `ModelRequesting` | `Around` | An agent | Around each request to its model |
-| `ToolCalling` | `Around` | An agent | Around each tool that it calls |
+| `TurnParked` | `Told` | `Runtime` | A turn is parked and awaits operator release |
+| `AgentEvent` | `Told` | `Runtime` | An agent emits an AG-UI activity event during a turn |
+| `DispatchFinished` | `Told` | `Runtime` | An actor dispatch finishes |
+| `AppClosing` | `Told` | `WebServer` | The web server is about to shut down the application |
+| `Dispatching` | `Around` | `Runtime` | Wraps each actor dispatch |
+| `ModelRequesting` | `Around` | `AgentRole` (`RuntimeEventsCapability`) | Wraps each agent LLM request |
+| `ToolCalling` | `Around` | `AgentRole` (`RuntimeEventsCapability`) | Wraps each agent tool execution |
 
-**To listen is not to intercept.** The `Told` events tell, and Tinderbox's own plugins use only those: the recorder of trajectories hears what the agents do. An `Around` event is how a plugin changes what another part does. Tinderbox has no listener of its own for any of the three: with none, nothing is different (`PRINCIPLES.md`, principle 13 and tripwire 9).
+**Notifications vs. interception.** `Told` events are one-way notifications, and built-in Tinderbox observers (such as `TrajectoryFile`) subscribe only to them. `Around` events are waterfalls that let plugins inspect, throttle, modify, or replace core operations. Tinderbox registers no built-in listeners on `ModelRequesting` or `ToolCalling` (and `concurrency-limits` is opt-in for `Dispatching`): with no waterfall listeners installed, behavior is unchanged (`PRINCIPLES.md`, principle 13 and tripwire 9).
 
-**Which of Tinderbox's hooks became events** (2026-12-04), and which did not:
+**Hooks migrated to Firebox events on 2026-12-04:**
 
-| Before | Now |
+| Previous API | Current mechanism |
 |---|---|
-| `Runtime.tell(function)` | `TurnParked`, fired with `parallel` |
-| `Runtime.observe(observer)`, with `event` and `ended` | `AgentEvent` and `AskEnded`, fired with `parallel`, quietly: what a listener raises fails no turn |
-| `RestApp.closing(function)`, `RestApp.close()` | `AppClosing`, fired with `emit` by the web server |
-| Nothing | `Asking`, `ModelRequesting` and `ToolCalling` |
-| `Toolsets.offer`, `Runtime.assign`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | As they were. Each is a list of things that a plugin adds to a service, and not a signal: Cordis keeps such lists in its services too. |
-| `ctx.ready` | As it was: it is the kernel's own order of starting. |
+| `Runtime.tell(function)` | `TurnParked`, emitted via `parallel` |
+| `Runtime.observe(observer)` (`event` and `ended`) | `AgentEvent` and `DispatchFinished`, emitted via `parallel` with listener errors logged so failures never fail a turn |
+| `RestApp.closing(function)`, `RestApp.close()` | `AppClosing`, emitted via `emit` by `WebServer.stop()` |
+| (New) | `Dispatching`, `ModelRequesting`, and `ToolCalling` waterfalls |
+| `Toolsets.offer`, `Runtime.assign`, `Runtime.attach`, `RestApp.include`, `share`, `wrap`, `Gate.own` | Unchanged: these manage service-owned registrations rather than broadcasting signals (matching Cordis). |
+| `ctx.ready` | Unchanged: kernel startup ordering hook. |
 
-## A wrong deployment
+## Failing and misconfigured deployments
 
-Since firebox 0.4 a plugin that cannot be mounted does not stop the start ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping"). A plugin whose `mount` refuses is `failed`, a plugin whose service no plugin provides is `inactive` and waits, and the other plugins are mounted. The log names each. A deployment whose bridge may not write its facts therefore runs, with the bridge failed.
+Since Firebox 0.4, a plugin that fails to mount does not abort startup by default ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping"). A plugin whose `mount()` raises becomes `failed`, a plugin missing a required service stays `inactive`, and all other plugins continue mounting while the kernel logs each state. Without `--strict`, a deployment whose bridge lacks write scopes would still run with `bridge` in the `failed` state.
 
-**Tinderbox's deployments run with `--strict`** (Richard, 2026-12-05). The documents and the examples show the command with it. `--strict` means two things:
+**Tinderbox deployments run with `--strict`.** All Tinderbox docs and examples include `--strict`, which enforces two behaviors:
 
-- **At the start, every plugin must be mounted.** `python -m firebox run --strict` starts no task and unmounts everything again when a plugin is not active, and it names each such plugin with its error.
-- **While the deployment runs, a plugin that fails ends the run with its error,** unless a supervisor takes responsibility for it. Tinderbox treats an error that no policy names as a fault of the program ([runtime.md](runtime.md), [bridge.md](bridge.md)). A deployment whose runtime or bridge has failed does no work, so it stops.
+- **All plugins must mount at startup.** `python -m firebox run --strict` starts no tasks, unmounts everything, and reports each non-active plugin and its error if any plugin fails to mount.
+- **Runtime plugin faults stop the deployment.** If a running plugin's task fails with an unhandled error (and no supervisor assumes recovery), the run exits with that error. Tinderbox treats unclassified exceptions as program faults ([runtime.md](runtime.md), [bridge.md](bridge.md)), so a deployment with a failed runtime or bridge terminates loudly rather than silently idling.
 
-Without `--strict`, the process keeps running with the plugin `failed`, and only the log and `kernel.states()` say so. Where a rule in these documents says that something "starts nothing", it speaks of a strict start. `Kernel.start(strict=True)` is the same for a program that starts a kernel itself, and Tinderbox's tests use it.
+Without `--strict`, the process stays alive with the plugin marked `failed`, visible only in logs and `kernel.states()`. Whenever rules in Tinderbox's docs state that an error "starts nothing", they describe a strict start (`Kernel.start(strict=True)` in Python, which Tinderbox's tests use).
 
-## Choices that Claude made
+## Design choices
 
-Three were put to Richard before the first build; his "Yes, build it" is taken for the first two, as they were recommended. The choices of the kernel itself are in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Design choices".
+Kernel-level choices are documented in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Design choices".
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| **No piece imports the kernel.** A plugin is an adapter beside a package, in a service or a surface. | A piece keeps one concern and knows nothing of how it is mounted. The cost: each package that is to be mounted needs a plugin written beside it. |
-| **A kernel of our own, and Python's entry points to find plugins.** Not `pluggy`. | `pluggy` has hooks and no services, no "needs" and no undo. The cost: it is ours to keep. |
-| **Tinderbox's plugins are mounted at the start and unmounted at the stop.** No part of Tinderbox replaces a plugin while the kernel runs. | This was the kernel's own rule until firebox 0.2.0. Since then the kernel can add, remove and replace a plugin while it runs, and it mounts the plugins that depend on a changed plugin again, as Cordis does ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). Tinderbox's plugins were written before that. The cost: a change of a deployment file is still a restart in practice ("Known limits"). |
-| **The tasks end before any plugin is unmounted** (2026-12-03; before that, each task ended with its own plugin). | An actor's plugin is mounted after the runtime, so it was unmounted while the dispatcher still ran, and an ask in that gap could fail and park a turn wrongly. |
-| **`ctx.ready`, and not a second kind of mount.** | It is Cordis's `ready` event. An agent is made with the tools that every plugin offered to its role, whatever the order of the entries. |
-| **The form of the deployment file is Cordis's,** as DeepSeek's harness uses it: a root, and the patch beside it read without being named. | As `cordis.patch.yml` is beside `cordis.yml`. |
+| **Keep pieces free of kernel imports; place plugins at the service and surface layers.** | Each piece stays focused on one concern and remains usable standalone without Firebox. Trade-off: each mountable component needs a thin adapter plugin. |
+| **Build a custom kernel (`firebox`) with Python entry points instead of `pluggy`.** | `pluggy` offers hooks but lacks service dependency injection, mount ordering, and teardown lifecycles. Trade-off: maintaining the kernel package ourselves. |
+| **Treat Tinderbox plugins as static start-to-stop deployments in practice.** | Firebox 0.2.0+ supports hot-adding, removing, and replacing plugins with dependent remounting (as in Cordis; [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"), but most Tinderbox plugins predate hot reload. Trade-off: editing a deployment file still usually means restarting ("Known limits"). |
+| **Stop all tasks before unmounting any plugin** (2026-12-03; previously each task stopped when its own plugin unmounted). | Actor plugins mount after `runtime` and therefore unmounted while the dispatcher was still active, risking spurious dispatch failures and parked turns during shutdown. |
+| **Use `ctx.ready` rather than a second mount phase.** | Matches Cordis's `ready` hook, letting agents inspect all toolsets offered to their role regardless of plugin order. |
+| **Adopt Cordis's deployment file and patch convention.** | Matches DeepSeek's harness layout (`cordis.yml` with an optional adjacent `cordis.patch.yml`). |
 
-## Changed in the kernel on 2026-12-03
+## Kernel changes on 2026-12-03
 
-With the runtime ([runtime.md](runtime.md)), on Richard's word for that build ("Build it"). The first was in the shape that he saw; the other three came out of the build.
+Introduced alongside `tinderbox.runtime` ([runtime.md](runtime.md)):
 
-| Change | Before | Why |
+| Change | Previous behavior | Rationale |
 |---|---|---|
-| The tasks end before any plugin is unmounted. | Each task ended when its own plugin was unmounted. | See the choice above. KERNEL-6 says it now. |
-| `ctx.ready(call)` | There was no moment between the last mount and the first task. | An agent is made with the tools that every plugin offered to its role. KERNEL-9. |
-| The settings type is read through a base class, and from the default of the base's parameter. | Only `Plugin[Settings]` itself was read, so `AgentRole(RoleActor[AgentConfig])` had no settings type. | A test of the runtime found it. CONFIG-4. |
-| `member("module:name")`; `run` writes the plugins' log lines. | `module:Class` was read for plugins only; `run` wrote nothing but what it refused. | A setting names a function; a deployment that runs a protocol says what is sent. |
+| Stop all tasks before unmounting any plugin. | Each task stopped when its owning plugin unmounted. | Prevents shutdown races between actor plugins and the dispatcher (KERNEL-6). |
+| Added `ctx.ready(callback)`. | No lifecycle hook existed between the final mount and task startup. | Lets agents resolve all toolsets offered by later plugins (KERNEL-9). |
+| Resolve config classes through generic base classes and type parameter defaults. | Only direct `Plugin[Config]` annotations were inspected, leaving `AgentRole(RoleActor[AgentConfig])` without its config type. | Caught by runtime plugin tests (CONFIG-4). |
+| Added `member("module:name")` and plugin log output in `firebox run`. | Only `module:Class` plugin imports were resolved; `run` printed only startup errors. | `function` actors reference callables, and running deployments should log dispatched messages. |
 
 ## Known limits
 
-The kernel's own are in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Limitations". These are Tinderbox's.
+Kernel-level limits are listed in [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Limitations". Tinderbox-specific limits are:
 
-- **A change to a running deployment is tested for a route plugin only.** Firebox can replace plugins while the kernel runs, and `python -m firebox run` applies the deployment file again on `SIGHUP` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). PLUGIN-5 covers a plugin that adds routes, and ROLE-13 a plugin that acts as a role ([runtime.md](runtime.md)). No test covers a change to the runtime itself, the bridge or the knowledge server while they run. A hand run of `examples/knowledge-server` on 2026-12-05, with firebox 0.3.0, showed three things:
-  - **A replaced route plugin changed nothing for a caller.** The web server built the app once, when its task started. This is corrected: the web server now serves the app as it is at each request (PLUGIN-5).
-  - **A replaced `rest` or `knowledge` starts the web server again.** The kernel mounts the plugins that depend on the replaced plugin again, and the web server is one of them. Open connections are closed.
-  - **After such a restart, the run no longer ended when the web server ended.** Firebox ended a run only for a task that began at the start. *Since 2026-12-05 this is no longer a special case:* a run never ends because a task ends. A signal, `ctx.home.finish()` or `ctx.home.fail(error)` ends it ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping").
-- **During a change, a request can find a route gone.** The kernel unmounts a plugin before it mounts the plugin that replaces it. A request in between gets `404` for that plugin's routes. A request that is already open stays with the routes that it began with.
-
-- **The host has no step before a message is sent or received.** Transaction signing needs both. It is not built: such a step could refuse a message on receipt, and Claude asked for Richard's word on that first.
-- **uvicorn and the kernel give up at the same moment.** The web server hands uvicorn the grace, rounded up to a whole second. Either uvicorn ends by itself or the kernel cancels it; both unmount.
-- **Three waterfalls.** `Asking`, `ModelRequesting`, `ToolCalling`. Nothing is around a send by a person, a decision model's request, or an HTTP request but Starlette's middleware.
-- **Two groups do not add the same routes to one app.** Each has an app of its own, and the plugin `mount` serves it under a path of the app above ([server.md](server.md), "An app under a path of another"): whoever mounts decides the path.
-- **Nothing checks that a plugin fits this version of Tinderbox.**
-- **Two ways to serve.** `python -m tinderbox.rest DIR` serves a directory with no kernel and no plugin of another's; `python -m firebox run` serves a deployment file.
+- **Live reconfiguration is tested only for route plugins and actor plugins.** Firebox supports applying deployment changes on `SIGHUP` ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Changing a running group"). PLUGIN-5 tests hot-reloading route plugins and ROLE-13 tests hot-reloading actor plugins ([runtime.md](runtime.md)); live replacement of `runtime`, `bridge`, or `knowledge-server` is untested. Manual testing of `examples/knowledge-server` on 2026-12-05 with Firebox 0.3.0 surfaced three behaviors:
+  - **Previously, replacing a route plugin had no effect** because `WebServer` built the FastAPI app once at startup. Fixed: `WebServer` now serves `RestApp.serving()` (`DynamicAsgiApp`), picking up changes on the next request (PLUGIN-5).
+  - **Replacing `rest` or `knowledge-server` restarts `WebServer`**, because the kernel remounts dependent plugins and closes open connections.
+  - **Task exit no longer terminates a kernel run.** Prior to 2026-12-05, Firebox ended a run only when a startup task exited. Since 2026-12-05, task completion never ends a run; only a signal, `ctx.home.finish()`, or `ctx.home.fail(error)` ends it ([kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), "Starting and stopping").
+- **Brief 404 window during hot plugin replacement.** The kernel unmounts the old plugin before mounting its replacement. Requests arriving in between receive `404` for that plugin's routes, while already in-flight requests finish on the snapshot they started with.
+- **No host hooks around message send or receive.** Transaction signing requires both, and a pre-receive hook would allow rejecting incoming messages; this extension point is not yet implemented.
+- **Uvicorn and the kernel share the same shutdown deadline.** `WebServer` passes `math.ceil(ctx.grace)` to Uvicorn as `timeout_graceful_shutdown`. Either Uvicorn finishes draining or the kernel cancels its task; in both cases all plugins unmount cleanly.
+- **Only three waterfalls exist.** `Dispatching`, `ModelRequesting`, and `ToolCalling`. There are no waterfalls around human message submissions, decision-model requests, or HTTP requests (use Starlette middleware via `RestApp.wrap` for HTTP).
+- **Two groups cannot register conflicting routes on a single `RestApp`.** Each group creates its own `RestApp`, and the parent mounts it under a path prefix via `mount` ([server.md](server.md), "Mounted sub-applications").
+- **No plugin version compatibility check.** Tinderbox does not verify that external plugins target the installed version of Tinderbox.
+- **Two CLI entry points for serving.** `python -m tinderbox.rest DIR` serves a standalone knowledge-server directory without Firebox or external plugins; `python -m firebox run` serves a full deployment file.

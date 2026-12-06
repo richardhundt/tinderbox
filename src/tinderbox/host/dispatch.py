@@ -158,7 +158,7 @@ class Dispatcher:
     Determines which turns are due and records invocation outcomes without
     spawning ``asyncio`` tasks. Callers pull turns from ``pending()`` and execute
     them with any concurrency strategy (for example, a runtime spawning one
-    task per invocation; see ``docs/host.md``, "Lanes"), or iterate ``run()``
+    task per invocation; see ``docs/host.md``, "Single-flight dispatch"), or iterate ``run()``
     for sequential single-turn dispatch.
 
     On construction, captures the current log end and queues every currently

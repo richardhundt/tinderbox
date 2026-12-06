@@ -1,97 +1,96 @@
-# Limits on the asks that are open
+# Concurrency limits
 
-The plugin `ask-limits` limits how many actors work at the same time: for one role, and for all roles together.
+The `concurrency-limits` plugin (`tinderbox.limits:ConcurrencyLimits`) caps how many actors execute concurrently, both per role and across all roles combined.
 
-**Status, 2026-12-06:** built by Claude on Richard's word ("Yes, build it"), after the shape in [dispatch-concurrency.md](dispatch-concurrency.md). Richard has not reviewed the rules.
+## Purpose
 
-## What it is for
+The runtime executes each actor dispatch in its own `asyncio` task with no built-in concurrency limit (see [runtime.md](runtime.md)). The right concurrency cap is driven by downstream deployment concerns—such as Docker container scheduling or model endpoint capacity—which Tinderbox cannot know.
 
-The runtime runs each ask as a task of its own and sets no limit ([runtime.md](runtime.md), "Asks at the same time"). How many asks may be open depends on what the deployment runs on, and Tinderbox does not know that. Richard, 2026-12-05: "the choices are driven by *downstream concerns*. Tinderbox cannot know that the concurrency influences container scheduling in docker."
+Concurrency limiting therefore lives in a plugin. `concurrency-limits` handles numeric caps. An application can write its own plugin if concurrency depends on application-specific resources such as an available container.
 
-So a limit is a plugin. This one covers the common case, a number. An application writes its own plugin when its limit depends on something that only the application knows, such as a free container.
-
-## The plugin
+## Plugin configuration
 
 ```yaml
 - id: limits
-  name: ask-limits
+  name: concurrency-limits
   config:
-    asks: 8                      # actors at work, for all roles together
-    roles: {Work/worker: 2}      # actors at work for one role
+    max_concurrent: 8            # maximum concurrent actor invocations across all roles
+    roles: {Work/worker: 2}      # maximum concurrent actor invocations for one role
 ```
 
-| Setting | Meaning |
+| Config field | Description |
 |---|---|
-| `asks` | How many actors work at the same time, for all roles together. 1 or more. When `asks` is not set, there is no limit for all roles together. |
-| `roles` | How many actors work at the same time for one role. A role's name is the protocol's name, a slash, and the role: `Work/worker`. Each number is 1 or more. A role that is not named has no limit of its own. |
+| `max_concurrent` | Maximum number of actors executing simultaneously across all roles. Must be an integer >= 1. If omitted or `None`, there is no global cap. |
+| `roles` | Per-role concurrency caps keyed by protocol-qualified role name (`Protocol/role`, e.g., `Work/worker`). Each cap must be an integer >= 1. Unlisted roles have no per-role cap. |
 
-A deployment that names no `ask-limits` entry has no limit. An entry with no settings limits nothing.
+A deployment without `concurrency-limits` runs with unbounded concurrency. An entry with neither `max_concurrent` nor `roles` imposes no limit.
 
-## How it holds an ask
+## How dispatches are gated
 
-The plugin registers one listener of `Asking`. `Asking` is the event that the runtime fires around each ask: each listener is called before the actor, and calls `next` to go on to it ([runtime.md](runtime.md), RUNTIME-12). The listener works in three steps:
+`ConcurrencyLimits` registers one listener on `Dispatching`, the `Around` waterfall event that the runtime fires around every actor dispatch: each listener runs before the actor and invokes `next()` to proceed ([runtime.md](runtime.md), `RUNTIME-12`). `Limits.wrap` gates each dispatch in three steps:
 
-1. It takes a slot of the ask's role, if the role has a limit. When no slot is free, the ask waits.
-2. It takes a slot of the deployment, if `asks` is set. When no slot is free, the ask waits.
-3. It goes on to the actor. When the actor has answered or failed, it gives back each slot that it took.
+1. Acquire a slot for the dispatch's role, if that role has a configured cap. If none is free, wait.
+2. Acquire a global deployment slot, if `max_concurrent` is set. If none is free, wait.
+3. Call `next()` to run the actor. In a `finally` block, release every acquired slot in reverse order whether the actor returns, raises, or is cancelled.
 
-**Order.** Asks that wait for the same slot get it in the order in which they came.
+**FIFO ordering.** Dispatches waiting on the same `Slots` semaphore acquire slots strictly in arrival order.
 
-**A role at its limit does not hold another role.** An ask takes its role's slot first, and takes a slot of the deployment only when it has its role's slot. So the asks that wait for a role's slot hold no slot of the deployment.
+**A saturated role does not block other roles.** Because `Limits.wrap` acquires the role slot before the global slot, dispatches queued on a role's cap do not hold global slots.
 
-For example, with `asks: 3` and `roles: {Work/worker: 2}`, five asks of the worker arrive at once. Two workers work, and they hold two of the deployment's three slots. The other three asks wait for the worker's slot and hold nothing, so an ask of another role can begin at once.
+For example, with `max_concurrent: 3` and `roles: {Work/worker: 2}`, suppose five `Work/worker` dispatches arrive together. Two workers run and hold two of the three global slots. The remaining three `Work/worker` dispatches wait on the role cap and hold no global slot, so a dispatch for another role can acquire the third global slot and start immediately.
 
-**An ask that waits is open, and its actor has not begun.** `runtime.open()` lists it with `begun: false`. A stop cancels it. Nothing was written for it, so its turn is owed: the next run asks it (RUNTIME-16).
+**Queued dispatches remain active but unstarted.** While waiting for a slot, a dispatch appears in `runtime.active_dispatches()` with `begun: False`. Stopping the runtime cancels waiting dispatches; because nothing was written to the log, their turns remain pending and are dispatched on the next run (`RUNTIME-16`).
 
-**A turn that is asked again takes a slot again.** The second ask of a turn that failed goes through the listener as any other ask does. So does the ask of a parked turn that an operator released.
+**Retries and releases re-acquire slots.** A retry of a failed turn and the re-dispatch of a released parked turn both pass through `Dispatching` and acquire slots like any initial dispatch.
 
-## A limit of your own
+## Writing a custom limit plugin
 
-`ask-limits` uses `Asking` and nothing else, so an application's plugin has the same access. A listener holds an ask by waiting before it calls `next`:
+`concurrency-limits` depends only on the `Dispatching` event, so application plugins have identical capabilities. A custom listener gates a dispatch by awaiting its resource before calling `next()`:
 
 ```python
 class OneContainerEach(Plugin):
     needs = (Runtime,)
 
     async def mount(self, ctx: Context) -> None:
-        ctx.on(Asking, self.held)
+        ctx.on(Dispatching, self.gate)
 
-    async def held(self, asking: Asking, next: Next[Asking]) -> Any:
-        if asking.role != "Work/worker":
+    async def gate(self, dispatching: Dispatching, next: Next[Dispatching]) -> Any:
+        if dispatching.role != "Work/worker":
             return await next()
-        async with self.containers.one() as container:    # the application's own pool; waits until a container is free
+        async with self.containers.one() as container:    # application-managed pool; waits until a container is free
             return await next()
 ```
 
-| Class | What it is |
+| Class | Role |
 |---|---|
-| `Limits(asks=None, roles=None)` | The listener of `ask-limits`. It needs no kernel: `runtime.events.on(Asking, limits.held)` registers it on a runtime directly. A subclass changes which slots an ask takes by overriding `slots(asking)`. `lift()` ends every limit. |
-| `Slots(number)` | A number of slots: `take()` waits when none is free, `give()` hands the slot to whoever waited longest. |
-| `AskLimits` | The plugin: it checks the roles, registers `Limits.held`, and lifts the limits when it is unmounted. A subclass changes the listener by overriding `limits()`. |
+| `Limits(max_concurrent=None, roles=None)` | `Dispatching` listener used by `concurrency-limits`. Can also be registered directly without the kernel via `runtime.events.on(Dispatching, limits.wrap)`. Override `slots(dispatching)` in a subclass to customize which `Slots` instances an invocation acquires and in what order. Call `close()` to remove all caps and release waiting dispatches. |
+| `Slots(limit)` | FIFO async semaphore: `acquire()` waits in arrival order when all slots are in use, `release()` hands a slot directly to the longest-waiting caller, `waiting()` returns the current queue length, and `close()` removes the cap and wakes all waiters. |
+| `LimitsConfig` | Pydantic `PluginConfig` validating `max_concurrent` and `roles` (each >= 1). |
+| `ConcurrencyLimits` | Firebox plugin (`needs = (Runtime,)`): validates configured role names against the runtime on mount, registers `Limits.wrap` on `Dispatching`, and defers `Limits.close` on unmount. Override `limits()` in a subclass to customize `Limits` construction. |
 
 ## Rules
 
-`tests/limits/test_limits.py` has a test for each rule, with the same number.
+`tests/limits/test_limits.py` contains a test for each rule with the matching number.
 
-| Rule | |
+| Rule | Guarantee |
 |---|---|
-| LIMIT-1 | The actors of a role that work at the same time never exceed the role's number. This also holds for a turn that failed and is asked again, and for a parked turn that an operator released. With `asks`, the actors that work at the same time never exceed that number, whatever their roles. Each slot is given back. |
-| LIMIT-2 | Asks that wait for a slot begin in the order in which they came. A role at its limit does not hold an ask of another role. A wait that is cancelled gives its place up. |
-| LIMIT-3 | When the plugin is unmounted while the deployment runs, the asks that it held go on, and nothing is limited from then on. |
-| LIMIT-4 | The settings are checked: a limit below 1 is refused when the entry is read, and a role that the runtime does not have is refused when the plugin is mounted. With no settings, no ask is held. |
+| LIMIT-1 | Concurrent actor invocations for any role never exceed that role's configured cap, including retries of failed turns and re-dispatches of released parked turns. With `max_concurrent`, total concurrent actor invocations across all roles never exceed that cap. Every acquired slot is always released. |
+| LIMIT-2 | Dispatches waiting for a slot start in FIFO arrival order. A role at its cap does not block dispatches for other roles. Cancelling a waiting dispatch removes it from the queue and forfeits its position. |
+| LIMIT-3 | Unmounting `ConcurrencyLimits` while the deployment is running releases all currently waiting dispatches (`close()`) and removes all concurrency limits from that point forward. |
+| LIMIT-4 | Configuration is validated: any limit below 1 is rejected when config is parsed, and any role not registered on the runtime is rejected when the plugin mounts. With no limits configured, no dispatch is held. |
 
-## Choices that Claude made
+## Design choices
 
-| Choice | Why, and what it costs |
+| Choice | Rationale and trade-off |
 |---|---|
-| **Tinderbox ships this plugin.** | A number for each role is what most deployments need, and the plugin shows that `Asking` is enough to build a limit. *The other way:* ship none, and leave every limit to the application. |
-| **The role's slot is taken before the deployment's.** | A role at its limit then holds nothing that another role needs. The cost: an ask that has its role's slot and waits for the deployment's keeps the role's slot meanwhile. |
-| **Unmounting lifts the limits.** | After the unmount the kernel has removed the listener, so a new ask is not limited. An ask that the plugin already held would otherwise still wait for an actor to finish, behind asks that came later. The cost: for a moment after the unmount, more actors work than the number allowed. |
-| **The numbers are fixed at the mount.** | When an entry's settings change, firebox unmounts the plugin and mounts it again. That lifts the old limits and makes new ones. |
+| **Ship `concurrency-limits` as a built-in plugin.** | Numeric per-role and global caps cover most deployments and demonstrate that `Dispatching` is sufficient for custom concurrency control. *Alternative:* ship no plugin and require every application to write its own. |
+| **Acquire the role slot before the global slot.** | Prevents a saturated role from starving other roles of global capacity. *Trade-off:* a dispatch that holds a role slot while waiting for a global slot keeps that role slot occupied until the global slot is granted. |
+| **Unmounting calls `close()` and lifts active limits.** | Once unmounted, firebox removes the `Dispatching` listener, so new dispatches run unthrottled; leaving existing waiters blocked would stall earlier dispatches behind newer ones. *Trade-off:* briefly after unmount, more actors may run simultaneously than the previous cap allowed. |
+| **Limits are fixed at mount time.** | Changing config causes firebox to unmount and remount the plugin, releasing the old limits and creating fresh `Slots` instances for the new configuration. |
 
-## What it does not do
+## Out of scope
 
-- **It does not limit a rate or a cost.** It counts actors at work, and knows nothing of tokens or of requests in a minute.
-- **It does not choose among roles.** Asks get a slot in the order in which they came; there is no priority.
-- **It does not decide which turn is asked.** A lane is one role in one enactment, and the dispatcher gives a lane one ask at a time ([host.md](host.md), "Lanes"). The plugin only makes an ask wait before its actor begins.
-- **It does not count across processes.** The slots are in the process of the deployment.
+- **Rate and cost limiting.** `concurrency-limits` bounds concurrent actor executions only; it tracks neither token usage nor requests per minute.
+- **Role prioritization.** Waiting dispatches are served strictly in FIFO order without priority queues.
+- **Single-flight turn scheduling.** The dispatcher guarantees at most one active invocation per `TurnKey` ([host.md](host.md), "Single-flight dispatch"). This plugin only delays a dispatch before its actor begins.
+- **Cross-process coordination.** Slot counts are tracked in memory within a single deployment process.
