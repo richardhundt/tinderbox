@@ -1,6 +1,6 @@
 # Tinderbox
 
-A modular Python runtime stack for running [flint-lang](https://git.lab.verilon.ai/verilon/flint-lang) multi-agent protocols in production.
+A modular Python runtime stack for running [flint-lang](https://github.com/richardhundt/flint-lang) multi-agent protocols in production.
 
 Tinderbox turns pure `flint-lang` protocol definitions into working applications without heavyweight platform infrastructure:
 
@@ -102,6 +102,6 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | Examples & reference app | `examples/returns-desk/`, `examples/knowledge-server/`, `examples/triage/`, `apps/kindling/` |
 | Tests | `tests/` (mirroring `src/tinderbox/` plus `tests/test_pieces.py` and `tests/test_primitives.py`) |
 
-## Licence
+## License
 
-Not chosen yet.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.

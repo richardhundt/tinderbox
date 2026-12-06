@@ -95,4 +95,3 @@ Evaluate every new feature proposal in this order:
 - **Role-level submission scopes:** currently a token for a role authorizes acting as that role (`RoleClient`), while operational endpoints check runtime scopes (`OperatorClient`); whether acting as a role should require an explicit gate scope remains open.
 - **Row-level access to a caller's own data:** deferred because row-level access control introduces significant complexity around relationship traversal.
 - **Inter-host transport and Kafka log backend.**
-- **Project license and repository hosting.**

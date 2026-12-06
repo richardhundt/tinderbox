@@ -7,6 +7,9 @@ name = "tinderbox"
 version = "0.0.1"
 requires-python = ">=3.13"
 description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for the protocols of flint-lang"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 # The log needs nothing but the standard library.  The agent harness is on
 # Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
@@ -76,6 +79,9 @@ test = [
   "pydantic-ai-slim[mcp]>=2.77",
   "fastmcp>=4",
 ]
+
+[project.urls]
+Repository = "https://github.com/richardhundt/tinderbox"
 
 # `tinderbox` has no module at the top.  Each package under it is a piece,
 # a service or a surface, and none imports upward (tests/test_pieces.py).
