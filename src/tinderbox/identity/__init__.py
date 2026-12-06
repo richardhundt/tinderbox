@@ -8,25 +8,26 @@
     await identity.claims(token.text)                        # Claims(principal, role, expires)
 
 A principal is an agent, a service or a person with a key.  A token is for
-one role that the principal is bound to.  A key is kept as its hash, by
-``pwdlib`` (Argon2); a token is a JWT, by PyJWT, and is kept nowhere.  A
-token ends at its time, and also when its principal is removed, is given
-another key, or may no longer act in its role.
+one role that the principal is bound to.  The store keeps a key only as
+its hash, made by ``pwdlib`` (Argon2).  A token is a JWT, made by PyJWT,
+and no store keeps it.  A token expires at its expiry time.  It also stops
+being valid when its principal is removed, when the principal gets another
+key, or when the principal may no longer act in the token's role.
 
-These are the building blocks of FastAPI's guide to security.  It is
-small on purpose: no sign-up, no token that renews another.
-``PrincipalStore`` is the port of its store, and ``SqlitePrincipalStore``
-the first, in a file of its own.  ``docs/identity.md`` has the rules, the
-choices and the limits.
+The package uses the building blocks of FastAPI's guide to security.  It
+is small on purpose: it does not have a sign-up, or a token that renews
+another token.  ``PrincipalStore`` is the port of the identity's store,
+and ``SqlitePrincipalStore`` is the first store, in a file of its own.
+``docs/identity.md`` has the rules, the choices and the limits.
 
-An identity can live in a directory of its own, for a deployment that has
-no knowledge service to keep it:
+An identity can live in a directory of its own.  This is for a deployment
+that does not have a knowledge service to keep the identity:
 
     python -m tinderbox.identity create who
     python -m tinderbox.identity add who alice              # prints the key, this once
     python -m tinderbox.identity bind who alice Refund/support
 
-This piece imports PyJWT and pwdlib.  It imports no other piece.
+This piece imports PyJWT and pwdlib.  It does not import any other piece.
 """
 
 from tinderbox.identity.identity import (

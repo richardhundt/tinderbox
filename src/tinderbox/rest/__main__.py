@@ -2,9 +2,9 @@
 
     python -m tinderbox.rest DIR --port 8765
 
-This is the short way to a knowledge server, with no deployment file.  A
-deployment file serves whatever it names: ``python -m firebox
-run``.  The command is Typer's.
+This command is the short way to run a knowledge server, without a
+deployment file.  With a deployment file, ``python -m firebox run`` serves
+whatever the file names.  The command is a Typer command.
 """
 
 import sys
@@ -34,7 +34,7 @@ def serve(
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Serve, and give the code that the shell gets."""
+    """Run the command, and return its exit code for the shell."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

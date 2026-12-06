@@ -1,22 +1,25 @@
-"""The port of a store: what a knowledge base asks of the database under
-it.
+"""The port of a store: the calls that a knowledge base makes on the
+database under it.
 
 A store keeps three things: entities, the cells of their properties, and
-links.  It has no table for an entity type.  What a value is and how it
-compares is settled before a store sees it: a write comes with each cell,
-and a read with a selection.
+links.  It does not have a table for each entity type.  The knowledge base
+settles each value's normal form and how it compares before the store sees
+the value.  So each write carries its cells, and each read carries a
+selection.
 
-It also keeps the ontology that its entities were written under, as a
-document that it does not read.  So a store cannot be opened under
-another ontology than its own.
+A store also keeps the ontology that its entities were written under, as a
+document that it does not read.  So a knowledge base cannot open a store
+under an ontology other than the store's own.
 
-And it keeps marks: a JSON document under a name, written in the same
-step as a batch of writes.  A store does not read a mark.  Whoever writes
-facts from somewhere else keeps there how far it has come, so that the
-facts and the place are never apart.
+A store also keeps marks.  A mark is a JSON document under a name, written
+in the same transaction as a batch of writes, and the store does not read
+it.  A writer that copies facts from another source keeps in a mark how
+far it has read in that source, so that the facts and that position are
+always written together.
 
-A store is not a coroutine; a knowledge base gives it a thread.  One store
-has one database of its own, which no other piece opens.
+A store's methods are not coroutines; the knowledge base calls each one in
+a thread.  Each store has its own database, and no other piece opens that
+database.
 """
 
 from __future__ import annotations
@@ -34,8 +37,9 @@ from tinderbox.knowledge.selection import Selection
 
 @dataclass(frozen=True)
 class SetEntity:
-    """Make the entity, or replace each of its cells.  ``texts`` has, for
-    each property that a search reads, its text as the search folds it."""
+    """A write that creates the entity, or replaces all of its cells.
+    ``texts`` maps each property that a search reads to the property's
+    text, folded as the search folds it."""
 
     ref: Ref
     cells: Mapping[str, Cell]
@@ -44,7 +48,8 @@ class SetEntity:
 
 @dataclass(frozen=True)
 class DropEntity:
-    """Remove the entity, and each link from it and to it."""
+    """A write that removes the entity, and each link from it and to
+    it."""
 
     ref: Ref
 
@@ -64,8 +69,8 @@ Write = SetEntity | DropEntity | AddLink | DropLink
 
 @dataclass(frozen=True)
 class Candidate:
-    """A text that has one of the trigrams of a search: whose it is, and
-    the text."""
+    """A text that has at least one of a search's trigrams: the entity
+    and the property that the text belongs to, and the text."""
 
     ref: Ref
     name: str
@@ -73,49 +78,54 @@ class Candidate:
 
 
 class Store(Protocol):
-    """What every store does.  ``tests/knowledge/store_rules.py`` has the
-    rules that each implementation is held to."""
+    """The methods that every store implements.
+    ``tests/knowledge/store_rules.py`` has the rules that each
+    implementation must pass."""
 
     def ontology(self) -> JsonValue | None:
-        """The ontology that the store keeps, as it was given, or ``None``
-        for a store that was given none."""
+        """Return the ontology that the store keeps, unchanged from how it
+        was set, or ``None`` when no ontology has been set."""
         ...
 
     def set_ontology(self, document: JsonValue, writes: Sequence[Write] = ()) -> None:
-        """Keep *document* as the ontology and make each of *writes*: both,
-        or neither."""
+        """Keep *document* as the ontology and apply each of *writes*, in
+        one transaction: both happen, or neither does."""
         ...
 
     def apply(self, writes: Sequence[Write], mark: tuple[str, JsonValue] | None = None) -> None:
-        """Make each of *writes*, in order, and keep the document of
-        *mark* under its name: all of it, or none."""
+        """Apply each of *writes* in order, and keep the document of *mark*
+        under its name, in one transaction: all of it happens, or none of
+        it does."""
         ...
 
     def mark(self, name: str) -> JsonValue | None:
-        """The document that was last kept under *name*, or ``None``."""
+        """Return the document that was last kept under *name*, or
+        ``None``."""
         ...
 
     def refs(self) -> list[Ref]:
-        """Each entity that there is, by its type and its id."""
+        """Return the ref of each entity in the store."""
         ...
 
     def entity(self, ref: Ref) -> dict[str, JsonValue] | None:
-        """The value of each property of the entity, or ``None`` when
-        there is no such entity."""
+        """Return the value of each property of the entity, or ``None``
+        when the entity does not exist."""
         ...
 
     def entities(self, selection: Selection) -> list[tuple[Ref, dict[str, JsonValue]]]:
-        """The entities that *selection* asks for, in its order."""
+        """Return the entities that *selection* selects, in the
+        selection's order."""
         ...
 
     def links(self, source: Ref | None, type: str | None, target: Ref | None) -> list[Link]:
-        """The links that have each of what is given, by source, type and
-        target."""
+        """Return the links that match each of *source*, *type* and
+        *target* that is not ``None``."""
         ...
 
     def candidates(self, trigrams: Sequence[str], type: str | None, limit: int) -> list[Candidate]:
-        """Texts that have one or more of *trigrams*, of entities of
-        *type* when it is given; *limit* at most."""
+        """Return at most *limit* texts that have one or more of
+        *trigrams*.  When *type* is given, return only the texts of
+        entities of that type."""
         ...
 
     def close(self) -> None: ...

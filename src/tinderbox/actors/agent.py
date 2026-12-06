@@ -1,22 +1,23 @@
 """A role that a language model acts as: the agent harness.
 
-From the outside ``AgentActor`` is an actor like any other: a turn in, a
-transaction out (Richard, 2026-12-02: "From the outside though, you're
-still expecting a filled template").  Inside, a turn has two steps, and
-each is a run of a Pydantic AI agent:
+From the outside, ``AgentActor`` is an actor like any other: it takes a
+turn and returns a transaction (Richard, 2026-12-02: "From the outside
+though, you're still expecting a filled template").  Inside, a turn has
+two steps, and each step is a run of a Pydantic AI agent:
 
 1. **Work.**  The model reads with its tools and thinks in its own words.
-   The run ends when the model answers with no tool call, or at the limits
-   of usage that the deployment gave.
-2. **Decide.**  One more run on the whole conversation.  The tools are in
-   the request and closed, and the answer is held to the JSON Schema of the
-   messages that the role can send now.  The answer is one of those
-   messages; there is no answer that sends nothing.
+   The run ends when the model answers without a tool call, or when it
+   reaches a usage limit that the deployment set.
+2. **Decide.**  One more run, on the whole conversation.  The request
+   still lists the tools, but they are closed.  The answer is constrained
+   to the JSON Schema of the messages that the role can send now, so the
+   answer is one of those messages.  Every possible answer sends a
+   message.
 
-Pydantic AI has the loop, the tools, the model and the retries.  What is
-here is what Tinderbox adds: the turn as a prompt, the schema of the
-decision from flint-lang, the engine as the judge of an answer, and the
-tools closed while the model decides.
+Pydantic AI provides the loop, the tools, the model and the retries.  This
+module adds what Tinderbox needs: the turn as a prompt, the decision's
+schema from flint-lang, the engine as the judge of an answer, and the
+closing of the tools while the model decides.
 
 A tool reads.  The harness cannot check that: a tool that writes breaks
 the rule that everything goes by the log, and that is the fault of whoever
@@ -53,9 +54,10 @@ from tinderbox.actors.turns import Turn, checked, template_of
 
 @dataclass
 class ClosedToolset(WrapperToolset[TurnContext]):
-    """Tools that the model is shown and cannot call.  The decision has
-    them, because the conversation has their calls; a call is answered with
-    the ``closed`` prompt, and nothing runs."""
+    """Tools that the model is shown but cannot call.  The decision's
+    request includes them, because the conversation contains calls to them.
+    The toolset answers a call with the ``closed`` prompt, as a
+    ``ModelRetry``, and does not run the tool."""
 
     prompts: Prompts
 
@@ -66,24 +68,30 @@ class ClosedToolset(WrapperToolset[TurnContext]):
 class AgentActor(ModelActor):
     """An actor that a language model drives: it works, then it decides.
 
-    *model* is a model of Pydantic AI, or the name of one.  *brief* is the
-    deployment's own words to the model about its role.  *instructions* has
-    the instruction of a message under its name, as the head of a protocol
-    document has them.  *prompts* are the texts that the model is shown.
-    *tools* and *toolsets* are what the model reads with, as Pydantic AI
-    takes them.  *limits* bounds the work: at a limit the model decides on
-    what it has, and a limit that stops it before it has read or said
-    anything is Pydantic AI's ``UsageLimitExceeded``.  With a limit of 0
-    requests it decides at once.
-    *attempts* is how often the model can answer the decision.  *settings*
-    go with each request.  *observe* is told of each thing that the model
-    is sent and answers, as *events* makes them: AG-UI's (``observing``).
-    *capabilities* are Pydantic AI's, for both runs of a turn: its own way
-    to put something around a request to the model or a call of a tool.
+    *model* is a Pydantic AI model, or the name of one.  *brief* is the
+    deployment's own text to the model about its role.  *instructions*
+    maps a message's name to its instruction, as the head of a protocol
+    document has them.  *prompts* holds the texts that the model is shown.
+    *tools* and *toolsets* are what the model reads with, in the forms that
+    Pydantic AI accepts.
 
-    A subclass can change a step: ``context`` (of ``ModelActor``),
-    ``work``, ``decide``, ``output`` and ``accept`` are each one thing, and
-    ``ran`` is one run of an agent of Pydantic AI with what it did told.
+    *limits* bounds the work.  When the work reaches a limit, the model
+    decides on what it has.  When a limit stops the model before it has
+    read or said anything, the actor raises Pydantic AI's
+    ``UsageLimitExceeded``.  With a request limit of 0, the model decides
+    at once.  *attempts* is how many answers the model can give to the
+    decision.  *settings* are sent with each request.
+
+    *observe* is called with an event for each thing that the model is sent
+    and each thing that it answers.  *events* makes those events, which are
+    AG-UI's (``observing``).  *capabilities* are Pydantic AI capabilities,
+    for both runs of a turn; a capability is Pydantic AI's own way to wrap a
+    request to the model or a tool call.
+
+    A subclass can override one step: ``context`` (inherited from
+    ``ModelActor``), ``work``, ``decide``, ``output`` and ``accept`` each
+    do one thing, and ``ran`` performs one run of a Pydantic AI agent and
+    reports to the observer what the run did.
     """
 
     def __init__(
@@ -125,10 +133,11 @@ class AgentActor(ModelActor):
         )
 
     def offered(self) -> list[AbstractToolset[TurnContext]]:
-        """The toolsets of the actor now: its own tools, and those that
-        were given, which may be a function that is asked at each turn.
-        A toolset that is offered or withdrawn after the actor was made
-        is therefore there, or gone, at the next turn."""
+        """The actor's toolsets at this moment: its own tools, and the
+        toolsets that it was given.  The given toolsets may be a function,
+        which is called at each turn.  So a toolset that is offered or
+        withdrawn after the actor was made appears, or disappears, at the
+        next turn."""
         given = self._toolsets() if callable(self._toolsets) else self._toolsets
         return [*self._own, *given]
 
@@ -138,13 +147,14 @@ class AgentActor(ModelActor):
         return len(self.offered()) > 0
 
     def context(self, turn: Turn) -> TurnContext:
-        """What the prompts and the tools read of *turn*, with the
-        toolsets that the role is offered as the turn begins."""
+        """The ``TurnContext`` of *turn*, which the prompts and the tools
+        read, with the toolsets that the role is offered when the turn
+        begins."""
         offered = self.offered()
         return replace(super().context(turn), tools=len(offered) > 0, toolsets=tuple(offered))
 
     async def __call__(self, turn: Turn) -> Transaction:
-        """The transaction of *turn*, or ``NoMessage``."""
+        """Return the transaction for *turn*, or raise ``NoMessage``."""
         context = self.context(checked(self.protocol, turn))
         try:
             return await self.decide(context, await self.work(context))
@@ -157,12 +167,12 @@ class AgentActor(ModelActor):
     # -- a run, with what it did told ----------------------------------------------------
 
     async def ran(self, agent: Agent[TurnContext, Any], context: TurnContext, step: str, prompt: str, **given: Any) -> AgentRunResult[Any]:
-        """One run of *agent* for the step *step* of the turn: what
-        ``agent.run`` gives.  The run is gone through node by node, as
-        ``run`` goes through it, and who observes is told what the model is
-        told in the step and what each node shows: what the model is sent,
-        and what it answered.  The model is
-        asked as it was, and not as a stream."""
+        """One run of *agent* for the step *step* of the turn, with the
+        result that ``agent.run`` returns.  This method iterates over the
+        run node by node, as ``agent.run`` does.  It passes the observer the
+        instructions that the model is given in the step, and what each node
+        shows: what the model is sent, and what it answered.  The model is
+        called as before, without streaming."""
         await self.told(context, self.events.started(step, self.prompts.instructions(context)))
         try:
             async with agent.iter(prompt, deps=context, capabilities=self.capabilities or None, **given) as run:
@@ -178,7 +188,7 @@ class AgentActor(ModelActor):
             await self.told(context, self.events.finished(step))
 
     async def told(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:
-        """Tell who observes of *events*, in order."""
+        """Pass *events* to the observer, one by one and in order."""
         if self.observe is not None:
             for event in events:
                 given = self.observe(context.turn, as_json(event))
@@ -188,8 +198,8 @@ class AgentActor(ModelActor):
     # -- work --------------------------------------------------------------------------
 
     async def work(self, context: TurnContext) -> list[ModelMessage]:
-        """The model works.  The conversation that it leaves; empty when
-        the limits give it no request."""
+        """Run the work step, and return the conversation that it leaves.
+        The conversation is empty when the limits allow no request."""
         if self.limits.request_limit == 0:
             return []
         with capture_run_messages() as messages:
@@ -211,9 +221,10 @@ class AgentActor(ModelActor):
 
     @staticmethod
     def settled(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
-        """*messages* without an end that a conversation cannot have: a
-        limit can stop a run after the model called its tools and before
-        they ran."""
+        """*messages* without a trailing message that a conversation cannot
+        end with: a response whose tool calls were not answered, or an empty
+        request.  A limit can stop a run after the model called its tools
+        and before the tools ran."""
         kept = list(messages)
         while len(kept) > 0:
             last = kept[-1]
@@ -227,7 +238,8 @@ class AgentActor(ModelActor):
     # -- decide ------------------------------------------------------------------------
 
     async def decide(self, context: TurnContext, history: Sequence[ModelMessage]) -> Transaction:
-        """The model decides, on *history*: the message that it sends."""
+        """Run the decision step on *history*, and return the transaction
+        that the model sends."""
         prompt = self.prompts.decide(context)
         if len(history) == 0:
             prompt = self.prompts.turn(context) + "\n\n" + prompt
@@ -235,8 +247,9 @@ class AgentActor(ModelActor):
         return result.output
 
     def decider(self, context: TurnContext) -> Agent[TurnContext, Transaction]:
-        """The agent of one decision.  It is made for the turn, because
-        its output is the turn's messages."""
+        """Make the agent for one decision.  The actor makes a new agent
+        for each turn, because the agent's output type is the turn's
+        messages."""
         agent: Agent[TurnContext, Any] = Agent(
             self.model,
             output_type=self.output(context),
@@ -250,8 +263,9 @@ class AgentActor(ModelActor):
         return agent
 
     def output(self, context: TurnContext) -> NativeOutput[Any]:
-        """What the decision is held to: one schema for each message that
-        the role can send now, as flint-lang publishes it, and no other."""
+        """The output type that constrains the decision: one schema for
+        each message that the role can send now, as flint-lang publishes
+        it, and no other schema."""
         kinds = [
             StructuredDict(self.schemas.transaction([template])["anyOf"][0], name=offer.label)
             for offer, template in zip(context.offers, context.turn["templates"])
@@ -259,8 +273,10 @@ class AgentActor(ModelActor):
         return NativeOutput(kinds, name="message")
 
     def accept(self, ctx: RunContext[TurnContext], given: dict[str, Any]) -> Transaction:
-        """*given* as a transaction, when it is a message of the turn and
-        the engine accepts it; else the model is told why and asked again."""
+        """Return *given* as a transaction when it is a message of the turn
+        and the engine accepts it.  Otherwise raise ``ModelRetry`` with the
+        ``refused`` prompt, which tells the model why, so that the model is
+        asked again."""
         context = ctx.deps
         turn = context.turn
         if set(given) != {"protocol", "message", "keys", "out"}:

@@ -17,11 +17,11 @@ from ag_ui.core import BaseEvent, RunErrorEvent, RunFinishedEvent, RunStartedEve
 from tinderbox.trajectory.port import CUT, Kept, Run, TurnName
 
 APPLICATION_ID = 0x54524A59
-"""What marks a SQLite file as trajectories of this package: the letters
-TRJY."""
+"""The ``application_id`` that marks a SQLite file as trajectories of this
+package: the letters TRJY."""
 
 FORM = 1
-"""The form of the file, kept as its ``user_version``."""
+"""The format version of the file, stored as its ``user_version``."""
 
 _SCHEMA = (
     # AUTOINCREMENT: a number is never given twice, so a place and a run stay what they named after a prune.
@@ -40,8 +40,8 @@ _EVENTS = "SELECT event.place, event.run, event.at, run.protocol, run.role, run.
 
 
 class NotTrajectories(Exception):
-    """The file is not trajectories of this package, or it has another
-    form."""
+    """Raised when a file is not trajectories of this package, or when it
+    has a different format version."""
 
 
 def _json(event: BaseEvent) -> dict[str, Any]:
@@ -49,8 +49,8 @@ def _json(event: BaseEvent) -> dict[str, Any]:
 
 
 class SqliteTrajectories:
-    """Trajectories in one SQLite file.  ``create`` makes the file and
-    ``open`` opens one that is there.  One process writes it."""
+    """Trajectories in one SQLite file.  ``create`` creates a new file, and
+    ``open`` opens an existing one.  One process writes to the file."""
 
     def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
         self._connection = connection
@@ -59,8 +59,8 @@ class SqliteTrajectories:
 
     @classmethod
     def create(cls, path: str | os.PathLike[str]) -> Self:
-        """New, empty trajectories at *path*.  A file that is there is a
-        ``FileExistsError``."""
+        """Create new, empty trajectories at *path*.  Raise
+        ``FileExistsError`` when a file already exists at *path*."""
         where = Path(path)
         with open(where, "x"):
             pass
@@ -75,9 +75,9 @@ class SqliteTrajectories:
 
     @classmethod
     def open(cls, path: str | os.PathLike[str]) -> Self:
-        """The trajectories at *path*.  No file there is a
-        ``FileNotFoundError``; a file that is something else is
-        ``NotTrajectories``."""
+        """Open the trajectories at *path*.  Raise ``FileNotFoundError``
+        when there is no file at *path*, and ``NotTrajectories`` when the
+        file is something else."""
         where = Path(path)
         if not where.is_file():
             raise FileNotFoundError(f"no trajectories at {where}")
@@ -194,7 +194,7 @@ class SqliteTrajectories:
     # -- the file ----------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close the file.  The store is of no use after."""
+        """Close the file.  The store cannot be used after this call."""
         with self._lock:
             self._connection.close()
 
@@ -206,8 +206,8 @@ class SqliteTrajectories:
 
 
 class _Written:
-    """One transaction: what is written in the block is kept whole, or
-    not at all."""
+    """One transaction: the writes in the block are committed together, or
+    rolled back together when the block raises."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

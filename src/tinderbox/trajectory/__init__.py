@@ -8,17 +8,19 @@
     store.read(1, 100)                  # each event from a place on, of every turn
 
 A **turn** is named by the hash of its protocol, its role and the value
-of each entry key.  A **run** is one ask of a turn: a turn that failed
-and is asked again has a second run.  An **event** is one of AG-UI's, as
-JSON; the store makes the three that begin and end a run, and keeps the
-others as they are handed to it.
+of each entry key.  A **run** is one ask of a turn, so a turn that failed
+and is asked again has a second run.  An **event** is one of AG-UI's
+events, as JSON.  The store creates the three events that begin and end a
+run (``RUN_STARTED``, ``RUN_FINISHED`` and ``RUN_ERROR``), and keeps every
+other event as the caller passes it.
 
-Nothing is decided from what is kept here (decision 0002): it is nearer
-to a program's log than to the log of the host.  It can be pruned, and
-the file can be deleted while the deployment does not run.
+No component makes a decision from what this store keeps (decision 0002),
+so the store is closer to a program's log than to the host's log.  The
+store can be pruned, and its file can be deleted while the deployment is
+not running.
 
-The port is ``Trajectories``; ``SqliteTrajectories`` is the store there
-is.  The rules are in ``docs/trajectory.md``.  This piece imports the
+The port is ``Trajectories``, and ``SqliteTrajectories`` is the only store
+so far.  The rules are in ``docs/trajectory.md``.  This piece imports the
 standard library and AG-UI's events.
 """
 

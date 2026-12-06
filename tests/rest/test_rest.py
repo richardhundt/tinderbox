@@ -222,7 +222,7 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     for name in ("Entity", "Link", "Found", "Ontology", "Put", "Patch", "Grant", "Keyed", "TokenAnswer", "Me", "PrincipalAnswer"):
         assert name in spec["components"]["schemas"], name
     assert spec["paths"]["/entities/{type}/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Entity"}
-    assert "Takes `gate.grants:write`" in spec["paths"]["/grants"]["put"]["description"]
+    assert "Requires `gate.grants:write`" in spec["paths"]["/grants"]["put"]["description"]
 
 
 def test_rest_12_the_service_is_opened_when_the_app_starts_and_closed_when_it_ends(directory: Path, owner_key: str) -> None:

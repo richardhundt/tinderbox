@@ -5,9 +5,9 @@
       config:
         directory: kb          # a deployment that `python -m tinderbox.service create` made
 
-It opens the deployment when it is mounted, provides ``KnowledgeService``
-and the ``Identity`` of the deployment, and closes the deployment when it
-is unmounted.
+When the plugin is mounted, it opens the deployment and provides
+``KnowledgeService`` and the deployment's ``Identity``.  When the plugin is
+unmounted, it closes the deployment.
 """
 
 from __future__ import annotations
@@ -22,16 +22,16 @@ from tinderbox.service.service import KnowledgeService
 
 class KnowledgeServerConfig(PluginConfig):
     directory: Path
-    """The directory of the deployment.  A path that does not start at the
-    root is taken from the directory of the deployment file."""
+    """The directory of the deployment.  A relative path is resolved
+    against the directory of the deployment file."""
 
 
 class KnowledgeServer(Plugin[KnowledgeServerConfig]):
     """Provides the knowledge service of a directory, with its identity
-    and its gate: the principals of that directory and the tokens that it
-    signs, and the scopes of each role.  So whatever else the deployment
-    has signs its callers in the same way, and asks the same gate what
-    each may do."""
+    and its gate: the principals of that directory, the tokens that it
+    signs, and the scopes of each role.  So every other part of the
+    deployment signs its callers in the same way, and asks the same gate
+    what each caller may do."""
 
     provides = (KnowledgeService, Identity, Gate)
 

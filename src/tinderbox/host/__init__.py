@@ -1,10 +1,10 @@
 """The host: the records of the roles that it takes, kept in a log.
 
-flint-lang's engine is pure: it is handed a record and gives an answer.  A
-host is what keeps the records.  Each message that the engine accepts is an
-entry in the host's log, and a record is the entries of its role and its
-enactment, taken in again.  A host that stops and starts has the same
-records.
+flint-lang's engine is pure: it takes a record as an argument and returns
+an answer.  A host keeps the records.  Each message that the engine
+accepts is an entry in the host's log, and a record is rebuilt from the
+entries of its role and its enactment.  A host that stops and starts has
+the same records.
 
     host = Host(log, [(protocol, "customer"), (protocol, "support")])
 
@@ -15,22 +15,24 @@ records.
     host.receive(sent)                                       # a message from another host
     host.records(hash, "support")                            # one record for each enactment
 
-A ``Dispatcher`` asks the actors as the log says: a role is asked when an
-entry changes its record and it has a message enabled.
+A ``Dispatcher`` asks the actors as the log says: it asks a role when an
+entry changes the role's record and the role has a message enabled.
 
     dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...], policy=RetryPolicy(...), escalate=tell)
     async for asked in dispatcher.run(): ...                 # to the end of the log, one ask at a time
     async for due in dispatcher.due(): ...                   # or each turn that is due, for a caller that asks by itself
 
-The dispatcher makes no task.  ``run`` asks one turn at a time; a caller of
-``due`` runs the asks as it likes and calls ``answered`` for each, as the
-runtime does with a task for each ask.
+The dispatcher does not start an ``asyncio`` task.  ``run`` asks one turn
+at a time.  A caller of ``due`` runs the asks as it likes and calls
+``answered`` for each; the runtime does so, with a task for each ask.
 
-A turn that failed is asked again under the policy, or parked, and then
-the operator is told: ``dispatcher.parked()``, ``dispatcher.release(...)``.
+The dispatcher asks a turn that failed again under the policy, or it
+parks the turn and then tells the operator.  The operator reads the
+parked turns with ``dispatcher.parked()`` and releases one with
+``dispatcher.release(...)``.
 
-What each function gives and refuses, the form of an entry, and what a host
-rests on, are in ``docs/host.md``.
+What each function returns and refuses, the form of an entry, and what a
+host rests on are in ``docs/host.md``.
 
 This piece imports flint-lang and the standard library.  It does not import
 the log piece: it takes any log that has ``append`` and ``read``.

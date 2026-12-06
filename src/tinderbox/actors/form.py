@@ -38,7 +38,7 @@ def _shown(value: Any) -> str:
 
 
 def _input(name: str, schema: Mapping[str, Any]) -> str:
-    """The input of the value *name*, which the sender supplies."""
+    """The HTML input for the value *name*, which the sender supplies."""
     field = escape(f"out.{name}", quote=True)
     shape, can_be_null = _shape(schema), nullable(schema)
     # A String can be empty, so its input is not required.  Each other value that cannot be null is.
@@ -81,10 +81,11 @@ def _one(protocol: Protocol, schemas: Schemas, template: Template, action: str, 
 
 def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Mapping[str, str] | None = None) -> str:
     """*turn* as HTML: one form for each message that the role can send
-    now.  A form shows the keys of the message and the values that it
-    reads, which the person does not change, and has an input for each
-    value that the person supplies, of a kind that follows its type.  It
-    posts to *action*.  The HTML has no script and no style."""
+    now.  A form shows the message's keys and the values that the message
+    reads, which the person cannot change.  It has an input for each value
+    that the person supplies, and the kind of each input follows the
+    value's type.  The form posts to *action*.  The HTML does not contain a
+    script or a style."""
     turn = checked(protocol, turn)
     schemas = Schemas(protocol)
     forms = [
@@ -95,9 +96,9 @@ def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Ma
 
 
 def _value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> Any:
-    """The JSON value that the person entered for one input.  What does
-    not read as a value of the type is passed on as the text that was
-    entered: the engine then says where the type is wrong."""
+    """The JSON value that the person entered for one input.  Text that
+    does not parse as a value of the type is returned as the text that was
+    entered, and the engine then reports where the type is wrong."""
     shape, can_be_null = _shape(schema), nullable(schema)
     if shape == "boolean" and not can_be_null:
         return field in fields
@@ -120,10 +121,10 @@ def _value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> 
 
 def transaction(protocol: Protocol, turn: object, fields: Mapping[str, str]) -> Transaction:
     """The transaction that *fields*, the posted fields of one form of
-    *turn*, stand for.  The message and the keys are taken from the turn,
-    not from the post: a post that names no message of the turn is a
-    ``ValueError``.  Whether the values are right is the engine's to
-    say."""
+    *turn*, stand for.  The function takes the message and the keys from
+    the turn, not from the post.  A post that does not name a message of
+    the turn, with its keys, raises ``ValueError``.  The engine, not this
+    function, decides whether the values are right."""
     turn = checked(protocol, turn)
     try:
         keys = json.loads(fields.get("keys", ""))

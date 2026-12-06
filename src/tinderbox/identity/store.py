@@ -1,12 +1,13 @@
-"""The port of a principal store: what an identity asks of the database
-under it.
+"""The port of a principal store: the calls that an identity makes on the
+database under it.
 
 A store keeps two things, each as text: principals with the hash of
-their key, and which roles each may act in.  It never sees a key, it keeps
-no token, and it does not read a role.
+their key, and the roles that each principal may act in.  A store never
+sees a key, does not keep any token, and does not interpret a role.
 
-A store is not a coroutine; an identity gives it a thread.  One store has
-one database of its own, which no other piece opens.
+A store's methods are not coroutines, so an identity calls them in a
+worker thread.  Each store has a database of its own, which no other
+piece opens.
 """
 
 from __future__ import annotations
@@ -15,37 +16,40 @@ from typing import Protocol
 
 
 class PrincipalStore(Protocol):
-    """What every principal store does.  ``tests/identity/principal_rules.py``
-    has the rules that each implementation is held to."""
+    """The methods that every principal store provides.
+    ``tests/identity/principal_rules.py`` has the rules that each
+    implementation is tested against."""
 
     def put(self, name: str, key: str) -> None:
-        """Keep the principal *name* with the hash *key* of its key, or
-        replace the hash of one that is there."""
+        """Store the principal *name* with *key*, the hash of its key.  When
+        the principal already exists, replace its hash."""
         ...
 
     def key(self, name: str) -> str | None:
-        """The hash of the key of *name*, or ``None`` when there is no such
-        principal."""
+        """Return the hash of the key of *name*, or ``None`` when there is no
+        such principal."""
         ...
 
     def remove(self, name: str) -> None:
-        """Remove the principal, with each of its roles."""
+        """Remove the principal and each of its roles."""
         ...
 
     def principals(self) -> list[str]:
-        """The name of each principal, in order."""
+        """Return the name of each principal, in order."""
         ...
 
     def bind(self, name: str, role: str) -> None:
-        """Keep that *name* may act as *role*.  The same again is one."""
+        """Record that *name* may act as *role*.  Binding the same role again
+        does not add a second binding."""
         ...
 
     def unbind(self, name: str, role: str) -> None:
-        """Remove that.  What is not there is no error."""
+        """Remove the record that *name* may act as *role*.  Removing a
+        binding that does not exist is not an error."""
         ...
 
     def roles(self, name: str) -> list[str]:
-        """The roles that *name* may act in, in order."""
+        """Return the roles that *name* may act in, in order."""
         ...
 
     def close(self) -> None: ...

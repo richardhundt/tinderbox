@@ -9,18 +9,18 @@
     scopes.allows("read", "Order")                           # True
 
 A scope is ``noun:verb``: a noun that the gate was given, and ``read`` or
-``write``.  A role is a role of a protocol.  The gate knows no principal:
-who plays a role is settled before it, by an outer layer, which then asks
-for the role's scopes.  It does not know what its scopes guard either:
-``tinderbox.service`` puts it in front of a knowledge base.  It is not a
-general system of access rules.
+``write``.  A role is a role of a protocol.  The gate does not know a
+principal: an outer layer decides who plays a role before the gate is
+involved, and then asks the gate for the role's scopes.  The gate does not
+know what its scopes guard either: ``tinderbox.service`` puts it in front
+of a knowledge base.  It is not a general system of access rules.
 
-``GrantStore`` is the port of its store, and ``SqliteGrantStore`` the
-first, in a file of its own.  ``docs/gate.md`` has the rules, the choices
-and the limits.
+``GrantStore`` is the port of the gate's store, and ``SqliteGrantStore`` is
+the first store, in a file of its own.  ``docs/gate.md`` has the rules, the
+choices and the limits.
 
-This piece imports flint-lang, for the roles of a protocol.  It imports no
-other piece.
+This piece imports flint-lang, for the roles of a protocol.  It does not
+import any other piece.
 """
 
 from tinderbox.gate.gate import GRANTS, Gate, UnknownNoun, UnknownRole

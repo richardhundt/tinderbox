@@ -1,4 +1,4 @@
-"""The knowledge service from a shell: what its operator does.
+"""The operator's commands for a knowledge service, from a shell.
 
     python -m tinderbox.service create DIR --ontology ontology.json
     python -m tinderbox.service load DIR refund.protocol.json
@@ -6,8 +6,8 @@
     python -m tinderbox.service add DIR desk-agent            # prints the key, this once
     python -m tinderbox.service bind DIR desk-agent Refund/support
 
-Whoever can write the files of a deployment is its operator: nothing here
-asks for a token.  The commands are Typer's.
+Whoever can write a deployment's files is its operator, so none of these
+commands asks for a token.  The commands are Typer commands.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tinderbox.service.service import KnowledgeService
 
 PROGRAM = "python -m tinderbox.service"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""What a command says in one line and ends with 1 for."""
+"""The errors that a command reports in one line, exiting with code 1."""
 
 app = typer.Typer(help="A knowledge base for agents: its operator's commands.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -54,7 +54,7 @@ async def _awaited[T](given: Awaitable[T]) -> T:
 
 @app.command()
 def create(directory: Directory, ontology: Annotated[Path, typer.Option(help="The file of the ontology, as JSON.")]) -> None:
-    """Make a deployment in a new or empty directory."""
+    """Create a deployment in a new or empty directory."""
     KnowledgeService.create(directory, Ontology.model_validate(_read(ontology))).close()
 
 
@@ -67,7 +67,7 @@ def show_ontology(directory: Directory) -> None:
 
 @app.command()
 def replace(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the new ontology, as JSON.")]) -> None:
-    """Replace the ontology by the one in a file, when what is there fits it."""
+    """Replace the ontology with the one in a file, when the knowledge base's contents fit it."""
     done(directory, lambda admin: admin.replace_ontology(Ontology.model_validate(_read(file))))
 
 
@@ -112,20 +112,20 @@ def grants(directory: Directory) -> None:
 
 @app.command()
 def stale(directory: Directory) -> None:
-    """Print the grants that the protocols and the ontology no longer bear."""
+    """Print the grants that the protocols and the ontology no longer support."""
     for role, scope in done(directory, lambda admin: admin.stale()):
         print(f"{role} {scope}")
 
 
 @app.command()
 def add(directory: Directory, name: Name) -> None:
-    """Make a principal and print its key, this once."""
+    """Create a principal and print its key, which is shown only this once."""
     print(done(directory, lambda admin: admin.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
-    """Give a principal another key and print it, this once."""
+    """Give a principal a new key and print the key, which is shown only this once."""
     print(done(directory, lambda admin: admin.rekey(name)))
 
 
@@ -155,9 +155,9 @@ def principals(directory: Directory) -> None:
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command, and give the code that the shell gets: 0; 1, with
-    what was wrong in one line on the standard error; or 2, in Typer's own
-    words, for a command that is written wrong."""
+    """Run a command and return its exit code: 0 on success; 1, with the
+    error in one line on standard error; or 2, with Typer's own message,
+    for a command line that is not valid."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

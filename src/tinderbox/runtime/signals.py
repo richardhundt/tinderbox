@@ -7,15 +7,16 @@
     events.on(ModelRequesting, around)          # around each request of an agent to its model
     events.on(ToolCalling, around)              # around each tool that an agent calls
 
-The first three tell (``Told``), and nothing of the runtime's waits on an
-answer.  The last three are waterfalls (``Around``): a listener is around the ask of an actor,
-around a request of an agent to its model, or around a tool that an agent
-calls.  Tinderbox has no such listener of its own.  One that does not go
-on, or that hands back something else, changes what the protocol's roles
-do, and answers for it (``PRINCIPLES.md``, 13).
+The first three are ``Told`` events, and no part of the runtime waits for
+an answer from their listeners.  The last three are waterfalls
+(``Around``): a listener wraps the ask of an actor, a request of an agent
+to its model, or a tool that an agent calls.  Tinderbox does not have such
+a listener of its own.  A listener that does not call ``next``, or that
+returns something else, changes what the protocol's roles do, and is
+responsible for that change (``PRINCIPLES.md``, 13).
 
-``FiresEvents`` is what carries the last two out of Pydantic AI: a
-capability of its, which the plugin of an agent gives the actor.
+``FiresEvents`` fires the last two from inside Pydantic AI.  It is a
+Pydantic AI capability, which the plugin ``agent`` passes to the actor.
 """
 
 from __future__ import annotations
@@ -37,9 +38,10 @@ from firebox import Around, Events, Told
 
 @dataclass(frozen=True)
 class TurnParked(Told):
-    """A turn was parked: nobody asks it again until somebody acts.  It is
-    fired when the turn is parked, and again when a run begins on a log
-    in which the turn is parked.  Fired with ``parallel``; what a listener
+    """A turn was parked, and the runtime does not ask it again until
+    somebody acts on it.  The runtime fires this event when the turn is
+    parked, and again when a run begins on a log in which the turn is
+    parked.  It is fired with ``parallel``, and an error that a listener
     raises ends the run."""
 
     parked: Parked
@@ -47,9 +49,9 @@ class TurnParked(Told):
 
 @dataclass(frozen=True)
 class AgentEvent(Told):
-    """Something that an agent did in a turn: *event* is one of AG-UI's
-    events, as JSON.  Fired with ``parallel``; what a listener raises is
-    written to the log of the program and fails no turn."""
+    """Something that an agent did in a turn: *event* is one AG-UI event,
+    as JSON.  It is fired with ``parallel``.  An error that a listener
+    raises is written to the program's log and does not fail the turn."""
 
     turn: Turn
     event: Mapping[str, Any]
@@ -57,18 +59,18 @@ class AgentEvent(Told):
 
 @dataclass(frozen=True)
 class AskEnded(Told):
-    """What came of an ask, of an agent or of any other actor.  Fired
-    with ``parallel``; what a listener raises is written to the log of the
-    program."""
+    """The result of an ask, of an agent or of any other actor.  It is
+    fired with ``parallel``, and an error that a listener raises is
+    written to the program's log."""
 
     asked: Asked
 
 
 @dataclass(frozen=True)
 class Asking(Around[Any]):
-    """An actor is about to be asked for *turn*, as the role *role* by
-    the name of its protocol.  Fired as a waterfall around the ask:
-    ``next`` gives what the actor returns, a transaction or ``None``."""
+    """An actor is about to be asked for *turn*, as the role *role*,
+    named with its protocol.  It is fired as a waterfall around the ask:
+    ``next`` returns what the actor returns, a transaction or ``None``."""
 
     role: str
     turn: Turn
@@ -76,11 +78,12 @@ class Asking(Around[Any]):
 
 @dataclass(frozen=True)
 class ModelRequesting(Around[ModelResponse]):
-    """An agent is about to ask its model, in *turn*.  *request* is
-    Pydantic AI's: the conversation, the settings, and what the answer is
-    held to.  Fired as a waterfall around the request: ``next`` gives the
-    model's response.  A listener that does not go on answers in the
-    model's place, with a ``ModelResponse``."""
+    """An agent is about to send a request to its model, in *turn*.
+    *request* is Pydantic AI's request context: the conversation, the
+    settings, and what the answer is held to.  It is fired as a waterfall
+    around the request: ``next`` returns the model's response.  A listener
+    that does not call ``next`` answers in the model's place, with a
+    ``ModelResponse``."""
 
     turn: Turn
     request: ModelRequestContext
@@ -89,10 +92,11 @@ class ModelRequesting(Around[ModelResponse]):
 @dataclass(frozen=True)
 class ToolCalling(Around[Any]):
     """An agent is about to run the tool *tool* in *turn*, with
-    *arguments* that the tool's schema took; *call* is the id of the call.
-    Fired as a waterfall around the tool: ``next`` gives what the tool
-    gave.  A listener that does not go on answers in the tool's place:
-    what it returns is what the model is told."""
+    *arguments* as the tool's schema validated them.  *call* is the id of
+    the call.  It is fired as a waterfall around the tool: ``next``
+    returns the tool's result.  A listener that does not call ``next``
+    answers in the tool's place, and the model receives what the listener
+    returns."""
 
     turn: Turn
     tool: str
@@ -104,7 +108,7 @@ class ToolCalling(Around[Any]):
 class FiresEvents(AbstractCapability[TurnContext]):
     """A capability of Pydantic AI that fires ``ModelRequesting`` and
     ``ToolCalling`` on *events*, each as a waterfall around what Pydantic
-    AI would do.  With no listener it changes nothing."""
+    AI would do.  With no listener it does not change anything."""
 
     events: Events
 

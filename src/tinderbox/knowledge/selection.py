@@ -1,11 +1,11 @@
-"""What a parsed query means for an ontology: a selection that any store
-can answer.
+"""The meaning of a parsed query under an ontology: a selection that any
+store can answer.
 
-The parser gives fields and raw text.  Here each field is held to a
-property of the entity type, and each value is made a value of that
-property's type.  So how a value compares is said once, by the ontology:
-a decimal as a number, a datetime as an instant.  A store only turns a
-selection into its own SQL.
+The parser returns fields and raw text.  This module checks that each
+field is a property of the entity type, and converts each value to a value
+of that property's type.  So the ontology alone decides how a value
+compares: a decimal as a number, a datetime as an instant.  A store only
+translates a selection into its own SQL.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tinderbox.knowledge.query import (
 
 Compare = Literal["=", "!=", "<", "<=", ">", ">=", "like", "ilike", "in", "null"]
 """How a condition compares.  ``like`` and ``ilike`` take a pattern in
-which ``*`` stands for any text; ``null`` holds when the property is not
+which ``*`` stands for any text.  ``null`` holds when the property is not
 set."""
 
 _COMPARE: dict[Operator, Compare] = {
@@ -38,9 +38,10 @@ _COMPARE: dict[Operator, Compare] = {
 
 @dataclass(frozen=True)
 class Condition:
-    """One property compared with a value.  A condition holds only for an
-    entity that has the property, but for ``null``; a negated condition
-    holds for an entity that has the property with another value."""
+    """One property compared with a value.  Except for ``null``, a
+    condition holds only for an entity that has the property.  A negated
+    condition holds for an entity that has the property with another
+    value."""
 
     name: str
     column: Column
@@ -66,8 +67,9 @@ class Order:
 
 @dataclass(frozen=True)
 class Selection:
-    """The entities of one type that a query asks for.  The conditions of
-    ``where`` all hold.  With no order, the entities come by their id."""
+    """The entities of one type that a query selects.  A selected entity
+    meets every condition of ``where``.  Without an order, the entities
+    come by their id."""
 
     type: str
     where: list[Condition | Group] = field(default_factory=list[Condition | Group])
@@ -75,12 +77,13 @@ class Selection:
     limit: int = 50
     offset: int = 0
     select: list[str] | None = None
-    """The properties to give, or ``None`` for each."""
+    """The properties to return, or ``None`` for all of them."""
 
 
 def compiled(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
-    """The selection that *parsed* asks for among the entities of *type*.
-    ``QueryValidationError`` for a query that the ontology does not bear."""
+    """Return the selection that *parsed* asks for among the entities of
+    *type*.  Raises ``QueryValidationError`` for a query that does not fit
+    the ontology."""
     try:
         entity_type = ontology.entity_type(type)
     except Unfit as error:
@@ -142,8 +145,8 @@ def _node(ontology: Ontology, entity_type: EntityType, node: Filter | LogicalGro
 
 
 def _value(ontology: Ontology, entity_type: EntityType, described: Property, raw: str) -> str | float:
-    """The text of a query as a value of *described*, as a store compares
-    it."""
+    """Return the text of a query as a value of *described*, in the form
+    that a store compares."""
     given: object = raw
     try:
         if described.type == "integer":

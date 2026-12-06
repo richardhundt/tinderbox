@@ -1,27 +1,29 @@
 """A role that a decision model acts as.
 
-A decision model writes no text.  It is handed a state and typed
-questions about it, and it answers each with probabilities
-(``/v1/systemone`` and its kin).  So it can only choose (Richard,
+A decision model does not write text.  It receives a state and typed
+questions about the state, and it answers each question with
+probabilities (``/v1/systemone`` and similar endpoints).  So it can only
+choose (Richard,
 2026-12-02: "The decision model can only choose as far as I know. It can't
 generate text, so its choices would have to be defined as enumerations").
 
-``DecisionActor`` is an actor like any other: a turn in, a transaction
-out.  It asks one request of the model:
+``DecisionActor`` is an actor like any other: it takes a turn and returns
+a transaction.  It sends the model one request, which asks:
 
 - which message the role sends, when it can send more than one;
-- for each message, each value that it supplies: a choice among the values
-  of its enumeration, or yes or no for a ``Boolean``.
+- for each message, each value that the message supplies: a choice among
+  the values of its enumeration, or yes or no for a ``Boolean``.
 
-The message that the model picks is sent, with the values that the model
-picked for it.  There is no answer that sends nothing.  A decision model
-cannot act as a role whose messages supply a value of another type, and
-that is an error when the actor is made.
+The actor returns the message that the model picks, with the values that
+the model picked for that message.  Every possible answer sends a
+message.  A decision model cannot act as a role whose messages supply a
+value of any other type, and ``DecisionActor`` raises ``ValueError`` when
+it is made for such a role.
 
-The model is Pydantic AI's ``DecisionModel``, which has the endpoint and
+The model is a Pydantic AI ``DecisionModel``, which holds the endpoint and
 checks each answer against its question.  The descriptions of the values
-come from an ontology, in the shape of the platform's: ``enumerations`` is
-an object from a name to a list of ``{"value", "description"}``.
+come from an ontology in the platform's shape, whose ``enumerations`` maps
+a name to a list of ``{"value", "description"}``.
 """
 
 from __future__ import annotations
@@ -42,8 +44,8 @@ from tinderbox.actors.prompts import Prompts
 from tinderbox.actors.turns import Turn, checked, kind
 
 MESSAGE = "message"
-"""The name of the question of which message the role sends.  The question
-of a value is named ``<offer>.<value>``."""
+"""The name of the question that asks which message the role sends.  The
+question for a value is named ``<offer>.<value>``."""
 
 
 def _label(value: Any) -> str:
@@ -53,9 +55,10 @@ def _label(value: Any) -> str:
 
 def options(schema: Mapping[str, Any]) -> dict[str, Any] | None:
     """The values that a decision model can choose among for a value of
-    *schema*, each under its option; ``None`` when it can supply no value
-    of that schema.  A ``Boolean`` that cannot be null is not here: it is a
-    question of yes or no."""
+    *schema*, keyed by option; ``None`` when a decision model cannot supply
+    a value of that schema.  The function also returns ``None`` for a
+    ``Boolean`` that cannot be null, because such a value is a question of
+    yes or no (``yes_or_no``)."""
     if "enum" in schema:
         values = list(schema["enum"])
     elif schema.get("type") == ["boolean", "null"]:
@@ -76,17 +79,18 @@ def yes_or_no(schema: Mapping[str, Any]) -> bool:
 class DecisionActor(ModelActor):
     """An actor that a decision model drives: it chooses.
 
-    *model* is a decision model of Pydantic AI.  *role* is the role that
-    the actor acts as; each value that a message of the role supplies must
-    be one that a decision model can choose.  *ontology* has the
-    ``enumerations`` that describe the values: an enumeration describes a
+    *model* is a Pydantic AI decision model.  *role* is the role that the
+    actor acts as.  Each value that a message of the role supplies must be
+    one that a decision model can choose.  *ontology* has the
+    ``enumerations`` that describe the values.  An enumeration describes a
     value of the protocol when it has exactly the same values.  With an
     ontology, each enumeration of the role must be described.
-    *threshold* is the least probability of a picked answer; an answer
-    below it is ``Unsure``.  *settings* go with each request.
+    *threshold* is the lowest probability that a picked answer may have;
+    for an answer below it, the actor raises ``Unsure``.  *settings* are
+    sent with each request.
 
-    A subclass can change a step: ``questions``, ``question``, ``read``
-    and ``picked`` are each one thing.
+    A subclass can override one step: ``questions``, ``question``,
+    ``read`` and ``picked`` each do one thing.
     """
 
     def __init__(
@@ -135,9 +139,10 @@ class DecisionActor(ModelActor):
     def _described(self, enumerations: dict[str, dict[str, str | None]] | None) -> dict[str, dict[str, str | None]]:
         """For each value that a message of the role supplies and that has
         an enumeration in *enumerations*, the description of each option.
-        It checks the role on the way: each such value is one that a
-        decision model can choose, and with an ontology each enumeration
-        has its description."""
+        The method also checks the role, and raises ``ValueError`` unless
+        each value that the role supplies is one that a decision model can
+        choose and, with an ontology, each enumeration has its
+        description."""
         wrong: list[str] = []
         described: dict[str, dict[str, str | None]] = {}
         for message in self.protocol.messages:
@@ -171,7 +176,7 @@ class DecisionActor(ModelActor):
     # -- a turn ------------------------------------------------------------------------
 
     async def __call__(self, turn: Turn) -> Transaction:
-        """The transaction of *turn*, or ``Undecided``."""
+        """Return the transaction for *turn*, or raise ``Undecided``."""
         context = self.context(checked(self.protocol, turn))
         request = DecisionRequest(state=self.prompts.state(context), questions=self.questions(context))
         settings = cast(DecisionModelSettings, {**(self.model.settings or {}), **(self.settings or {})})
@@ -183,8 +188,8 @@ class DecisionActor(ModelActor):
         return given
 
     def questions(self, context: TurnContext) -> dict[str, DecisionQuestion]:
-        """The questions of a turn: which message, when there is more than
-        one, and each value of each message."""
+        """The questions for a turn: which message to send, when the role
+        can send more than one, and each value of each message."""
         asked: dict[str, DecisionQuestion] = {}
         if len(context.offers) > 1:
             asked[MESSAGE] = ChoiceQuestion(instructions=self.prompts.choose(context), criteria={offer.label: offer.instruction for offer in context.offers})
@@ -205,9 +210,10 @@ class DecisionActor(ModelActor):
         return ChoiceQuestion(instructions=instructions, criteria={option: described.get(option) for option in offered})
 
     def read(self, context: TurnContext, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Transaction:
-        """The transaction that *answers* come to: the message that the
-        model picked, with the values that it picked for that message.
-        What it answered for another message is not read."""
+        """The transaction that *answers* add up to: the message that the
+        model picked, with the values that it picked for that message.  The
+        method does not read what the model answered for another
+        message."""
         offers = context.offers
         chosen = 0
         if MESSAGE in questions:
@@ -221,8 +227,8 @@ class DecisionActor(ModelActor):
 
     def picked(self, context: TurnContext, name: str, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Any:
         """What the model picked for the question *name*: an option, or
-        ``True`` or ``False``.  ``Unsure`` when the pick has less than the
-        probability that the deployment asks for."""
+        ``True`` or ``False``.  Raises ``Unsure`` when the pick's
+        probability is below the threshold that the deployment set."""
         role, question, answer = context.turn["role"], questions[name], answers.get(name)
         if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer) and answer.choice in question.criteria:
             picked, probability, probabilities = answer.choice, answer.probabilities.get(answer.choice, 0.0), answer.probabilities

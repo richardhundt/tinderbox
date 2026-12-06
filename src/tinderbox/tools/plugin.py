@@ -1,4 +1,4 @@
-"""The knowledge tools as a plugin: they are offered to the roles that an
+"""The knowledge tools as a plugin, which offers them to the roles that an
 agent acts as.
 
     - id: knowledge-tools
@@ -7,11 +7,11 @@ agent acts as.
         roles: [Refund/support]
 
 It needs the knowledge service and the runtime's ``Toolsets``.  Each role
-that it names is one of the runtime's, and one that the gate has: the
-knowledge service is asked for its scopes when the plugin is mounted, and
-a role that it does not have is its error then, before anything starts.
-Load the protocol into the gate first: ``python -m tinderbox.service
-load``.
+that it names must be one of the runtime's and one that the gate has.
+When the plugin is mounted, it asks the knowledge service for the scopes
+of each role.  For a role that the gate does not have, the service raises
+its error then, before anything starts.  So load the protocol into the
+gate first: ``python -m tinderbox.service load``.
 """
 
 from __future__ import annotations
@@ -24,21 +24,23 @@ from tinderbox.tools.knowledge import KnowledgeTools
 
 class KnowledgeToolsConfig(PluginConfig):
     roles: list[str]
-    """The roles that get the tools, each by the name of its protocol:
-    ``Refund/support``."""
+    """The roles that get the tools, each qualified by the name of its
+    protocol: ``Refund/support``."""
     prefix: str = "knowledge_"
     """What the name of each tool begins with."""
     descriptions: dict[str, str] = {}
-    """What the model is told of a tool, under ``types``, ``get``,
-    ``find``, ``search`` or ``neighbours``, in place of Tinderbox's."""
+    """Descriptions of tools that the model is shown in place of
+    Tinderbox's, keyed by ``types``, ``get``, ``find``, ``search`` or
+    ``neighbours``."""
     limit: int = 20
-    """How many entities a list gives when the model names no limit."""
+    """How many entities a list returns when the model does not give a
+    limit."""
 
 
 class KnowledgeToolsFor(Plugin[KnowledgeToolsConfig]):
     """Offers the knowledge tools to some roles.
 
-    A subclass can change a step: ``tools`` makes the toolset.
+    A subclass can override ``tools``, which makes the toolset.
     """
 
     needs = (KnowledgeService, Toolsets)

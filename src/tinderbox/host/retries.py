@@ -1,17 +1,19 @@
 """The policy of a dispatcher for a turn that failed.
 
-An actor says that its turn failed by an error.  The deployment says which
-classes of error are of which kind, because the host does not know the
-actors:
+An actor reports that its turn failed by raising an error.  The
+deployment declares which classes of error are of which kind, because the
+host does not know the actors:
 
-- **transient**: another ask can go well.  The cause is outside the turn
-  and clears with time, or the turn went through a model, whose answer is
-  not the same twice.  It is asked again, later each time.
-- **permanent**: another ask of the same kind cannot go well until
-  somebody changes something.  It is not asked again.
+- **transient**: another ask can succeed.  The cause is outside the turn
+  and clears with time, or the turn went through a model, whose answer
+  differs from one call to the next.  The dispatcher asks the turn again,
+  and waits longer each time.
+- **permanent**: another ask of the same kind cannot succeed until
+  somebody changes something.  The dispatcher does not ask the turn again.
 
-A turn that is not asked again is **parked**, and the operator is told: a
-permanent failure at once, a transient one when the policy gives up.
+The dispatcher **parks** a turn that it does not ask again, and tells the
+operator.  It parks a turn with a permanent failure at once, and a turn
+with a transient failure when the policy gives up.
 
 An error of neither kind is a fault of the program, and it ends the run of
 the dispatcher.
@@ -25,13 +27,14 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Which errors of an actor are a failed turn, and how often and how
-    soon such a turn is asked again.
+    """Which errors of an actor count as a failed turn, and how often and
+    how soon the dispatcher asks such a turn again.
 
-    ``attempts`` is how often an actor is asked for one state of its
-    record, the first time counted.  The second ask comes ``delay`` seconds
-    after the first failed; each later wait is ``factor`` times the one
-    before, and none is longer than ``longest``.
+    ``attempts`` is the number of times that the dispatcher asks an actor
+    for one state of its record, counting the first ask.  The second ask
+    comes ``delay`` seconds after the first ask failed.  Each later wait
+    is ``factor`` times the wait before it, and no wait is longer than
+    ``longest``.
     """
 
     transient: tuple[type[Exception], ...] = ()
@@ -53,9 +56,9 @@ class RetryPolicy:
         return self.permanent + self.transient
 
     def kind(self, error: Exception) -> Literal["transient", "permanent"]:
-        """The kind of *error*, which is of one of ``failures``.  The
-        permanent classes are asked first, so a permanent class can be a
-        subclass of a transient one."""
+        """The kind of *error*, which must be an instance of one of
+        ``failures``.  The permanent classes are checked first, so a
+        permanent class can be a subclass of a transient one."""
         return "permanent" if isinstance(error, self.permanent) else "transient"
 
     def wait(self, attempt: int) -> float:

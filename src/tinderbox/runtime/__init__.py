@@ -1,45 +1,48 @@
-"""The runtime: the protocols of a deployment, running.
+"""The runtime, which runs the protocols of a deployment.
 
     runtime = Runtime(log, [refund])
     with runtime.assign("Refund/support", support):
         await runtime.run()                       # asks as the log says, until ``stop``
 
-This is a service.  It puts three pieces together, the log, the host and
-the actors, and changes none of them: the host is made on the log, each
-role is given its actor, and the dispatcher asks them.  It keeps no store
-of its own and knows no HTTP.
+This package is a service.  It combines three pieces, the log, the host
+and the actors, and does not change any of them.  The runtime makes the
+host on the log, assigns each role its actor, and the dispatcher asks the
+actors.  The runtime does not keep a store of its own and does not know
+HTTP.
 
 As plugins (``tinderbox.yml``):
 
     sqlite-log     provides the log
     sqlite-state   provides the state: the record of each role in each enactment, in a file
-    memory-state   the same, kept in the process
+    memory-state   provides the state, kept in the process
     runtime        the host and the dispatcher; provides ``Runtime`` and ``Toolsets``
-    function       a function of the deployment's own acts as a role
-    agent          a language model acts as a role, with the tools offered to it
+    function       the deployment's own function acts as a role
+    agent          a language model acts as a role, with the tools that are offered to the role
     decision       a decision model acts as a role
     trajectory     keeps what the agents did in each turn, beside the log; provides ``Recorder``
 
-``Runtime.run`` asks each turn in a task of its own, so the asks of two
-enactments are open at the same time, and it has no limit:
-``Runtime.open`` lists the open asks, and the plugin ``ask-limits``
-(``tinderbox.limits``) holds an ask until a slot is free.
+``Runtime.run`` runs each ask in a task of its own, so the asks of two
+enactments are open at the same time.  The runtime does not limit how
+many asks are open.  ``Runtime.open`` lists the open asks, and the plugin
+``ask-limits`` (``tinderbox.limits``) holds an ask until a slot is free.
 
-``Runtime.attach`` names a consumer of the log, such as the bridge, and an
-operator then sees how far it has come (``Operating.consumers``).
+``Runtime.attach`` registers a consumer of the log, such as the bridge,
+under a name.  An operator then sees how far that consumer has come
+(``Operating.consumers``).
 
-``Feed`` gives the entries of the log as they come to many readers at once,
-each from its own offset; ``Runtime.watching`` says which entries a reader
-sees.
+``Feed`` passes the entries of the log, as they are added, to many
+readers at once, each reader from its own offset.  ``Runtime.watching``
+decides which entries a reader sees.
 
 The runtime fires events (``firebox.Events``): ``TurnParked``,
 ``AgentEvent``, ``AskEnded``, and three waterfalls: ``Asking`` around each
 ask of an actor, ``ModelRequesting`` around each request of an agent to
-its model, and ``ToolCalling`` around each tool that an agent calls.  Under the kernel a plugin listens with ``ctx.on``.  The
-``Recorder`` listens to what the agents do and keeps it by turn, as events
-of AG-UI, and many readers follow it (``docs/trajectory.md``).
+its model, and ``ToolCalling`` around each tool that an agent calls.
+Under the kernel a plugin listens with ``ctx.on``.  The ``Recorder``
+listens to what the agents do and keeps it by turn, as AG-UI events, and
+many readers can follow the ``Recorder`` (``docs/trajectory.md``).
 
-``Toolsets`` is where tools are offered to roles.  An agent is made with
+Plugins offer tools to roles through ``Toolsets``.  An agent is made with
 what was offered to its role; ``tinderbox.tools`` offers the knowledge
 tools that way.
 

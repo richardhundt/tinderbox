@@ -3,14 +3,16 @@ relationships.
 
 That is all it knows (Richard, 2026-12-02: "given an ontology, let me read
 and write entities and their relationships without having to project the
-ontology into DDL statements and a fixed table-per-type schema").  It has
-no log and no history, it knows no principal and no protocol, and where
-the truth of a deployment lives is not its question.  What stands in front
-of it, a gate for one, has the same methods: ``Knowledge``.
+ontology into DDL statements and a fixed table-per-type schema").  It does
+not have a log or a history, and it does not know a principal or a
+protocol.  It does not decide where the truth of a deployment lives.  A
+piece that stands in front of it, such as a gate, has the same methods,
+which ``Knowledge`` declares.
 
-The ontology is kept in the store, with what was written under it.  A
-knowledge base is made from a store and has that store's ontology;
-``replace`` changes it, when everything that is there fits the new one.
+The store keeps the ontology, together with the entities written under it.
+A knowledge base is created from a store and has that store's ontology.
+``replace`` changes the ontology, but only when everything in the store
+fits the new one.
 """
 
 from __future__ import annotations
@@ -29,19 +31,22 @@ from tinderbox.knowledge.selection import compiled
 from tinderbox.knowledge.store import AddLink, DropEntity, DropLink, SetEntity, Store, Write
 
 CANDIDATES = 1000
-"""The texts that a search looks at, at most."""
+"""The largest number of texts that a search looks at."""
 
 MISFITS = 20
-"""The misfits that a refused ontology names, at most."""
+"""The largest number of misfits that the message of ``DoesNotFit``
+names."""
 
 
 class NoOntology(Exception):
-    """The store was given no ontology, so it is not a knowledge base yet."""
+    """Raised when no ontology has been set in the store, so the store is
+    not a knowledge base yet."""
 
 
 class DoesNotFit(Unfit):
-    """What a store has does not fit the ontology that was to replace its
-    own.  ``misfits`` says what, for each entity and link."""
+    """Raised when the store's entities or links do not fit the ontology
+    that was to replace the store's own.  ``misfits`` lists each entity and
+    link that does not fit, and why."""
 
     def __init__(self, misfits: Sequence[str]) -> None:
         more = f", and {len(misfits) - MISFITS} more" if len(misfits) > MISFITS else ""
@@ -50,9 +55,10 @@ class DoesNotFit(Unfit):
 
 
 class Knowledge(Protocol):
-    """What a caller can ask of a knowledge base.  ``KnowledgeBase`` is
-    one; so is anything that stands in front of one and gives the same
-    answers to fewer callers."""
+    """The methods that a caller can call on a knowledge base.
+    ``KnowledgeBase`` implements them.  So does any piece that stands in
+    front of a knowledge base and gives the same answers to fewer
+    callers."""
 
     ontology: Ontology
 
@@ -82,9 +88,9 @@ class Knowledge(Protocol):
 
 
 def fold(text: str) -> str:
-    """*text* as a search compares it: without marks on its letters, and
-    with no difference between capitals and small letters.  Nothing here
-    is of one language."""
+    """Return *text* as a search compares it: with the marks removed from
+    its letters, and case-folded.  The folding does not depend on any
+    language."""
     stripped = "".join(one for one in unicodedata.normalize("NFKD", text) if not unicodedata.combining(one))
     return stripped.casefold()
 
@@ -97,16 +103,16 @@ def trigrams(folded: str) -> list[str]:
 class KnowledgeBase:
     """Entities and their relationships, held to an ontology, in a store.
 
-    Each method is a coroutine; the store's own calls run in a thread.  A
-    subclass can change a step: ``fold`` and ``score`` are how a search
-    compares, ``writes`` is how a batch of changes becomes what the store
-    is asked.
+    Each method is a coroutine, and the store's own calls run in a thread.
+    A subclass can override a step.  ``fold`` and ``score`` decide how a
+    search compares texts, and ``writes`` turns a batch of changes into the
+    writes that the store applies.
     """
 
     def __init__(self, store: Store) -> None:
-        """The knowledge base of *store*, with the ontology that the store
-        keeps.  ``NoOntology`` for a store that was given none: ``create``
-        gives it one."""
+        """Open the knowledge base of *store*, with the ontology that the
+        store keeps.  Raises ``NoOntology`` when the store does not have an
+        ontology; ``create`` sets one."""
         document = store.ontology()
         if document is None:
             raise NoOntology("the store has no ontology: KnowledgeBase.create(store, ontology) gives it one")
@@ -115,24 +121,28 @@ class KnowledgeBase:
 
     @classmethod
     def create(cls, store: Store, ontology: Ontology) -> Self:
-        """A knowledge base in a store that has no ontology yet."""
+        """Create a knowledge base with *ontology* in a store that does
+        not have an ontology yet."""
         if store.ontology() is not None:
             raise ValueError("the store has an ontology already; replace() changes it")
         store.set_ontology(ontology.model_dump(mode="json"))
         return cls(store)
 
     async def replace(self, ontology: Ontology) -> None:
-        """Make *ontology* the ontology.  Each entity is held to it and
-        kept as it says: compared by what its types now are, and searched
-        by what is now text.  ``DoesNotFit``, with what does not fit, when
-        an entity or a link has no place in it; then nothing changes."""
+        """Make *ontology* the knowledge base's ontology.  The knowledge
+        base checks each entity against *ontology* and writes it again as
+        *ontology* says, so that each value is compared by its new type and
+        searched when its property is now text.  When an entity or a link
+        does not fit *ontology*, ``replace`` raises ``DoesNotFit``, which
+        lists each misfit, and nothing changes."""
         await asyncio.to_thread(lambda: self.store.set_ontology(ontology.model_dump(mode="json"), self.refit(ontology)))
         self.ontology = ontology
 
     def refit(self, ontology: Ontology) -> list[Write]:
-        """The writes that keep what is there as *ontology* says, or
-        ``DoesNotFit``.  An entity of a type that is the same in both, with
-        the same enumerations, is left as it is."""
+        """Return the writes that rewrite the store's entities as
+        *ontology* says, or raise ``DoesNotFit``.  When both ontologies
+        have the same enumerations, ``refit`` skips each entity whose type
+        is the same in both."""
         same = {one.label for one in ontology.entity_types if one in self.ontology.entity_types} if ontology.enumerations == self.ontology.enumerations else set()
         writes: list[Write] = []
         misfits: list[str] = []
@@ -157,7 +167,7 @@ class KnowledgeBase:
     # -- reads -------------------------------------------------------------------------
 
     async def get(self, type: str, id: str) -> Entity:
-        """The entity, or ``NotFound``."""
+        """Return the entity, or raise ``NotFound``."""
         self.ontology.entity_type(type)
         properties = await asyncio.to_thread(self.store.entity, Ref(type=type, id=id))
         if properties is None:
@@ -165,8 +175,8 @@ class KnowledgeBase:
         return Entity(type=type, id=id, properties=properties)
 
     async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
-        """The entities of *type* that *query* asks for; with no query, the
-        first fifty by their id."""
+        """Return the entities of *type* that *query* selects.  Without a
+        query, return the first fifty by their id."""
         selection = compiled(self.ontology, type, query if query is not None else ParsedQuery())
         rows = await asyncio.to_thread(self.store.entities, selection)
         chosen = selection.select
@@ -176,10 +186,10 @@ class KnowledgeBase:
         ]
 
     async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
-        """The entities with a text property that has at least the share
-        *least* of the trigrams of *text*, the best first.  A whole match
-        has the score 1.  Capitals and marks on letters make no
-        difference."""
+        """Return the entities with a text property that has at least the
+        share *least* of the trigrams of *text*, the best first.  A whole
+        match has the score 1.  The search is case-insensitive and ignores
+        marks on letters."""
         if type is not None:
             self.ontology.entity_type(type)
         wanted = trigrams(self.fold(text))
@@ -195,22 +205,24 @@ class KnowledgeBase:
         return [Found(entity=await self.get(ref.type, ref.id), score=score) for ref, score in ranked]
 
     def fold(self, text: str) -> str:
-        """How a text is compared in a search, when it is indexed and when
-        it is asked for."""
+        """Fold *text* for a search.  The knowledge base calls this both
+        when it indexes a text and when it searches for one."""
         return fold(text)
 
     def score(self, wanted: Sequence[str], folded: str) -> float:
-        """The share of the trigrams *wanted* that the text *folded* has."""
+        """Return the share of the trigrams *wanted* that the text
+        *folded* has."""
         have = set(trigrams(folded))
         return sum(one in have for one in wanted) / len(wanted)
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
-        """The links by what is given of their source, type and target."""
+        """Return the links that match each of *source*, *type* and
+        *target* that is given."""
         return await asyncio.to_thread(self.store.links, source, type, target)
 
     async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
-        """The entities one link of *type* away from *of*: its targets, or
-        with *incoming* its sources."""
+        """Return the entities one link of *type* away from *of*: its
+        targets, or, with *incoming*, its sources."""
         found = await (self.links(target=of, type=type) if incoming else self.links(source=of, type=type))
         refs = [link.source if incoming else link.target for link in found]
         return [await self.get(ref.type, ref.id) for ref in refs]
@@ -218,24 +230,27 @@ class KnowledgeBase:
     # -- writes ------------------------------------------------------------------------
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
-        """Make each of *changes*, in order, or none of them.  A change
-        that does not fit the ontology is ``Unfit``, and one that names an
-        entity that is not there is ``NotFound``; then nothing is
-        written.
+        """Apply each of *changes* in order, or none of them.  A change
+        that does not fit the ontology raises ``Unfit``, and a change that
+        names an entity that does not exist raises ``NotFound``.  In either
+        case the knowledge base does not write anything.
 
-        *mark* is a name and a JSON document that is kept under it, in the
-        same step as the changes: both, or neither.  The knowledge base
-        does not read the document.  Whoever writes facts from somewhere
-        else says there how far it has come."""
+        *mark* is a name and a JSON document that the store keeps under
+        that name, in the same transaction as the changes: both are
+        written, or neither is.  The knowledge base does not read the
+        document.  A writer that copies facts from another source records
+        in the mark how far it has read in that source."""
         await asyncio.to_thread(lambda: self.store.apply(self.writes(changes), mark))
 
     async def mark(self, name: str) -> JsonValue | None:
-        """The document that was last kept under *name*, or ``None``."""
+        """Return the document that was last kept under *name*, or
+        ``None``."""
         return await asyncio.to_thread(self.store.mark, name)
 
     def writes(self, changes: Sequence[Change]) -> list[Write]:
-        """What the store is asked for *changes*.  Each change is held to
-        the ontology and to what the changes before it leave."""
+        """Return the store's writes for *changes*.  The method checks
+        each change against the ontology and against the state that the
+        changes before it leave."""
         after: dict[Ref, dict[str, JsonValue] | None] = {}
 
         def now(ref: Ref) -> dict[str, JsonValue] | None:
@@ -283,8 +298,8 @@ class KnowledgeBase:
         return writes
 
     def _set(self, ontology: Ontology, type: str, properties: Mapping[str, Any]) -> SetEntity:
-        """The write of an entity of *type* with exactly *properties*, as
-        *ontology* has it."""
+        """Return the write that sets an entity of *type* to exactly
+        *properties*, checked against *ontology*."""
         entity_type = ontology.entity_type(type)
         cells, texts = {}, {}
         for name, value in properties.items():
@@ -300,14 +315,14 @@ class KnowledgeBase:
         return SetEntity(Ref(type=type, id=str(cells[entity_type.identity.name].value)), cells, texts)
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """Make an entity of *type*, or replace each property of the one
-        that has this identity."""
+        """Create an entity of *type*, or replace all properties of the
+        existing entity that has this identity."""
         await self.apply([Put(type=type, properties=dict(properties))])
         return await self.get(type, str(properties[self.ontology.entity_type(type).identity.name]))
 
     async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """Set some properties of an entity that is there; ``None`` unsets
-        one."""
+        """Set some properties of an existing entity.  A ``None`` value
+        unsets its property."""
         await self.apply([Patch(type=type, id=id, properties=dict(properties))])
         return await self.get(type, id)
 
@@ -316,10 +331,11 @@ class KnowledgeBase:
         await self.apply([Delete(type=type, id=id)])
 
     async def link(self, source: Ref, type: str, target: Ref) -> None:
-        """Join two entities that are there.  A link that is there already
-        stays."""
+        """Link two existing entities.  When the link exists already, the
+        call does not add a second one."""
         await self.apply([Join(source=source, type=type, target=target)])
 
     async def unlink(self, source: Ref, type: str, target: Ref) -> None:
-        """Remove a link.  One that is not there is no error."""
+        """Remove a link.  Removing a link that does not exist is not an
+        error."""
         await self.apply([Part(source=source, type=type, target=target)])

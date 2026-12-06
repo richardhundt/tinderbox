@@ -2,14 +2,15 @@
 
 Each text is a Jinja template, and ``Prompts`` has a method of the same
 name that renders it.  A deployment changes a text in one of three ways,
-and edits no source of Tinderbox:
+without editing Tinderbox's source:
 
     Prompts(templates={"decide": "Decide now. ..."})     # the text of a template
     Prompts(directory="deploy/prompts")                   # a folder with decide.jinja in it
     class Ours(Prompts): ...                              # a method that does something else
 
-A template that is not replaced is the one in ``templates/`` beside this
-file.  ``TurnContext.variables`` says what a template can name.
+When a deployment does not replace a template, ``Prompts`` uses the one
+in ``templates/`` beside this file.  ``TurnContext.variables`` lists the
+names that a template can use.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from tinderbox.actors.model import Offer, Supply, TurnContext
 
 DEFAULTS = Path(__file__).parent / "templates"
-"""The folder of the templates that Tinderbox has."""
+"""The folder of Tinderbox's own templates."""
 
 
 def _json(value: Any) -> str:
@@ -33,11 +34,12 @@ def _json(value: Any) -> str:
 
 
 class Prompts:
-    """The texts of one deployment.  A name that a template uses and the
-    context does not have is an error, not an empty text."""
+    """The texts of one deployment.  When a template uses a name that the
+    context does not have, rendering raises an error instead of producing
+    an empty text."""
 
     NAMES = ("instructions", "turn", "work", "decide", "closed", "refused", "state", "choose", "value")
-    """The templates: ``<name>.jinja``."""
+    """The names of the templates; each one is the file ``<name>.jinja``."""
 
     def __init__(self, *, directory: str | Path | None = None, templates: Mapping[str, str] | None = None) -> None:
         unknown = sorted(set(templates or {}) - set(self.NAMES))
@@ -59,8 +61,9 @@ class Prompts:
         return self.environment.get_template(f"{name}.jinja").render(**context.variables(), **more).strip()
 
     def instructions(self, context: TurnContext) -> str:
-        """What the model is: its role, the deployment's brief, and how a
-        turn goes.  It is with each request of the turn."""
+        """The system instructions: the model's role, the deployment's
+        brief, and how a turn goes.  They are sent with each request of the
+        turn."""
         return self.render("instructions", context)
 
     def turn(self, context: TurnContext) -> str:
@@ -68,11 +71,11 @@ class Prompts:
         return self.render("turn", context)
 
     def work(self, context: TurnContext) -> str:
-        """What begins the work, after the turn."""
+        """The prompt that starts the work, after the turn's prompt."""
         return self.render("work", context)
 
     def decide(self, context: TurnContext) -> str:
-        """What asks for the decision."""
+        """The prompt that asks the model for the decision."""
         return self.render("decide", context)
 
     def closed(self, context: TurnContext) -> str:
@@ -80,7 +83,7 @@ class Prompts:
         return self.render("closed", context)
 
     def refused(self, context: TurnContext, why: str) -> str:
-        """What the model is told when its answer is not taken."""
+        """What the model is told when its answer is refused."""
         return self.render("refused", context, why=why)
 
     # -- for a decision model ----------------------------------------------------------
@@ -94,6 +97,6 @@ class Prompts:
         return self.render("choose", context)
 
     def value(self, context: TurnContext, offer: Offer, supply: Supply) -> str:
-        """The question of one value that a message supplies; it has
-        ``offer`` and ``supply``."""
+        """The question for one value that a message supplies.  The
+        template can also use ``offer`` and ``supply``."""
         return self.render("value", context, offer=offer, supply=supply)

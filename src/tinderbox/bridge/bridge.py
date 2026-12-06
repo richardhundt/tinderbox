@@ -4,21 +4,24 @@ message to the knowledge base.
     bridge = Bridge(log, knowledge, [refund], Facts.of({"Refund": {...}}))
     await bridge.run()                 # from where it is, until ``stop``
 
-The log is what is true.  What the bridge writes is made from it, at least
-once: for each message that was sent, the facts that the deployment says
-it makes (``facts.py``).  How far the bridge has come is a mark in the
-knowledge base, kept in the same step as the facts, so the two are never
-apart; the log knows nothing of the bridge.
+The log is the source of truth.  The bridge derives what it writes from
+the log, at least once: for each message that was sent, it writes the
+facts that the deployment names for that message (``facts.py``).  The
+bridge's position is a mark in the knowledge base, written in the same
+step as the facts, so the mark and the facts never disagree.  The log does
+not know about the bridge.
 
-An entry that cannot be applied, a fact that the ontology does not take or
-a link to an entity that is not there, is set aside with its offset and
-the reason, and the stream goes on.  It is tried again at each start, and
-when ``retry`` is called.  That is safe because a fact is a value that a
-message binds, once: applying an entry late gives the same facts.
+When the knowledge base cannot apply an entry, for example because the
+ontology does not accept a fact or a link points to an entity that does
+not exist, the bridge sets the entry aside with its offset and the reason,
+and continues with the next entry.  The bridge tries the entry again at
+each start and when ``retry`` is called.  Trying again is safe because a
+fact is a value that a message binds once, so applying an entry late
+gives the same facts.
 
-The dispatcher does not wait for the bridge: an agent can be asked before
-the facts of the entry that caused its turn are written
-(``docs/contributing/decisions/0001``).
+The dispatcher does not wait for the bridge, so an agent can be asked
+before the bridge has written the facts of the entry that caused the
+agent's turn (``docs/contributing/decisions/0001``).
 """
 
 from __future__ import annotations
@@ -45,26 +48,27 @@ MARK = "host-log"
 """The name of the bridge's mark in the knowledge base."""
 
 IDLE = 0.5
-"""How long the bridge waits for an entry before it looks whether it was
-asked to stop, in seconds."""
+"""How long, in seconds, the bridge waits for an entry before it checks
+whether it was asked to stop."""
 
 NOT_APPLIED = (ValueError, LookupError, PermissionError)
-"""What a knowledge base says of changes that it does not make: they do
-not fit the ontology, an entity is not there, or a scope is missing.  An
-entry whose changes are answered so is set aside.  Any other error is a
-fault, and ends the run."""
+"""The errors that a knowledge base raises for changes that it does not
+apply: the changes do not fit the ontology, an entity does not exist, or
+a scope is missing.  The bridge sets aside an entry whose changes raise
+one of these errors.  Any other error is a fault, and it ends the run."""
 
 
 class MarkDoesNotFit(Exception):
-    """The mark in the knowledge base is not of this log: the log ends
-    before it, or the entry before it is another one.  The bridge does not
-    start; ``rewind`` puts it at a place of this log."""
+    """The mark in the knowledge base does not belong to this log: the log
+    ends before the mark's offset, or the entry before that offset is a
+    different entry.  The bridge does not start.  ``rewind`` moves the
+    bridge to a position in this log."""
 
 
 @dataclass(frozen=True)
 class SetAside:
-    """An entry whose facts could not be written: where it is in the log,
-    the name of the class of the error, and what the error says."""
+    """An entry whose facts could not be written: its offset in the log,
+    the name of the error's class, and the error's message."""
 
     offset: int
     error: str
@@ -73,42 +77,46 @@ class SetAside:
 
 @dataclass(frozen=True)
 class Position:
-    """How far the bridge has come.  ``offset`` is the offset of the next
-    entry of the log to apply, and ``digest`` is of the entry before it.
-    ``set_aside`` is each entry before ``offset`` that is not applied."""
+    """The bridge's position in the log.  ``offset`` is the offset of the
+    next entry to apply, and ``digest`` is the digest of the entry before
+    it.  ``set_aside`` holds each entry before ``offset`` that the bridge
+    has not applied."""
 
     offset: int = 0
     digest: str | None = None
     set_aside: tuple[SetAside, ...] = ()
 
     def document(self) -> JsonValue:
-        """The position as the mark that the knowledge base keeps."""
+        """Return the position as the mark document that the knowledge base
+        keeps."""
         return {"offset": self.offset, "digest": self.digest, "set_aside": [{"offset": one.offset, "error": one.error, "why": one.why} for one in self.set_aside]}
 
     @classmethod
     def of(cls, document: Any) -> Position:
-        """The position of a mark, or the start of the log for none."""
+        """Return the position that a mark holds, or the start of the log
+        when there is no mark (*document* is ``None``)."""
         if document is None:
             return cls()
         return cls(document["offset"], document["digest"], tuple(SetAside(one["offset"], one["error"], one["why"]) for one in document["set_aside"]))
 
 
 def digest(value: object) -> str:
-    """A digest of an entry, by which a mark knows the log that it is
-    of."""
+    """Return a digest of an entry.  A mark keeps this digest to recognise
+    the log that the mark belongs to."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 class Bridge:
     """Writes the facts of the messages of a log to a knowledge base.
 
-    *knowledge* is what it writes to.  *protocols* are the ones whose
-    messages make facts, and *facts* says which.  *name* is the name of
-    its mark: two bridges on one knowledge base have two.
+    *knowledge* is the knowledge base that the bridge writes to.
+    *protocols* are the protocols whose messages make facts, and *facts*
+    says which facts each message makes.  *name* is the name of the
+    bridge's mark, so two bridges on one knowledge base have two marks.
 
-    A subclass can change a step: ``seen`` gives the knowledge base for a
-    batch, ``changes`` says which changes an entry makes, and ``aside``
-    is what is done when an entry is set aside.
+    A subclass can override a step: ``seen`` returns the knowledge base for
+    a batch, ``changes`` returns the changes that an entry makes, and
+    ``aside`` runs when an entry is set aside.
     """
 
     def __init__(self, log: Log, knowledge: Knowledge, protocols: Iterable[Protocol], facts: Facts, *, name: str = MARK, idle: float = IDLE, batch: int = 100) -> None:
@@ -128,14 +136,15 @@ class Bridge:
     # -- the steps ---------------------------------------------------------------------
 
     async def seen(self) -> Knowledge:
-        """The knowledge base, as the bridge may write it now.  It is
-        asked for each batch."""
+        """Return the knowledge base as the bridge may write it now.  The
+        bridge calls this method for each batch."""
         return self.knowledge
 
     def changes(self, entry: Mapping[str, Any], ontology: Ontology) -> list[Change]:
-        """The changes that *entry* makes: for a message that a role sent,
-        the facts that the deployment names for it; for any other entry,
-        none.  Each message is sent once, so each makes its facts once."""
+        """Return the changes that *entry* makes.  For a message that a role
+        sent, these are the facts that the deployment names for the
+        message.  For any other entry, the list is empty.  Each message is
+        sent once, so each message makes its facts once."""
         if entry.get("form") != FORM or entry.get("kind") != SENT:
             return []
         message = entry["message"]
@@ -146,30 +155,30 @@ class Bridge:
         return self.facts.changes(protocol, message["message"], values, ontology)
 
     def aside(self, kept: Entry, error: Exception) -> None:
-        """What is done when the entry *kept* is set aside.  Here: a line
-        in the log of the program."""
+        """Called when the entry *kept* is set aside.  This implementation
+        writes one line at the error level to the program's log."""
         logger.error("NOT APPLIED the entry at offset %s (%s: %s): it is set aside, and tried again at the next start", kept.offset, type(error).__name__, error)
 
     # -- where it is -------------------------------------------------------------------
 
     async def check(self) -> None:
-        """``BadFacts``, unless the facts fit the protocols and the
+        """Raise ``BadFacts`` unless the facts fit the protocols and the
         ontology of the knowledge base."""
         self.facts.check(self.protocols, (await self.seen()).ontology)
 
     async def position(self) -> Position:
-        """How far the bridge has come, as the knowledge base has it."""
+        """Return the bridge's position as the knowledge base records it."""
         return Position.of(await (await self.seen()).mark(self.name))
 
     @property
     def offset(self) -> int | None:
-        """The offset of the next entry to apply, as the bridge that runs
-        has it; ``None`` before it has started."""
+        """The offset of the next entry to apply, as the running bridge
+        holds it, or ``None`` before the bridge has started."""
         return None if self._position is None else self._position.offset
 
     async def _start(self) -> Position:
-        """Take the place that the mark says, having checked that it is a
-        place of this log."""
+        """Move to the position that the mark records, after checking that
+        the position belongs to this log."""
         position = await self.position()
         if position.offset > 0:
             before = self.log.read(position.offset - 1, 1)
@@ -183,8 +192,8 @@ class Bridge:
     # -- the run -----------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Apply the log from where the bridge is, until ``stop``.  What
-        was set aside is tried again first."""
+        """Apply the log from the bridge's position until ``stop`` is
+        called.  First, try again each entry that was set aside."""
         try:
             async with self._one:
                 await self.check()
@@ -206,15 +215,16 @@ class Bridge:
             self._stopping = False
 
     def stop(self) -> None:
-        """Have ``run`` end when it has come to the end of the log: what
-        the log has is applied first, so a deployment that stops leaves
-        the facts of each message that was sent.  With nothing to apply it
-        ends within ``idle`` seconds."""
+        """Make ``run`` end when it reaches the end of the log.  ``run``
+        first applies every entry that the log has, so a deployment that
+        stops leaves the facts of each message that was sent.  When there
+        is nothing left to apply, ``run`` ends within ``idle`` seconds."""
         self._stopping = True
 
     async def _take(self, entries: list[Entry]) -> None:
-        """Apply *entries*, which begin where the bridge is.  The facts of
-        an entry and the place after it are one write."""
+        """Apply *entries*, which begin at the bridge's position.  The
+        bridge writes the facts of an entry and the position after that
+        entry in one write."""
         knowledge = await self.seen()
         position = self._position
         assert position is not None
@@ -241,9 +251,9 @@ class Bridge:
     # -- the operator ------------------------------------------------------------------
 
     async def retry(self) -> list[int]:
-        """Try each entry that is set aside again.  The offsets of the
-        ones that are applied now; the others stay, with what was said
-        this time."""
+        """Try again each entry that is set aside, and return the offsets
+        of the entries that are applied now.  The other entries stay set
+        aside, with the error that this attempt raised."""
         async with self._one:
             if self._position is None:
                 await self._start()
@@ -269,9 +279,11 @@ class Bridge:
         return applied
 
     async def rewind(self, offset: int = 0) -> None:
-        """Put the bridge at *offset* of the log: each entry from there on
-        is applied again.  For a deployment whose facts were changed.
-        What was set aside from there on is dropped: it comes again."""
+        """Move the bridge to *offset* in the log, so that the bridge
+        applies each entry from *offset* on again.  A rewind is for a
+        deployment whose facts were changed.  The rewind drops each
+        set-aside entry at or after *offset*, because the bridge reaches
+        that entry again."""
         if offset < 0 or offset > self.log.end():
             raise ValueError(f"the log has no offset {offset}")
         async with self._one:

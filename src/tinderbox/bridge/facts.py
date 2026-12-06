@@ -1,5 +1,5 @@
-"""Which facts a message makes: what a deployment says, by protocol and by
-message.
+"""Which facts a message makes, as a deployment declares them, by protocol
+and by message.
 
     Refund:
       RequestReturn:
@@ -12,8 +12,9 @@ message.
 
 A value is always a parameter of the message, never a constant.  A message
 binds each of its parameters once in an enactment, so a fact that is
-written twice, or late, is the same fact.  That is what lets the bridge
-apply an entry more than once, and one entry after a later one.
+written twice, or late, is the same fact.  That is why the bridge can
+apply an entry more than once, and can apply an entry after a later
+entry.
 """
 
 from __future__ import annotations
@@ -29,34 +30,37 @@ from tinderbox.knowledge import Change, Join, Merge, Ontology, Ref
 
 
 class BadFacts(ValueError):
-    """What a deployment says of the facts of a message does not fit its
+    """The facts that a deployment declares for a message do not fit its
     protocols or its ontology."""
 
 
 class EntityFact(BaseModel):
-    """An entity that a message makes or adds to: the entity is made when
-    it is not there, and each property under ``set`` gets the value of its
-    parameter."""
+    """An entity that a message creates or adds to.  The entity is created
+    when it does not exist, and each property under ``set`` gets the value
+    of its parameter."""
 
     model_config = ConfigDict(extra="forbid")
 
     entity: str
     """The type of the entity."""
     id: str
-    """The parameter that is its identity."""
+    """The parameter whose value is the entity's identity."""
     set: dict[str, str] = {}
-    """For a property of the entity, the parameter that it gets."""
+    """For each property of the entity, the parameter whose value the
+    property gets."""
 
 
 class LinkFact(BaseModel):
-    """A link that a message makes, between two entities that are there."""
+    """A link that a message makes between two entities that already
+    exist."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     link: str
     """The type of the relationship."""
     source: dict[str, str] = Field(alias="from")
-    """One entity: its type, and the parameter that is its identity."""
+    """One entity: its type, and the parameter whose value is its
+    identity."""
     target: dict[str, str] = Field(alias="to")
 
     @model_validator(mode="after")
@@ -67,7 +71,8 @@ class LinkFact(BaseModel):
         return self
 
     def ends(self) -> tuple[tuple[str, str], tuple[str, str]]:
-        """The source and the target, each as a type and a parameter."""
+        """Return the source and the target, each as a type and a
+        parameter."""
         return next(iter(self.source.items())), next(iter(self.target.items()))
 
 
@@ -75,8 +80,8 @@ Fact = EntityFact | LinkFact
 
 
 class Facts(BaseModel):
-    """For a protocol, by its name, and a message of it: the facts that
-    the message makes."""
+    """The facts that each message makes, by protocol name and by message
+    name."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,16 +89,17 @@ class Facts(BaseModel):
 
     @classmethod
     def of(cls, given: Mapping[str, Any]) -> Facts:
-        """The facts of a mapping as a deployment file has it."""
+        """Return the facts in *given*, a mapping in the form that a
+        deployment file uses."""
         return cls.model_validate({"by_protocol": given})
 
     def of_message(self, protocol: str, message: str) -> list[Fact]:
         return self.by_protocol.get(protocol, {}).get(message, [])
 
     def check(self, protocols: Iterable[Protocol], ontology: Ontology) -> None:
-        """``BadFacts``, unless each protocol, message and parameter that
-        is named is there, and each entity type, property and relationship
-        is the ontology's."""
+        """Raise ``BadFacts`` unless each named protocol, message and
+        parameter exists, and the ontology has each named entity type,
+        property and relationship."""
         known = {protocol.name: protocol for protocol in protocols}
         for name, by_message in self.by_protocol.items():
             if name not in known:
@@ -137,8 +143,8 @@ class Facts(BaseModel):
             raise BadFacts(f"{where}: no relationship '{fact.link}' joins a {source} to a {target}")
 
     def changes(self, protocol: str, message: str, values: Mapping[str, Any], ontology: Ontology) -> list[Change]:
-        """The changes that *message* of *protocol* makes, with *values*
-        for its parameters."""
+        """Return the changes that *message* of *protocol* makes, with
+        *values* for its parameters."""
         made: list[Change] = []
         for fact in self.of_message(protocol, message):
             if isinstance(fact, EntityFact):

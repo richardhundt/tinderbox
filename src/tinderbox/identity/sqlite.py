@@ -1,10 +1,11 @@
 """A principal store in one SQLite file.
 
-Two tables: ``principals`` and ``bindings``.  A key is here by its hash
-only, and no token is here at all.
+Two tables: ``principals`` and ``bindings``.  The file holds only the hash
+of each key, and it does not hold any token.
 
-The file is this store's alone.  It is marked as one, and a file that is
-not is refused.
+The file belongs to this store alone.  ``create`` marks the file as a
+principal store, and ``open`` raises ``NotAPrincipalStore`` for a file
+without that mark.
 """
 
 from __future__ import annotations
@@ -16,10 +17,12 @@ from types import TracebackType
 from typing import Self
 
 APPLICATION_ID = 0x544B4944
-"""Marks a file as a principal store of Tinderbox ("TKID")."""
+"""The ``application_id`` that marks a file as a principal store of
+Tinderbox ("TKID")."""
 
 FORM = 1
-"""The form of the tables; a file of another form is refused."""
+"""The format version of the tables.  ``open`` refuses a file with
+another format version."""
 
 _TABLES = (
     "CREATE TABLE principals (name TEXT PRIMARY KEY, key TEXT NOT NULL) WITHOUT ROWID",
@@ -28,13 +31,13 @@ _TABLES = (
 
 
 class NotAPrincipalStore(Exception):
-    """The file is not a principal store of Tinderbox, or it is of another
-    form."""
+    """Raised when a file is not a principal store of Tinderbox, or when it
+    has a different format version."""
 
 
 class SqlitePrincipalStore:
-    """A principal store in the SQLite file at a path.  ``create`` makes
-    the file, and ``open`` takes one that ``create`` made."""
+    """A principal store in the SQLite file at a path.  ``create`` creates
+    the file, and ``open`` opens a file that ``create`` created."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

@@ -1,9 +1,9 @@
 """The log: a durable list of JSON values.
 
-An entry is added at the end and gets an offset: 0 for the first, and one
-more for each next.  An entry never changes and is never removed.  A log
-does not read its entries: what an entry means is its writer's and its
-readers'.
+A new entry is added at the end and gets the next offset: 0 for the first
+entry, and one more for each entry after it.  An entry never changes and is
+never removed.  A log does not interpret its entries.  The meaning of an
+entry is a matter for its writer and its readers.
 
     log = SqliteLog.create("log.sqlite")
     offset = log.append({"outcome": "accepted"})      # 0
@@ -12,9 +12,9 @@ readers'.
     for entry in follow(log, 0, timeout=5.0): ...     # with what is added later
 
 The port is ``Log``: ``append``, ``read``, ``end`` and ``wait``.  ``follow``
-is written once, over the port.  ``SqliteLog`` is the first log; the rules
-that each log keeps are in ``docs/log.md``, and ``tests/log/log_rules.py``
-holds a log to them.
+is written once, over the port, and so works with every log.  ``SqliteLog``
+is the first log.  ``docs/log.md`` states the rules that each log must keep,
+and ``tests/log/log_rules.py`` tests a log against them.
 
 The same from a shell, one JSON value on each line:
 
@@ -23,7 +23,7 @@ The same from a shell, one JSON value on each line:
     python -m tinderbox.log read log.sqlite --from 0
     python -m tinderbox.log follow log.sqlite --from 0 --timeout 5
 
-This piece imports nothing but the standard library.
+This piece imports only the standard library.
 """
 
 from tinderbox.log.port import Entry, Log, follow

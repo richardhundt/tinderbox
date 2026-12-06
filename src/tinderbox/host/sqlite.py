@@ -1,16 +1,17 @@
 """The state of a host in one SQLite file.
 
-One table, ``row``: a role in an enactment, its record as JSON, whether
-the role can send now, and its parked turn.  One more, ``mark``, with the
-single mark that the rows are as of.  A write of rows and the mark is one
-transaction.
+The table ``row`` has a row for each role in an enactment: its record as
+JSON, whether the role can send now, and its parked turn.  The table
+``mark`` has the single mark that the rows are as of.  A write of rows and
+the mark is one transaction.
 
-The file is not synced at each write.  It need not be: the log is, and a
-state that is behind its log is caught up from it.  A state cannot be
-ahead of a log that is synced.
+The store does not sync the file at each write.  It does not need to,
+because the log is synced, and a state that is behind its log is caught
+up from the log.  A state cannot be ahead of a log that is synced.
 
-The file is this store's alone.  It is marked as one, and a file that is
-not is refused.
+The file belongs to this store alone.  ``create`` marks the file with
+``APPLICATION_ID``, and ``open`` raises ``NotAState`` for a file that
+does not have that mark.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ APPLICATION_ID = 0x544B5354
 """Marks a file as the state of a host of Tinderbox ("TKST")."""
 
 FORM = 1
-"""The form of the tables; a file of another form is refused."""
+"""The form of the tables.  ``open`` raises ``NotAState`` for a file of
+another form."""
 
 _TABLES = (
     # ``began`` keeps the order in which the enactments began here; a row that is written again keeps its own.
@@ -44,8 +46,8 @@ _TABLES = (
 _COLUMNS = "protocol, role, enactment, record, open, parked, parked_at"
 
 _NOT_SYNCED = "PRAGMA synchronous = NORMAL"
-"""The log is the durable one: a state that loses its last writes is
-caught up from it."""
+"""The log is the durable store, so a state that loses its last writes
+is caught up from the log."""
 
 
 class NotAState(Exception):
@@ -55,7 +57,7 @@ class NotAState(Exception):
 
 class SqliteState:
     """The state of a host in the SQLite file at a path.  ``create`` makes
-    the file, and ``open`` takes one that ``create`` made."""
+    the file, and ``open`` opens a file that ``create`` made."""
 
     def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
         self._connection = connection

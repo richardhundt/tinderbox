@@ -1,27 +1,31 @@
-"""The commands of the runtime: a protocol document from its charter, and
-the operator's commands for the turns that are parked.
+"""The runtime's commands: ``compile`` writes a protocol document from
+its charter, and ``parked`` and ``release`` are the operator's commands
+for parked turns.
 
     python -m tinderbox.runtime compile refund.charter
     python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
     python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
 
-``compile`` writes what a deployment names under ``protocols``: the
-protocol of a charter as flint-lang compiles it, with the verdict of
-flint-lang's verifier, which the loader asks for.
+``compile`` writes the file that a deployment names under
+``protocols``: the protocol of a charter as flint-lang compiles it, with
+the verdict of flint-lang's verifier.  flint-lang's loader requires that
+verdict.
 
-Each of the other two opens the log and takes every role of the protocols, as the runtime
-does.  With ``--state``, the state file of the deployment, it reads the
-parked turns from there and writes a release to it as well; without, it
-reads the whole log to find them, and a deployment with a state file then
-catches its state up when it next starts.
+``parked`` and ``release`` each open the log and take every role of the
+protocols, as the runtime does.  With ``--state``, the deployment's state
+file, a command reads the parked turns from that file, and ``release``
+writes the release to it as well.  Without ``--state``, a command reads
+the whole log to find the parked turns, and a deployment with a state
+file then brings its state up to date when it next starts.
 
-**Those two are for a deployment that does not run.**  A log has one host at a
-time: a release from here is a second writer, and a runtime that runs on
-the same log stops at its next message (``NotAlone``).  A turn that is
-released is asked when the deployment next starts.  While a deployment
-runs, an operator releases a turn over HTTP: ``POST /parked/release``.
+**Use those two only for a deployment that does not run.**  A log has one
+host at a time.  A release from this command is a second writer, so a
+runtime that runs on the same log stops at its next message
+(``NotAlone``).  A turn that is released is asked when the deployment
+next starts.  While a deployment runs, an operator releases a turn over
+HTTP: ``POST /parked/release``.
 
-The commands are Typer's.
+The commands are built with Typer.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from tinderbox.runtime.runtime import BUDGET, Runtime, document_of, protocol_of
 
 PROGRAM = "python -m tinderbox.runtime"
 ERRORS = (OSError, LookupError, ValueError, RuntimeError, StateDoesNotFit, NotAState, CharterError)
-"""What a command says in one line and ends with 1 for."""
+"""The errors that a command reports in one line, exiting with code 1."""
 
 app = typer.Typer(help="A protocol document from its charter, and the parked turns of a deployment that does not run.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -53,8 +57,9 @@ State = Annotated[Path | None, typer.Option(help="The state file of the deployme
 
 @contextmanager
 def runtime_of(log: Path, protocols: Sequence[Path], state: Path | None) -> Iterator[Runtime]:
-    """The runtime of a deployment that does not run: its log, its
-    protocols, and its state when it has one."""
+    """Yield the runtime of a deployment that does not run, on the
+    deployment's log, with its protocols, and with its state file when it
+    has one."""
     store: StateStore = SqliteState.open(state) if state is not None else MemoryState()
     with SqliteLog.open(log) as opened, store:
         yield Runtime(opened, [protocol_of(path) for path in protocols], state=store)
@@ -90,7 +95,7 @@ def release(
     keys: Annotated[str, typer.Argument(help="The enactment, as a JSON object of its entry keys.")],
     state: State = None,
 ) -> None:
-    """Have a parked turn asked again when the deployment next starts."""
+    """Release a parked turn, to be asked when the deployment next starts."""
     with runtime_of(log, protocols, state) as runtime:
         given = json.loads(keys)
         if not isinstance(given, dict):
@@ -102,9 +107,9 @@ def release(
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command, and give the code that the shell gets: 0; 1, with
-    what was wrong in one line on the standard error; or 2, in Typer's own
-    words, for a command that is written wrong."""
+    """Run a command and return its exit code: 0 on success; 1, with the
+    error in one line on standard error; or 2, with Typer's own message,
+    for a command line that is wrong."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

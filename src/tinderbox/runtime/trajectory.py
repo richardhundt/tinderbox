@@ -1,5 +1,5 @@
-"""The recorder: what the agents of a runtime did, kept by turn, and
-followed by many readers.
+"""The recorder, which keeps what the agents of a runtime did by turn, and
+which many readers can follow.
 
     recorder = Recorder(runtime, SqliteTrajectories.create("trajectories.sqlite"))
     with recorder.listening(runtime.events):
@@ -7,22 +7,23 @@ followed by many readers.
     recorder.runs("Refund/support", {"returnId": "R-1"})     # each ask of that turn, with its events
     async for kept in recorder.follow(recorder.start("latest")): ...
 
-It listens to two events of the runtime (``signals``).  ``AgentEvent`` is
-each thing that the model of an agent was sent and answered, as an event
-of AG-UI; the first of a turn opens a run.  ``AskEnded`` is what came of
-an ask, and that ends the run: with the entry that caused
-the ask, which ask it was, and the offset of the message that was sent or
-why the ask failed.  So a trajectory is joined to the log by what both
-have, and not by time.
+The recorder listens to two events of the runtime (``signals``).  An
+``AgentEvent`` carries one thing that an agent's model was sent or
+answered, as an AG-UI event, and the first ``AgentEvent`` of a turn opens
+a run.  An ``AskEnded`` carries the result of an ask, and it ends the run
+with the entry that caused the ask, which ask of the turn it was, and the
+offset of the message that was sent or the reason why the ask failed.  So
+a trajectory is joined to the log by the values that both have, and not
+by time.
 
-It is telemetry (decision 0002).  Nothing is decided from what it keeps,
-a failure to keep something fails no turn (the runtime fires both
-events so), and
-what is older than ``keep`` is removed; with no ``keep`` everything
-stays.
+What the recorder keeps is telemetry (decision 0002).  Nothing is decided
+from it.  A failure to keep something does not fail a turn, because the
+runtime fires both events so that a listener's error is only written to
+the program's log.  What is older than ``keep`` is removed, and with no
+``keep`` everything stays.
 
-Who reads it holds ``trajectory.events:read``: an event has what a tool
-gave the agent, read through the agent's scopes.
+A reader holds ``trajectory.events:read``, because an event contains what
+a tool returned to the agent, read through the agent's scopes.
 """
 
 from __future__ import annotations
@@ -43,11 +44,11 @@ if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
 
 OWNER = "trajectory"
-"""Who owns the noun below: it is written ``trajectory.events``."""
+"""The owner of the noun below, which is written ``trajectory.events``."""
 NOUNS = frozenset({"events"})
 EVENTS = f"{OWNER}.events"
-"""The noun of what the recorder keeps.  ``trajectory.events:read`` reads
-it."""
+"""The noun for what the recorder keeps.  Reading it requires
+``trajectory.events:read``."""
 
 BATCH = 100
 """How many events a reader reads at a time."""
@@ -61,14 +62,15 @@ RESULT = "TOOL_CALL_RESULT"
 class Recorder:
     """Keeps what the agents of *runtime* did in *store*.
 
-    *roles* are the roles whose turns are kept, each by the name of its
-    protocol; with none, every role.  *longest* is the most characters
-    that are kept of what a tool gave; with none, all of it.  *keep* is
-    how long a run is kept after it ended; with none, for ever.
+    *roles* are the roles whose turns are kept, each named with its
+    protocol; with ``None``, every role.  *longest* is the largest number
+    of characters of a tool's result that is kept; with ``None``, the
+    whole result.  *keep* is how long a run is kept after it ended; with
+    ``None``, for ever.
 
-    A subclass can change a step: ``kept`` says whether a turn is kept,
-    ``fitted`` what is kept of an event, and ``outcome`` what is kept of
-    an ask.
+    A subclass can override three steps: ``kept`` decides whether a turn
+    is kept, ``fitted`` what is kept of an event, and ``outcome`` what is
+    kept of an ask.
     """
 
     def __init__(
@@ -103,8 +105,9 @@ class Recorder:
 
     @contextmanager
     def listening(self, events: Events) -> Iterator[None]:
-        """Listen to *events* until the block is left: to what the agents
-        do, and to what came of each ask."""
+        """Listen to *events* until the block is left: to ``AgentEvent``
+        for what the agents do, and to ``AskEnded`` for the result of each
+        ask."""
         offs = [events.on(AgentEvent, self.heard), events.on(AskEnded, self.ended)]
         try:
             yield
@@ -113,7 +116,8 @@ class Recorder:
                 off()
 
     def heard(self, did: AgentEvent) -> None:
-        """Something that an agent did in a turn."""
+        """Keep *did*, something that an agent did in a turn, when the
+        turn's role is kept."""
         turn = did.turn
         if not self.kept(turn["protocol"], turn["role"]):
             return
@@ -121,9 +125,9 @@ class Recorder:
         self.wake()
 
     def ended(self, ended: AskEnded) -> None:
-        """What came of an ask.  It ends the run of the turn, when the
-        turn has one: a function at a role tells of nothing, and has no
-        run."""
+        """Take the result of an ask, and end the run of the turn when
+        the turn has an open run.  A function that acts as a role does not
+        fire ``AgentEvent``, so its turns do not have a run."""
         asked = ended.asked
         if not self.kept(asked["protocol"], asked["role"]):
             return
@@ -137,8 +141,9 @@ class Recorder:
         return self.roles is None or self.runtime.name(protocol, role) in self.roles
 
     def fitted(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """*event* as it is kept: what a tool gave is cut to ``longest``
-        characters, and says how many are left out."""
+        """*event* as it is kept: a tool's result is cut to ``longest``
+        characters, followed by a note of how many characters were left
+        out."""
         content = event.get("content")
         if self.longest is None or event.get("type") != RESULT or not isinstance(content, str) or len(content) <= self.longest:
             return dict(event)
@@ -163,8 +168,8 @@ class Recorder:
         return outcome
 
     def prune(self) -> int:
-        """Remove each run that ended longer ago than ``keep``.  How many
-        were removed; none when everything is kept."""
+        """Remove each run that ended longer ago than ``keep``, and return
+        how many runs were removed: 0 when everything is kept."""
         if self.keep is None:
             return 0
         return self.store.prune(self.clock() - self.keep.total_seconds())
@@ -172,8 +177,8 @@ class Recorder:
     # -- reading -----------------------------------------------------------------------
 
     def turn(self, role: str, keys: Mapping[str, Any]) -> TurnName:
-        """The name of the turn of *role*, by the name of its protocol, in
-        the enactment that *keys* names."""
+        """The name of the turn of *role*, named with its protocol, in the
+        enactment that *keys* names."""
         protocol, name = self.runtime.role(role)
         return TurnName(protocol.content_hash, name, keys)
 
@@ -183,11 +188,12 @@ class Recorder:
         return self.store.runs(self.turn(role, keys))
 
     def start(self, given: str | int) -> int:
-        """The place that *given* names: a place, as a number or its
-        digits; ``earliest``; or ``latest``, the end now, so that only
-        what comes is read.  A place after the end is a ``ValueError``.
-        One before the first event that is still kept is not: what was
-        pruned is passed over."""
+        """The place that *given* names: a place, as an integer or a
+        string of digits; ``earliest``; or ``latest``, the current end, so
+        that the reader reads only the events that are kept from now on.
+        A place after the end raises ``ValueError``.  A place before the
+        first event that is still kept does not raise: the reader passes
+        over what was pruned."""
         if given == EARLIEST:
             return 0
         end = self.store.end()
@@ -209,9 +215,10 @@ class Recorder:
         return int(last) + 1
 
     async def follow(self, start: int, turn: TurnName | None = None) -> AsyncGenerator[Kept]:
-        """Each event from the place *start* on, once and in order: what
-        is kept, and then each as it comes; of *turn* alone when one is
-        given.  It ends when the recorder is stopped."""
+        """Yield each event from the place *start* on, once and in order:
+        first the events that are kept, then each event as it is kept.
+        When *turn* is given, yield only the events of that turn.  The
+        generator ends when the recorder is stopped."""
         place = start
         while not self._stopped:
             # The pulse is taken before the read, with nothing awaited between.
@@ -233,6 +240,6 @@ class Recorder:
         self.wake()
 
     def wake(self) -> None:
-        """Have each reader that waits look again."""
+        """Have each reader that waits read the store again."""
         pulse, self._pulse = self._pulse, asyncio.Event()
         pulse.set()

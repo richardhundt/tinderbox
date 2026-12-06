@@ -1,5 +1,5 @@
-"""The feed: the entries of the runtime's log as they come, to many
-readers at once.
+"""The feed, which passes the entries of the runtime's log, as they are
+added, to many readers at once.
 
     feed = Feed(runtime)
     task = asyncio.create_task(feed.run())             # one task waits on the log for every reader
@@ -7,21 +7,22 @@ readers at once.
     async for kept in feed.follow(start, runtime.watching("operator").shows):
         ...                                            # each entry that the reader may see, once, in order
 
-A reader names the offset that it starts at and keeps its own place: the
-feed keeps none, and neither does the log.  A reader that was away comes
-back with the offset after the last entry that it had, and misses
-nothing.  One that starts at ``latest`` every time misses what was added
-while it was away.
+A reader names the offset that it starts at and keeps its own place.
+Neither the feed nor the log keeps a reader's place.  A reader that was
+away comes back with the offset after the last entry that it had, and
+does not miss anything.  A reader that starts at ``latest`` every time
+misses the entries that were added while it was away.
 
-Reading does not block, so each reader reads the log itself, from its own
-offset.  Waiting for an entry that is not there yet does block, and every
-reader that waits is at the end of the log, whatever offset it began at:
-so one task waits there and wakes them all.  Nothing is kept for a reader
-between two reads; a slow one slows only itself.
+Reading the log does not block, so each reader reads the log itself, from
+its own offset.  Waiting for an entry that is not in the log yet does
+block.  Every reader that waits is at the end of the log, whatever offset
+it began at, so one task waits there and wakes all the waiting readers.
+The feed does not keep anything for a reader between two reads, so a slow
+reader slows only itself.
 
-Who may see which entry is the runtime's to say (``Runtime.watching``).
-The feed is a service's: it knows no HTTP.  ``tinderbox.rest`` sends it as
-server-sent events.
+The runtime decides which reader may see which entry
+(``Runtime.watching``).  The feed belongs to a service, so it does not
+know HTTP.  ``tinderbox.rest`` sends the feed as server-sent events.
 """
 
 from __future__ import annotations
@@ -36,8 +37,8 @@ if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
 
 IDLE = 0.5
-"""How long the feed waits for an entry before it looks whether it was
-asked to stop, in seconds."""
+"""How long the feed waits for an entry, in seconds, before it checks
+whether it was stopped."""
 
 BATCH = 100
 """How many entries a reader reads at a time."""
@@ -47,16 +48,16 @@ LATEST = "latest"
 
 
 def everything(kept: Entry) -> bool:
-    """Every entry is shown."""
+    """Show every entry: the default of ``Feed.follow``."""
     return True
 
 
 class Feed:
     """The log of *runtime*, followed by many readers.
 
-    ``run`` is the one task that waits on the log; ``follow`` is a reader.
-    A reader of a feed that does not run gets what the log has and then
-    waits until the feed runs.
+    ``run`` is the one task that waits on the log, and each call of
+    ``follow`` is a reader.  When the feed does not run, a reader gets the
+    entries that the log has and then waits until the feed runs.
     """
 
     def __init__(self, runtime: Runtime, *, idle: float = IDLE, batch: int = BATCH) -> None:
@@ -71,10 +72,11 @@ class Feed:
     # -- where a reader starts ---------------------------------------------------------
 
     def start(self, given: str | int) -> int:
-        """The offset that *given* names: an offset of the log, as a
-        number or its digits; ``earliest``, the start of the log; or
-        ``latest``, its end now, so that only what comes is read.  An
-        offset that the log does not have is a ``ValueError``."""
+        """The offset that *given* names: an offset of the log, as an
+        integer or a string of digits; ``earliest``, the start of the log;
+        or ``latest``, the log's current end, so that the reader reads only
+        the entries that are added from now on.  An offset that the log
+        does not have raises ``ValueError``."""
         if given == EARLIEST:
             return 0
         end = self.log.end()
@@ -89,10 +91,11 @@ class Feed:
         return given
 
     def after(self, last: str) -> int:
-        """The offset after the entry at *last*, the offset of the last
-        entry that a reader had, as text: where it goes on.  An entry that
-        the log does not have is a ``ValueError``: the reader was reading
-        another log."""
+        """The offset at which a returning reader continues: the offset
+        after *last*, which is the offset of the last entry that the reader
+        had, as text.  An offset at which the log does not have an entry
+        raises ``ValueError``, because the reader was reading another
+        log."""
         if not (last.isascii() and last.isdigit()) or int(last) >= self.log.end():
             raise ValueError(f"the log has no entry at offset {last!r}")
         return int(last) + 1
@@ -100,9 +103,10 @@ class Feed:
     # -- a reader ----------------------------------------------------------------------
 
     async def follow(self, start: int, shows: Callable[[Entry], bool] = everything) -> AsyncGenerator[Entry]:
-        """Each entry from the offset *start* that *shows* admits, once
-        and in order: what the log has, and then each entry as it comes.
-        It ends when the feed is stopped."""
+        """Yield each entry from the offset *start* on that *shows*
+        admits, once and in order: first the entries that the log has,
+        then each entry as it is added.  The generator ends when the feed
+        is stopped."""
         offset = start
         while not self._stopped:
             # The pulse is taken before the read, with nothing awaited between: an entry that
@@ -124,9 +128,9 @@ class Feed:
     # -- the one task that waits -------------------------------------------------------
 
     async def run(self) -> None:
-        """Wait on the log, and wake each reader when it has grown, until
-        ``stop``.  When it ends, also by being cancelled, each reader
-        ends."""
+        """Wait on the log until ``stop``, and wake each reader when the
+        log has grown.  When ``run`` ends, also when it is cancelled, each
+        reader ends."""
         self._stopped = False
         end = self.log.end()
         # A reader that began before this task did may wait for an entry that is there by now: it looks again.
@@ -142,9 +146,10 @@ class Feed:
             self.wake()
 
     def stop(self) -> None:
-        """End each reader at once, and have ``run`` end: within ``idle``
-        seconds, since the wait on the log is not cut.  A feed that is run
-        after this runs: a stop is of the run that there is."""
+        """End each reader at once, and have ``run`` end within ``idle``
+        seconds, because ``stop`` does not cut the wait on the log.  A stop
+        applies to the current run only: a feed that is run again after
+        ``stop`` runs."""
         self._stopped = True
         self.wake()
 

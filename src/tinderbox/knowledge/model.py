@@ -1,5 +1,5 @@
-"""What a knowledge base holds and what is written to it: entities, links
-and changes."""
+"""The models of what a knowledge base holds, entities and links, and of
+the changes that a caller writes to it."""
 
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ class Ref(BaseModel):
 
 class Entity(BaseModel):
     """An entity: its type, its identity, and the value of each property
-    that it has.  A property that is not set is not there."""
+    that it has.  A property that is not set is absent from
+    ``properties``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -48,15 +49,17 @@ class Link(BaseModel):
 
 
 class Found(BaseModel):
-    """An entity that a search found, and the share of the query's
-    trigrams that one of its properties has: 1 for the whole query."""
+    """An entity that a search found, with its score.  The score is the
+    share of the query's trigrams that one of the entity's properties has,
+    and it is 1 when that property has all of them."""
 
     entity: Entity
     score: float
 
 
 class Put(BaseModel):
-    """Make an entity, or replace each of its properties."""
+    """A change that creates an entity, or replaces all of its
+    properties."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -66,7 +69,8 @@ class Put(BaseModel):
 
 
 class Patch(BaseModel):
-    """Set some properties of an entity that is there; ``null`` unsets one."""
+    """A change that sets some properties of an existing entity.  A
+    ``null`` value unsets its property."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -77,9 +81,10 @@ class Patch(BaseModel):
 
 
 class Merge(BaseModel):
-    """Set some properties of an entity, which is made when it is not
-    there.  The properties name its identity.  A new entity has each
-    property that its type requires, or the change does not fit."""
+    """A change that sets some properties of an entity, and creates the
+    entity when it does not exist.  The properties must include the
+    identity.  A new entity must have each property that its type
+    requires, or the change raises ``Unfit``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -89,7 +94,8 @@ class Merge(BaseModel):
 
 
 class Delete(BaseModel):
-    """Remove an entity, and each link from it and to it."""
+    """A change that removes an entity, and each link from it and to
+    it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -99,7 +105,7 @@ class Delete(BaseModel):
 
 
 class Join(BaseModel):
-    """Add a link."""
+    """A change that adds a link."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -110,7 +116,7 @@ class Join(BaseModel):
 
 
 class Part(BaseModel):
-    """Remove a link."""
+    """A change that removes a link."""
 
     model_config = ConfigDict(extra="forbid")
 

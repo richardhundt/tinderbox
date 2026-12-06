@@ -1,12 +1,12 @@
-"""The app: signing in, the routes that it is given, and the errors.
+"""The app: sign-in, the routes that the caller passes to it, and the errors.
 
     app = create_app(lambda: KnowledgeService.open("deployment"))     # a knowledge server from a directory
     app = app_over(identity, gate, {Runtime: runtime}, [turns.router])    # what plugins put together
 
-Nothing is put together at import.  Each request reaches its service
-through FastAPI's dependencies (``deps``): who is asking is identity's to
-say, what its role holds is the gate's, and the routes of each service are
-over the service that the app was given for them.
+Nothing is built at import.  Each request reaches its service through
+FastAPI's dependencies (``deps``).  Identity says who is asking, the gate
+says which scopes the caller's role holds, and the routes of each service
+run over the service object that was passed to the app for them.
 """
 
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -32,9 +32,10 @@ KNOWLEDGE_ROUTERS = (knowledge.router, admin.router)
 
 
 def create_app(make: Callable[[], KnowledgeService], *, routers: Sequence[APIRouter] = ()) -> FastAPI:
-    """A knowledge server: an app over the service that *make* gives, with
-    the identity of that service.  The service is made when the app starts
-    and closed when it ends.  *routers* are added after the app's own."""
+    """Return a knowledge server: an app over the service that *make*
+    returns, with that service's identity.  The app opens the service when
+    it starts and closes it when it ends.  The app adds *routers* after its
+    own routes."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -58,11 +59,12 @@ def app_over(
     lifespan: Lifespan[FastAPI] | None = None,
     middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
-    """An app with sign-in by *identity*, the scopes of each role from
-    *gate*, and the routes of *routers*, each over the service of
-    *services* that it asks for.  What it is over is
-    open, and another's to close: a plugin's, when a kernel mounted it.
-    Each of *middleware* is around the app, the first outermost."""
+    """Return an app with sign-in by *identity*, the scopes of each role
+    from *gate*, and the routes of *routers*.  Each router runs over the
+    service in *services* that its dependencies ask for.  The services are
+    already open when they are passed, and their owner closes them, not the
+    app: a plugin is the owner when a kernel mounted it.  Each item of
+    *middleware* wraps the app, the first one outermost."""
     app = _assembled(FastAPI(title=title, summary=summary, lifespan=lifespan, middleware=list(middleware)), routers)
     app.state.identity = identity
     app.state.gate = gate

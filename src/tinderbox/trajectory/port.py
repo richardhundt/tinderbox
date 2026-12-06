@@ -1,4 +1,5 @@
-"""What a store of trajectories keeps, and the port to one."""
+"""The data that a store of trajectories keeps, and the port of such a
+store."""
 
 from __future__ import annotations
 
@@ -8,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 CUT = "Cut"
-"""The ``code`` of the error that ends a run which nobody ended: the
-process stopped while the agent worked."""
+"""The ``code`` of the error that ends a run that was still open because
+the process stopped while the agent worked."""
 
 
 def _text(keys: Mapping[str, Any]) -> str:
@@ -18,9 +19,9 @@ def _text(keys: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class TurnName:
-    """What names a turn: the hash of the protocol, the role, and the
+    """The name of a turn: the hash of the protocol, the role, and the
     value of each entry key of the enactment.  A turn that is asked again
-    has the same name; each ask is a run of it."""
+    keeps the same name, and each ask is a run of the turn."""
 
     protocol: str
     role: str
@@ -28,13 +29,13 @@ class TurnName:
 
     @property
     def enactment(self) -> str:
-        """The keys as one text, the same for the same keys in any
+        """The keys as one text, which is the same for the same keys in any
         order."""
         return _text(self.keys)
 
     @property
     def thread(self) -> str:
-        """The turn as AG-UI's ``threadId``: one text."""
+        """The turn as one text, for AG-UI's ``threadId``."""
         return f"{self.protocol}/{self.role}/{self.enactment}"
 
     def __eq__(self, other: object) -> bool:
@@ -46,9 +47,9 @@ class TurnName:
 
 @dataclass(frozen=True)
 class Kept:
-    """One event as a store keeps it: its place among all the events of
-    the store, the run that it is of, when it was kept, the turn of the
-    run, and the event itself, which is one of AG-UI's."""
+    """One event as a store keeps it: its place among all the events in
+    the store, the run that it belongs to, the time when the store kept
+    it, the run's turn, and the AG-UI event itself."""
 
     place: int
     run: int
@@ -59,9 +60,9 @@ class Kept:
 
 @dataclass(frozen=True)
 class Run:
-    """One ask of a turn: its number, the turn, when it began and ended,
-    what came of it, and its events in order.  ``ended`` and ``outcome``
-    are ``None`` while the agent works."""
+    """One ask of a turn: the run's number, the turn, when the run began
+    and ended, the outcome of the ask, and the run's events in order.
+    ``ended`` and ``outcome`` are ``None`` while the agent is working."""
 
     run: int
     turn: TurnName
@@ -72,42 +73,46 @@ class Run:
 
 
 class Trajectories(Protocol):
-    """A store of what agents did, by turn.  Nothing is decided from it:
-    it can be pruned, and it can be deleted while the deployment does not
-    run (``docs/trajectory.md``)."""
+    """A store of what agents did, by turn.  No component makes a decision
+    from this store, so it can be pruned, and it can be deleted while the
+    deployment is not running (``docs/trajectory.md``)."""
 
     def add(self, turn: TurnName, event: Mapping[str, Any], *, at: float | None = None) -> Kept:
-        """Keep *event* in the open run of *turn*.  A turn with no open
-        run gets one first, which begins with ``RUN_STARTED``."""
+        """Store *event* in the open run of *turn*.  When *turn* does not
+        have an open run, the store first opens one, which begins with
+        ``RUN_STARTED``."""
         ...
 
     def finish(self, turn: TurnName, outcome: Mapping[str, Any], *, at: float | None = None) -> Kept | None:
-        """End the open run of *turn* with what came of the ask:
-        ``RUN_ERROR`` when *outcome* has an ``error``, and otherwise
-        ``RUN_FINISHED``.  ``None``, and nothing kept, for a turn with no
-        open run."""
+        """End the open run of *turn* with *outcome*, the outcome of the
+        ask.  The run ends with ``RUN_ERROR`` when *outcome* has an
+        ``error``, and with ``RUN_FINISHED`` otherwise.  When *turn* does
+        not have an open run, return ``None`` and do not store anything."""
         ...
 
     def cut(self, *, at: float | None = None) -> int:
-        """End each open run as cut off.  How many there were."""
+        """End each open run as cut off, and return the number of runs that
+        were open."""
         ...
 
     def runs(self, turn: TurnName) -> list[Run]:
-        """The runs of *turn*, in order, each with its events."""
+        """Return the runs of *turn*, in order, each with its events."""
         ...
 
     def read(self, start: int, limit: int, turn: TurnName | None = None) -> list[Kept]:
-        """At most *limit* events from the place *start* on, in order; of
-        *turn* alone when one is given."""
+        """Return at most *limit* events, in order, from the place *start*
+        on.  When *turn* is given, return only the events of *turn*."""
         ...
 
     def end(self) -> int:
-        """The place after the last event that was ever kept."""
+        """Return the place after the last event that the store ever
+        kept."""
         ...
 
     def prune(self, before: float) -> int:
-        """Remove each run that ended before the time *before*, whole.  A
-        run that is open stays.  How many runs were removed."""
+        """Remove each run that ended before the time *before*, with all
+        its events.  An open run stays.  Return the number of runs that
+        were removed."""
         ...
 
     def close(self) -> None: ...

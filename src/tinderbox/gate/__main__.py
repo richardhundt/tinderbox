@@ -1,4 +1,4 @@
-"""The grants of a gate in a directory, from a shell.
+"""Manage the grants of a gate in a directory, from a shell.
 
     python -m tinderbox.gate create scopes
     python -m tinderbox.gate load scopes refund.protocol.json       # the roles of a protocol can then hold grants
@@ -6,13 +6,14 @@
     python -m tinderbox.gate revoke scopes operator runtime.parked:read
     python -m tinderbox.gate grants scopes
 
-It is the operator's, and asks for no token.  It is for a deployment with
-no knowledge service, which names the directory under the plugin ``gate``.
-A deployment with a knowledge service keeps its grants in that service's
-directory, and ``python -m tinderbox.service`` has the same commands for
-it, which know the entity types too: here a scope names a noun that is
-somebody's own, ``runtime.parked``, and no entity type.  The commands are
-Typer's.
+The commands are for the operator, and they do not ask for a token.  They
+are for a deployment without a knowledge service, which names the gate's
+directory in the entry of the plugin ``gate``.  A deployment with a
+knowledge service keeps its grants in that service's directory, and
+``python -m tinderbox.service`` has the same commands for it, which also
+know the entity types.  Here a scope names an owned noun, such as
+``runtime.parked``, and cannot name an entity type.  The commands are
+Typer commands.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from tinderbox.gate.gate import Gate
 
 PROGRAM = "python -m tinderbox.gate"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""What a command says in one line and ends with 1 for."""
+"""The errors that a command reports in one line, exiting with code 1."""
 
 app = typer.Typer(help="The grants of a gate in a directory.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -52,7 +53,7 @@ async def _awaited[T](given: Awaitable[T]) -> T:
 
 @app.command()
 def create(directory: Directory) -> None:
-    """Make a gate in a directory that is not there, or is empty."""
+    """Create a gate in a directory that does not exist or is empty."""
     Gate.create(directory).close()
 
 
@@ -84,9 +85,9 @@ def grants(directory: Directory) -> None:
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command, and give the code that the shell gets: 0; 1, with
-    what was wrong in one line on the standard error; or 2, in Typer's own
-    words, for a command that is written wrong."""
+    """Run a command and return its exit code: 0 on success; 1, with the
+    error in one line on standard error; or 2, with Typer's own message,
+    for a command line that is not valid."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

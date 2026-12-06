@@ -2,9 +2,10 @@
 
     support = AgentActor(refund, model, toolsets=[KnowledgeTools(service)])
 
-Five tools, and each one reads.  A call is answered through the scopes of
-the role whose turn it is, as the gate has them at that moment: an agent
-reads what its role may read, and no more.
+Five tools, and each one only reads.  Each call is answered through the
+scopes of the role whose turn it is, as the gate has those scopes at the
+moment of the call.  So an agent reads what its role may read, and no
+more.
 
     knowledge_types        which types the role may read, with their properties
     knowledge_get          one entity
@@ -12,10 +13,10 @@ reads what its role may read, and no more.
     knowledge_search       entities by a text, also a part of one or one with a mistake
     knowledge_neighbours   the entities one link away
 
-What the role may not read, and what is not there, the model is told as a
-failed call that it need not try again (Pydantic AI's ``ToolFailed``).  A
-query that the model wrote wrong comes back with what is wrong, to be
-tried again (``ModelRetry``).
+When the role may not read something, or the thing does not exist, the
+model sees a failed call that it need not try again (Pydantic AI's
+``ToolFailed``).  When the model wrote a query wrong, the tool returns what
+is wrong and asks the model to try again (``ModelRetry``).
 """
 
 from __future__ import annotations
@@ -44,20 +45,20 @@ DESCRIPTIONS: dict[str, str] = {
     "search": "Find entities by a text in one of their text properties. A part of the text is enough, and a spelling mistake is tolerated. Give three characters or more. Each result has a score from 0 to 1.",
     "neighbours": "Read the entities that one entity is linked to by a relationship: its targets, or with `incoming` the entities that link to it.",
 }
-"""What the model is told of each tool.  A deployment replaces a text with
-``descriptions=``."""
+"""The description of each tool that the model is shown.  A deployment
+replaces a description with ``descriptions=``."""
 
 
 class KnowledgeTools(FunctionToolset[TurnContext]):
     """The tools with which an agent reads the knowledge base.
 
-    They are made once and serve every turn: the role is the one of the
-    turn that a call belongs to, ``Protocol/role``, and its scopes are
-    asked of the gate at each call.
+    One instance serves every turn.  A call is made as the role of the turn
+    that the call belongs to, ``Protocol/role``, and the service asks the
+    gate for that role's scopes at each call.
 
-    A subclass can change a step: ``role`` says which role a call is made
-    as, ``seen`` gives the knowledge for a call, and ``answer`` says what
-    the model is told when a read is refused.
+    A subclass can override one step: ``role`` returns the role that a
+    call is made as, ``seen`` returns the knowledge base for a call, and
+    ``answer`` decides what the model is told when a read is refused.
     """
 
     def __init__(self, service: KnowledgeService, *, prefix: str = "knowledge_", descriptions: Mapping[str, str] | None = None, limit: int = 20) -> None:
@@ -67,7 +68,8 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             raise ValueError(f"there is no tool {', '.join(unknown)}: the tools are {', '.join(DESCRIPTIONS)}")
         self.service = service
         self.limit = limit
-        """How many entities a list gives when the model names no limit."""
+        """How many entities a list returns when the model does not give a
+        limit."""
         texts = {**DESCRIPTIONS, **(descriptions or {})}
         self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
         self.add_function(self.get, takes_ctx=True, name=f"{prefix}get", description=texts["get"])
@@ -78,8 +80,8 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
     # -- whose call it is --------------------------------------------------------------
 
     def role(self, ctx: RunContext[TurnContext]) -> str:
-        """The role that a call is made as: the role of the turn, by the
-        name of its protocol."""
+        """The role that a call is made as: the role of the turn,
+        qualified by the name of its protocol."""
         return f"{ctx.deps.protocol.name}/{ctx.deps.turn['role']}"
 
     async def seen(self, ctx: RunContext[TurnContext]) -> Knowledge:
@@ -87,9 +89,10 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         return await self.service.seen(self.role(ctx))
 
     async def answer(self, reading: Awaitable[Any]) -> Any:
-        """What *reading* gives.  What is refused or not there is a failed
-        call that the model sees; a query that does not fit is tried
-        again."""
+        """Await *reading* and return its result.  A read that is refused,
+        or of something that does not exist, raises ``ToolFailed``, which
+        the model sees as a failed call.  A query that does not fit raises
+        ``ModelRetry``, so the model tries again."""
         try:
             return await reading
         except (PermissionError, NotFound) as error:

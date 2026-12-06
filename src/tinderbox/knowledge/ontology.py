@@ -1,14 +1,16 @@
 """The ontology: which entity types there are, what properties each has,
 and which relationships join them.
 
-It is the schema of a knowledge base.  The store has no table for a type;
-a write is held to the ontology when it is made.
+It is the schema of a knowledge base.  The store does not have a table
+for each type, so the knowledge base checks each write against the
+ontology when it makes the write.
 
 The shape is the platform's (its ``docs/ontology-shape.md``): an entity
 type is a ``label`` and ``properties``, a property's type is ``type``, a
 relationship is ``type``, ``source`` and ``target``, and ``enumerations``
-is an object from a name to a list of ``{"value", "description"}``.  A
-member that is not here is refused, and not dropped.
+is an object from a name to a list of ``{"value", "description"}``.
+Validation rejects a member that this module does not declare; it does not
+drop the member.
 """
 
 from __future__ import annotations
@@ -31,15 +33,16 @@ _DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
 class Unfit(ValueError):
-    """A write does not fit the ontology, or a value is not of its
-    property's type."""
+    """Raised when a write does not fit the ontology, or when a value is
+    not of its property's type."""
 
 
 class Cell(BaseModel):
-    """A value as a store keeps it: the value in its normal form, and what
-    it is compared by.  ``text`` is set for a string, an enumeration, a
-    date and a datetime; ``number`` for an integer, a float, a decimal and
-    a Boolean.  A ``json`` value has neither: it is not compared."""
+    """A value as a store keeps it: the value in its normal form, and the
+    text or the number that it is compared by.  ``text`` is set for a
+    string, an enumeration, a date and a datetime.  ``number`` is set for
+    an integer, a float, a decimal and a Boolean.  A ``json`` value has
+    neither, because it is not compared."""
 
     value: JsonValue
     text: str | None = None
@@ -75,7 +78,7 @@ class EntityType(BaseModel):
     properties: list[Property]
 
     def named(self, name: str) -> Property | None:
-        """The property *name*, or ``None``."""
+        """Return the property called *name*, or ``None``."""
         return next((one for one in self.properties if one.name == name), None)
 
     @property
@@ -132,27 +135,27 @@ class Ontology(BaseModel):
     # -- what a write is held to -------------------------------------------------------
 
     def entity_type(self, label: str) -> EntityType:
-        """The entity type *label*, or ``Unfit``."""
+        """Return the entity type *label*, or raise ``Unfit``."""
         found = next((one for one in self.entity_types if one.label == label), None)
         if found is None:
             raise Unfit(f"'{label}' is not an entity type of the ontology")
         return found
 
     def joins(self, source: str, type: str, target: str) -> bool:
-        """Whether a relationship *type* joins an entity of *source* to
-        one of *target*."""
+        """Return whether a relationship *type* joins an entity of
+        *source* to an entity of *target*."""
         return any(one.type == type and one.source == source and one.target == target for one in self.relationships)
 
     def column(self, described: Property) -> Column | None:
-        """What a value of *described* is compared by, or ``None`` for a
-        value that is not compared."""
+        """Return the column that a value of *described* is compared by,
+        or ``None`` when such a value is not compared."""
         if described.type in ("integer", "float", "decimal", "boolean"):
             return "number"
         return None if described.type == "json" else "text"
 
     def cell(self, label: str, described: Property, value: Any) -> Cell:
-        """*value* as a value of *described*, in its normal form, or
-        ``Unfit``."""
+        """Return *value* as a cell of *described*, in its normal form, or
+        raise ``Unfit``."""
         where, kind = f"'{label}.{described.name}'", described.type
         if kind in self.enumerations:
             values = [one.value for one in self.enumerations[kind]]
@@ -184,8 +187,8 @@ def _float(value: Any) -> Cell:
 
 
 def _decimal(value: Any) -> Cell:
-    """A decimal is text with its digits, so that none is lost; it is
-    compared as a number."""
+    """A decimal is kept as text with all its digits, so that no digit is
+    lost.  It is compared as a number."""
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
     if not isinstance(value, str) or _DECIMAL.fullmatch(value) is None:
@@ -206,8 +209,9 @@ def _date(value: Any) -> Cell:
 
 
 def _datetime(value: Any) -> Cell:
-    """A datetime names an instant, so it has an offset.  Its normal form
-    is in UTC with six digits of a second, so that text compares as time."""
+    """A datetime names an instant, so it must have an offset.  Its normal
+    form is in UTC with six digits of a second, so that comparing two
+    texts orders them by time."""
     if not isinstance(value, str):
         raise TypeError("text such as '2026-12-02T09:00:00Z' is expected")
     at = datetime.fromisoformat(value)

@@ -12,14 +12,15 @@ relationships.
     await knowledge.neighbours(Ref(type="Order", id="O-1"), "placed_by")
     await knowledge.search("mueler")                          # by trigrams: a typo still finds
 
-The store has three tables whatever the ontology says: no table for a
-type, and no DDL from the ontology.  It keeps the ontology beside them, as
-a document.  ``Store`` is its port, and ``SqliteStore`` the first store.
+The store has three tables, whatever the ontology says.  It does not have
+a table for each type, and it does not derive DDL from the ontology.  It
+keeps the ontology beside the tables, as a document.  ``Store`` is the
+store's port, and ``SqliteStore`` is the first store.
 
-It knows no log, no principal, no protocol and no HTTP.
+The knowledge base does not know a log, a principal, a protocol or HTTP.
 ``docs/knowledge.md`` has the rules, the choices and the limits.
 
-This piece imports Pydantic.  It imports no other piece.
+This piece imports Pydantic.  It does not import any other piece.
 """
 
 from tinderbox.knowledge.base import DoesNotFit, Knowledge, KnowledgeBase, NoOntology, fold, trigrams

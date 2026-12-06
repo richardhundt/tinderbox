@@ -1,4 +1,4 @@
-"""The turn: what an actor is handed (``docs/actors.md``)."""
+"""The turn: what an actor is called with (``docs/actors.md``)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ class Turn(TypedDict):
     """One enactment in which a role can send: the hash of the protocol,
     the role, the message templates that the role can send now, and the
     record of the role, which has only what the role sent or received.  A
-    host makes it; this piece reads it and does not import the host."""
+    host makes the turn.  This piece reads it and does not import the
+    host."""
 
     protocol: str
     role: str
@@ -26,9 +27,9 @@ class Turn(TypedDict):
 
 
 def checked(protocol: Protocol, turn: object) -> Turn:
-    """*turn*, having checked that it has the form of a turn and is a turn
-    of *protocol*.  What its templates and its record hold is flint-lang's
-    to check."""
+    """*turn*, after checking that it has the form of a turn and is a turn
+    of *protocol*; raises ``ValueError`` otherwise.  flint-lang, not this
+    function, checks what the templates and the record hold."""
     if not isinstance(turn, Mapping) or set(turn) != MEMBERS:
         raise ValueError(f"a turn: an object with exactly {sorted(MEMBERS)} is expected")
     if turn["protocol"] != protocol.content_hash:

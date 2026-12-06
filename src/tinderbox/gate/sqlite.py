@@ -1,10 +1,11 @@
 """A grant store in one SQLite file.
 
-Two tables: ``grants``, a role and a scope, and ``roles``, a protocol and
-a role of it.
+Two tables: ``grants``, each row a role and a scope, and ``roles``, each
+row a protocol and one of its roles.
 
-The file is this store's alone.  It is marked as one, and a file that is
-not is refused.
+The file belongs to this store alone.  ``create`` marks the file as a
+grant store, and ``open`` raises ``NotAGrantStore`` for a file that is not
+marked.
 """
 
 from __future__ import annotations
@@ -17,10 +18,12 @@ from types import TracebackType
 from typing import Self
 
 APPLICATION_ID = 0x544B4754
-"""Marks a file as a grant store of Tinderbox ("TKGT")."""
+"""The SQLite ``application_id`` that marks a file as a Tinderbox grant
+store ("TKGT")."""
 
 FORM = 2
-"""The form of the tables; a file of another form is refused."""
+"""The form of the tables.  ``open`` raises ``NotAGrantStore`` for a file
+of another form."""
 
 _TABLES = (
     "CREATE TABLE grants (role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (role, scope)) WITHOUT ROWID",
@@ -29,13 +32,13 @@ _TABLES = (
 
 
 class NotAGrantStore(Exception):
-    """The file is not a grant store of Tinderbox, or it is of another
-    form."""
+    """Raised when the file is not a Tinderbox grant store, or when it has
+    another form."""
 
 
 class SqliteGrantStore:
-    """A grant store in the SQLite file at a path.  ``create`` makes the
-    file, and ``open`` takes one that ``create`` made."""
+    """A grant store in the SQLite file at a path.  ``create`` creates the
+    file, and ``open`` opens a file that ``create`` created."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

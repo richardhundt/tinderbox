@@ -1,9 +1,10 @@
 """Actors: what a role needs when a person, a language model or a decision
 model acts as it.
 
-An actor is handed a **turn**: the message templates that its role can
-send now in one enactment, and the record of the role.  It gives a
-transaction, or nothing.  The engine decides.
+The dispatcher calls an actor with a **turn**: the message templates
+that its role can send now in one enactment, and the record of the role.
+The actor returns a transaction, or nothing, and the engine decides
+whether to accept the transaction.
 
 A role that a **person** acts as:
 
@@ -20,16 +21,16 @@ A role that a **decision model** acts as, which can only choose:
     triage = DecisionActor(protocol, model, "triage", ontology={...}, threshold=0.6)
     await triage(turn)                                # a transaction, or ``Undecided``
 
-``TRANSIENT`` and ``PERMANENT`` are the errors of those actors by kind,
-for the retry policy of a dispatcher.
+``TRANSIENT`` and ``PERMANENT`` sort the errors of those actors by kind,
+for a dispatcher's retry policy.
 
-A role that a function acts as needs nothing from here: the function is the
-actor.
+A role that a function acts as does not need anything from this package,
+because the function is the actor.
 
 ``docs/actors.md`` has the form of a turn, the rules and the limits.
 
-This piece imports flint-lang, Pydantic AI, Jinja and AG-UI's events.  It does not import
-the host: a turn is data.
+This piece imports flint-lang, Pydantic AI, Jinja and AG-UI's events.
+It does not import the host, because a turn is data.
 """
 
 from tinderbox.actors.agent import AgentActor, ClosedToolset

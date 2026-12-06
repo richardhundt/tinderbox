@@ -4,8 +4,8 @@
 
 The noun is a type of the ontology, and the verb is ``read`` or ``write``.
 ``*`` stands for every noun, or for both verbs.  A set of scopes allows
-what one of them allows, and nothing else: there is no scope that takes
-away.
+exactly what at least one of its scopes allows.  There is no scope that
+takes a permission away.
 """
 
 from __future__ import annotations
@@ -16,24 +16,26 @@ from dataclasses import dataclass
 READ = "read"
 WRITE = "write"
 VERBS = (READ, WRITE)
-"""What can be done to a noun."""
+"""The verbs: what a caller can do to a noun."""
 
 ANY = "*"
 """Every noun, or both verbs."""
 
 
 class NotAScope(ValueError):
-    """The text is not a scope: ``noun:verb``, with a verb that there is."""
+    """Raised when the text is not a scope: ``noun:verb``, with a known
+    verb."""
 
 
 OWN = "."
-"""What is in a noun that is no entity type: the name of whose it is, a
-dot, and its name there, as ``runtime.parked`` and ``gate.grants``.  The
-label of an entity type has no dot, so the two are never the same."""
+"""The separator in a noun that is not an entity type.  Such a noun is
+its owner's name, a dot, and the noun's name within that owner, as
+``runtime.parked`` and ``gate.grants``.  The label of an entity type does
+not have a dot, so the two kinds of noun never collide."""
 
 
 class Refused(PermissionError):
-    """The scopes do not let this be done."""
+    """Raised when the scopes do not allow the verb on the noun."""
 
     def __init__(self, verb: str, noun: str) -> None:
         super().__init__(f"no scope lets a caller {verb} {noun}: it takes {noun}:{verb}")
@@ -56,18 +58,18 @@ class Scope:
 
     @classmethod
     def parse(cls, text: str) -> Scope:
-        """The scope that *text* writes: ``Order:read``."""
+        """Parse *text*, such as ``Order:read``, into a scope."""
         noun, colon, verb = text.partition(":")
         if colon == "":
             raise NotAScope(f"'{text}' is not a scope: a scope is noun:verb")
         return cls(noun, verb)
 
     def allows(self, verb: str, noun: str) -> bool:
-        """Whether this scope lets *verb* be done to *noun*.  A ``*`` for
-        the noun is every entity type.  A noun with a dot is somebody's
-        own (``runtime.parked``) and is allowed by a scope that names it:
-        or whoever may read every type could read whatever else there
-        is."""
+        """Return whether this scope allows *verb* on *noun*.  A ``*`` for
+        the noun means every entity type.  A noun with a dot belongs to an
+        owner (``runtime.parked``), and only a scope that names that noun
+        allows it.  Otherwise a caller who may read every type could read
+        everything else as well."""
         named = self.noun == noun or (self.noun == ANY and OWN not in noun)
         return named and self.verb in (ANY, verb)
 
@@ -76,20 +78,21 @@ class Scope:
 
 
 class Scopes:
-    """A set of scopes.  With none, nothing is allowed."""
+    """A set of scopes.  An empty set does not allow anything."""
 
     def __init__(self, scopes: Iterable[str | Scope] = ()) -> None:
         self._scopes = frozenset(one if isinstance(one, Scope) else Scope.parse(one) for one in scopes)
 
     def allows(self, verb: str, noun: str) -> bool:
-        """Whether one of the scopes lets *verb* be done to *noun*.  To
-        write is not to read: each is allowed by a scope of its own."""
+        """Return whether one of the scopes allows *verb* on *noun*.
+        Writing does not imply reading: each verb needs a scope of its
+        own."""
         if verb not in VERBS:
             raise ValueError(f"'{verb}' is not a verb: {', '.join(VERBS)}")
         return any(one.allows(verb, noun) for one in self._scopes)
 
     def need(self, verb: str, noun: str) -> None:
-        """``Refused``, unless one of the scopes lets *verb* be done to
+        """Raise ``Refused`` unless one of the scopes allows *verb* on
         *noun*."""
         if not self.allows(verb, noun):
             raise Refused(verb, noun)

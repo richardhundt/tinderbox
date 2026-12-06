@@ -1,8 +1,9 @@
-"""What the service refuses, as an HTTP answer.
+"""The service's refusals, as HTTP responses.
 
-Nothing is decided here.  The service and its pieces raise an error with a
-name; this says which status each name is, and the body is the same for
-all: ``{"error": the name, "why": what the error says}``.
+This module does not decide anything.  The service and its pieces raise an
+error with a name, and this module maps each name to a status.  The body is
+the same for every error: ``{"error": the name, "why": what the error
+says}``.
 """
 
 from fastapi import FastAPI, Request
@@ -17,8 +18,9 @@ from tinderbox.runtime import UnknownRole as NoSuchRole
 
 
 class NotThere(LookupError):
-    """What a route was asked for is not there: a turn, a record, a parked
-    turn.  The service said so with ``None``."""
+    """The thing that a route was asked for does not exist: a turn, a
+    record or a parked turn.  The service reported this by returning
+    ``None``."""
 
 STATUS: list[tuple[type[Exception], int]] = [
     (NotSignedIn, 401),  # no good key, no good token
@@ -36,8 +38,9 @@ STATUS: list[tuple[type[Exception], int]] = [
     (RuleBroken, 422),  # a protocol document that the loader refuses
     (ValueError, 422),  # what was sent does not fit: the ontology, the form of a scope, a name
 ]
-"""The status of each error.  For an error of two of these classes, the
-nearest class in its own line of classes decides."""
+"""The status of each error class.  When an error is an instance of two of
+these classes, the nearer class in the error's method resolution order
+decides."""
 
 
 def body(error: Exception) -> dict[str, object]:
@@ -48,7 +51,8 @@ def body(error: Exception) -> dict[str, object]:
 
 
 def install(app: FastAPI) -> None:
-    """Answer each error of ``STATUS`` with its status."""
+    """Register a handler on *app* that answers each error class of
+    ``STATUS`` with its status."""
 
     def handler(status: int):  # type: ignore[no-untyped-def]
         async def answer(request: Request, error: Exception) -> JSONResponse:

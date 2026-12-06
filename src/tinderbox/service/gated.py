@@ -1,14 +1,14 @@
-"""A knowledge base as some scopes let it be seen: the same methods, and
-fewer answers.
+"""A knowledge base as some scopes let a caller see it: the same methods,
+with fewer answers.
 
     seen = GatedKnowledge(knowledge, await gate.scopes("Refund/support"))
     await seen.get("Order", "O-1")          # with Order:read
     await seen.put("Order", {...})          # Refused, without Order:write
 
 This is where the gate and the knowledge base meet.  Neither piece knows
-the other: the gate answers whether a verb may be done to a noun, the
-knowledge base reads and writes, and what a read or a write takes is said
-here.
+the other.  The gate answers whether a verb may be done to a noun, the
+knowledge base reads and writes, and this module decides which scopes a
+read or a write needs.
 """
 
 from __future__ import annotations
@@ -21,10 +21,10 @@ from tinderbox.gate import READ, WRITE, Refused, Scopes
 from tinderbox.knowledge import Change, Delete, Entity, Found, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref
 
 MARKS = "knowledge.marks"
-"""The noun of a mark: ``knowledge.marks:read`` to read one,
-``knowledge.marks:write`` to keep one with a batch.  It is the knowledge
-base's own noun, and no entity type: a ``*`` for the noun does not reach
-it (``tinderbox.gate.Scope.allows``)."""
+"""The noun of a mark.  Reading a mark needs ``knowledge.marks:read``, and
+keeping one with a batch needs ``knowledge.marks:write``.  It is the
+knowledge base's own noun, not an entity type, so a ``*`` for the noun
+does not reach it (``tinderbox.gate.Scope.allows``)."""
 
 __all__ = ["GatedKnowledge", "MARKS", "Refused"]
 
@@ -32,32 +32,35 @@ __all__ = ["GatedKnowledge", "MARKS", "Refused"]
 class GatedKnowledge:
     """A knowledge base, behind some scopes.
 
-    What the scopes allow is answered by the knowledge base, as it would
-    answer anyone.  What they do not is ``Refused``, a ``PermissionError``,
-    before the knowledge base is asked: so a caller who may not read a type
-    does not learn which of its entities there are.
+    The knowledge base answers what the scopes allow, as it would answer
+    anyone.  For what the scopes do not allow, ``GatedKnowledge`` raises
+    ``Refused``, a ``PermissionError``, before it calls the knowledge base.
+    So a caller who may not read a type does not learn which entities of
+    that type exist.
 
-    The scopes are the ones it was made with.  Make one for each request
-    or each turn, so that a grant that is taken away is gone from the next.
+    The scopes are the ones that the object was created with.  Create one
+    for each request or each turn, so that a revoked grant no longer
+    applies from the next request or turn on.
 
-    A subclass can change what a step takes: ``need`` refuses, ``check``
-    says what a change takes, and ``readable`` which types a read with no
-    type is of.
+    A subclass can override a step: ``need`` raises ``Refused``, ``check``
+    decides which scopes a change needs, and ``readable`` decides which
+    types a read without a type covers.
     """
 
     def __init__(self, knowledge: Knowledge, scopes: Scopes) -> None:
         self.knowledge = knowledge
         self.scopes = scopes
         self.ontology = knowledge.ontology
-        """The whole ontology: which types there are is not kept from a
-        caller, what is in them is."""
+        """The whole ontology.  ``GatedKnowledge`` does not hide from a
+        caller which types exist, only what is in them."""
 
     def need(self, verb: str, noun: str) -> None:
-        """``Refused``, unless the scopes let *verb* be done to *noun*."""
+        """Raise ``Refused`` unless the scopes allow *verb* on *noun*."""
         self.scopes.need(verb, noun)
 
     def readable(self) -> list[str]:
-        """The entity types that the scopes let be read."""
+        """Return the entity types that the scopes allow a caller to
+        read."""
         return [one.label for one in self.ontology.entity_types if self.scopes.allows(READ, one.label)]
 
     # -- reads -------------------------------------------------------------------------
@@ -71,8 +74,9 @@ class GatedKnowledge:
         return await self.knowledge.find(type, query)
 
     async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
-        """The search of a type that may be read.  With no type, the search
-        of each type that may be read, in the one order of a search."""
+        """Search a type that the caller may read.  Without a type, search
+        each type that the caller may read, and return the results in the
+        same order as any search."""
         if type is not None:
             self.need(READ, type)
             return await self.knowledge.search(text, type=type, limit=limit, least=least)
@@ -83,8 +87,9 @@ class GatedKnowledge:
         return sorted(found, key=lambda one: (-one.score, one.entity.type, one.entity.id))[:limit]
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
-        """The links of which both ends may be read.  An end that is named
-        and may not be read is refused."""
+        """Return the links whose ends the caller may both read.  When the
+        caller names an end of a type that it may not read, raise
+        ``Refused``."""
         for end in (source, target):
             if end is not None:
                 self.need(READ, end.type)
@@ -92,7 +97,8 @@ class GatedKnowledge:
         return [link for link in found if self.scopes.allows(READ, link.source.type) and self.scopes.allows(READ, link.target.type)]
 
     async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
-        """The neighbours that may be read, of an entity that may be read."""
+        """Return the neighbours that the caller may read, of an entity
+        that the caller may read."""
         self.need(READ, of.type)
         found = await self.knowledge.neighbours(of, type, incoming=incoming)
         return [entity for entity in found if self.scopes.allows(READ, entity.type)]
@@ -100,8 +106,9 @@ class GatedKnowledge:
     # -- writes ------------------------------------------------------------------------
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
-        """Each change, or none: one that is refused refuses the batch,
-        before any is made.  A mark is kept by who may write marks."""
+        """Apply each change, or none of them.  When one change is
+        refused, the whole batch is refused before any change is applied.
+        Keeping a mark needs the scope to write marks."""
         for change in changes:
             self.check(change)
         if mark is not None:
@@ -109,14 +116,15 @@ class GatedKnowledge:
         await self.knowledge.apply(changes, mark=mark)
 
     async def mark(self, name: str) -> JsonValue | None:
-        """A mark, for who may read marks."""
+        """Return a mark.  Reading it needs the scope to read marks."""
         self.need(READ, MARKS)
         return await self.knowledge.mark(name)
 
     def check(self, change: Change) -> None:
-        """What *change* takes.  An entity is written by who may write its
-        type.  A link is its source's: it is written by who may write the
-        type of its source and read the type of its target."""
+        """Check the scopes that *change* needs.  Writing an entity needs
+        a scope to write its type.  A link belongs to its source, so
+        writing a link needs a scope to write its source's type and a
+        scope to read its target's type."""
         if isinstance(change, (Put, Patch, Merge, Delete)):
             self.need(WRITE, change.type)
         elif isinstance(change, (Join, Part)):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -126,13 +134,14 @@ class GatedKnowledge:
             raise TypeError(f"{change!r} is not a change")
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """A write.  What comes back is what was written."""
+        """A write.  The result is the entity as written."""
         self.need(WRITE, type)
         return await self.knowledge.put(type, properties)
 
     async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """A write and a read: the whole entity comes back.  Who may write
-        and not read sends the patch in a batch."""
+        """A write and a read, because the call returns the whole entity.
+        A caller who may write a type but not read it sends the patch in a
+        batch instead."""
         self.need(WRITE, type)
         self.need(READ, type)
         return await self.knowledge.patch(type, id, properties)

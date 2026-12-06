@@ -1,10 +1,10 @@
 """The administration of a knowledge service: its ontology, the roles and
 their grants, and the principals.
 
-``Administration`` does each thing and asks nobody: it is the operator's,
-who has the files anyway.  ``GatedAdministration`` has the same methods
-behind some scopes, on nouns that are the pieces' own, each by the name of
-its piece:
+``Administration`` performs each operation without checking the caller:
+it is for the operator, who has the files anyway.  ``GatedAdministration``
+has the same methods behind some scopes, on nouns that the pieces own,
+each named with its piece's name:
 
     knowledge.ontology:write       replace the ontology
     gate.grants:read               see the roles, the grants and what is stale
@@ -12,9 +12,9 @@ its piece:
     identity.principals:read       see the principals and their roles
     identity.principals:write      add, rekey and remove a principal; bind and unbind
 
-A scope names one of these nouns itself: ``*:write`` is every entity type,
-and none of these.  The label of an entity type has no dot, so no type
-has the name of one.
+A scope must name one of these nouns explicitly: ``*:write`` covers every
+entity type and none of these nouns.  The label of an entity type does not
+have a dot, so no type has the name of one of these nouns.
 """
 
 from __future__ import annotations
@@ -34,21 +34,21 @@ OWNED: dict[str, frozenset[str]] = {
     "gate": frozenset({"grants"}),
     "identity": frozenset({"principals"}),
 }
-"""The nouns that are the three pieces' own, by the name of each piece:
-what the administration is behind, and the marks of the knowledge base.
-The gate of a service is told of them, so a scope on another noun of
-one of these pieces is refused when it is granted."""
+"""The nouns that the three pieces own, keyed by each piece's name: the
+nouns that guard the administration, and the knowledge base's marks.  The
+service tells its gate about these nouns, so granting a scope on another
+noun of one of these pieces raises ``UnknownNoun``."""
 
 
 def nouns(ontology: Ontology) -> frozenset[str]:
-    """The entity types of *ontology*: what a scope of the service can
-    name, besides the pieces' own nouns."""
+    """Return the entity types of *ontology*: the nouns that a scope of
+    the service can name, besides the pieces' own nouns."""
     return frozenset(one.label for one in ontology.entity_types)
 
 
 class Administration:
-    """What an operator does to a knowledge service.  Nothing is asked of
-    the caller."""
+    """The operations that an operator performs on a knowledge service.
+    The class does not check the caller."""
 
     def __init__(self, knowledge: KnowledgeBase, gate: Gate, identity: Identity) -> None:
         self.knowledge = knowledge
@@ -58,9 +58,9 @@ class Administration:
     # -- the ontology ------------------------------------------------------------------
 
     async def replace_ontology(self, ontology: Ontology) -> None:
-        """Make *ontology* the ontology, when what is there fits it.  The
-        nouns of the gate follow; a grant on a type that is gone is then
-        stale."""
+        """Make *ontology* the ontology, when the knowledge base's contents
+        fit it.  The gate's nouns follow the new ontology, so a grant on a
+        type that is gone becomes stale."""
         found = nouns(ontology)
         await self.knowledge.replace(ontology)
         self.gate.nouns = found
@@ -69,8 +69,9 @@ class Administration:
 
     async def load(self, document: object) -> str:
         """Load a protocol from its document, as flint-lang's loader reads
-        it: refused unless a verdict in it shows the protocol safe.  Its
-        roles can then hold grants.  The name of the protocol comes back."""
+        it.  The loader refuses the document unless a verdict in it shows
+        that the protocol is safe.  The protocol's roles can then hold
+        grants.  Return the protocol's name."""
         protocol = flint.document.load(document)
         await self.gate.load(protocol)
         return protocol.name
@@ -96,7 +97,8 @@ class Administration:
     # -- principals --------------------------------------------------------------------
 
     async def add(self, name: str, key: str | None = None) -> str:
-        """Make a principal.  Its key comes back, this once."""
+        """Create a principal and return its key.  This is the only time
+        that the key is returned."""
         return await self.identity.add(name, key)
 
     async def rekey(self, name: str, key: str | None = None) -> str:
@@ -106,8 +108,8 @@ class Administration:
         await self.identity.remove(name)
 
     async def bind(self, name: str, role: str) -> None:
-        """Let the principal act as *role*, which is a role that the gate
-        has."""
+        """Let the principal act as *role*, which must be a role that the
+        gate has."""
         await self.identity.bind(name, await self.gate.role(role))
 
     async def unbind(self, name: str, role: str) -> None:
@@ -118,18 +120,18 @@ class Administration:
 
 
 class GatedAdministration:
-    """The administration, behind some scopes: the same methods, each
-    ``Refused`` unless a scope allows it."""
+    """The administration behind some scopes: the same methods, each of
+    which raises ``Refused`` unless a scope allows it."""
 
     def __init__(self, administration: Administration, scopes: Scopes) -> None:
         self.administration = administration
         self.scopes = scopes
 
     def need(self, verb: str, noun: str) -> None:
-        """``Refused``, unless a scope names *noun* and allows *verb*.  A
-        ``*`` for the noun is every entity type and does not reach a
-        piece's own noun: or whoever may write every type could grant
-        itself the rest."""
+        """Raise ``Refused`` unless a scope names *noun* and allows *verb*.
+        A ``*`` for the noun covers every entity type and does not reach a
+        piece's own noun.  Otherwise a caller who may write every type
+        could grant itself the rest."""
         self.scopes.need(verb, noun)
 
     async def replace_ontology(self, ontology: Ontology) -> None:

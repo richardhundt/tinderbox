@@ -11,14 +11,18 @@
                 id: returnId
                 set: {order: orderId, item: item, reason: reason}
 
-It needs the log, the runtime, whose protocols it reads, and the knowledge
-service.  It is attached to the runtime as a consumer of the log, by the
-id of its entry: an operator sees how far it has come, and has it retry
-and rewind (``Operating.consumers``, ``GET /consumers``).  It writes through the gate, as the role that its entry names:
-the operator grants that role the scopes that its facts take, and
-``knowledge.marks:read`` and ``knowledge.marks:write``.  A role that lacks one is the
-service's refusal when the plugin is mounted, and nothing starts; so are
-facts that do not fit the protocols or the ontology.
+The plugin needs the log, the runtime, whose protocols it reads, and the
+knowledge service.  The plugin attaches the bridge to the runtime as a
+consumer of the log, under the id of its entry.  An operator can then see
+the bridge's position, and can make the bridge retry and rewind
+(``Operating.consumers``, ``GET /consumers``).
+
+The bridge writes through the gate, as the role that its entry names.  The
+operator must grant that role the scopes that its facts need, and
+``knowledge.marks:read`` and ``knowledge.marks:write``.  When the role
+lacks one of these scopes, the service refuses while the plugin is
+mounted, and nothing starts.  The same happens when the facts do not fit
+the protocols or the ontology.
 """
 
 from __future__ import annotations
@@ -40,8 +44,8 @@ from tinderbox.service import MARKS, GatedKnowledge, KnowledgeService
 
 class GatedBridge(Bridge):
     """A bridge that writes through the gate of a knowledge service, as a
-    role.  The scopes of the role are asked for each batch, so a grant
-    that is taken is gone from the next."""
+    role.  The bridge reads the role's scopes for each batch, so a revoked
+    grant no longer applies from the next batch on."""
 
     def __init__(self, log: Log, service: KnowledgeService, role: str, protocols: list[Protocol], facts: Facts, **more: Any) -> None:
         super().__init__(log, service.knowledge, protocols, facts, **more)
@@ -52,8 +56,9 @@ class GatedBridge(Bridge):
         return await self.service.seen(self.role)
 
     async def check(self) -> None:
-        """The facts fit, and the role may write each of them and keep
-        its mark: else the service's ``Refused``."""
+        """Check that the facts fit, and that the role may write each fact
+        and keep the bridge's mark.  Raise the service's ``Refused``
+        otherwise."""
         await super().check()
         view = GatedKnowledge(self.service.knowledge, await self.service.scopes(self.role))
         view.need(READ, MARKS)
@@ -71,23 +76,23 @@ class GatedBridge(Bridge):
 
 class BridgeConfig(PluginConfig):
     role: str = Field("bridge", alias="as")
-    """The role that the bridge writes as.  It need be no role of a
-    protocol; the operator grants it its scopes."""
+    """The role that the bridge writes as.  It does not need to be a role of
+    a protocol.  The operator grants the role its scopes."""
     facts: dict[str, dict[str, list[dict[str, Any]]]]
-    """For a protocol, by its name, and a message of it: the facts that
-    the message makes (``tinderbox.bridge.Facts``)."""
+    """The facts that each message makes, by protocol name and by message
+    name (``tinderbox.bridge.Facts``)."""
     mark: str = MARK
-    """The name of its mark in the knowledge base."""
+    """The name of the bridge's mark in the knowledge base."""
 
 
 class BridgePlugin(Plugin[BridgeConfig]):
-    """Follows the log of the deployment and writes the facts of its
-    messages to the knowledge base.  It provides the ``Bridge``, and
-    attaches it to the runtime as a consumer of the log, for an operator
-    who asks how far it has come.
+    """Follows the deployment's log and writes the facts of its messages to
+    the knowledge base.  The plugin provides the ``Bridge``, and attaches
+    it to the runtime as a consumer of the log, so that an operator can ask
+    for the bridge's position.
 
-    A subclass can change a step: ``bridge`` makes the bridge, which may
-    be a subclass of ``Bridge`` with another ``changes``.
+    A subclass can override a step: ``bridge`` creates the bridge, which
+    can be a subclass of ``Bridge`` that overrides ``changes``.
     """
 
     needs = (Log, Runtime, KnowledgeService)
@@ -103,5 +108,5 @@ class BridgePlugin(Plugin[BridgeConfig]):
         ctx.spawn(bridge.run, stop=bridge.stop)
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
-        """The bridge of this deployment."""
+        """Create the bridge of this deployment."""
         return GatedBridge(log, service, self.config.role, protocols, Facts.of(self.config.facts), name=self.config.mark)

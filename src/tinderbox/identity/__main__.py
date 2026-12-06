@@ -8,11 +8,12 @@
     python -m tinderbox.identity remove who alice
     python -m tinderbox.identity principals who
 
-It is the operator's, and asks for no token.  A role is text here: whether
-there is such a role is asked where the roles are, when a token for it is
+These commands are for the operator, and they do not need a token.  A
+role is plain text here, and the commands do not check that it exists.
+The piece that keeps the roles checks that, when a token for the role is
 used.  A deployment with a knowledge service keeps its principals in that
 service's directory, and ``python -m tinderbox.service`` has the same
-commands for it.  The commands are Typer's.
+commands for that directory.  The commands are Typer commands.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ from tinderbox.identity.identity import Identity
 
 PROGRAM = "python -m tinderbox.identity"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""What a command says in one line and ends with 1 for."""
+"""The errors that a command reports in one line on the standard error,
+before it exits with status 1."""
 
 app = typer.Typer(help="The principals of an identity in a directory.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -39,8 +41,8 @@ Role = Annotated[str, typer.Argument(help="The role, by the name of its protocol
 
 
 def done[T](directory: Path, action: Callable[[Identity], Awaitable[T]]) -> T:
-    """Open the identity of *directory*, do *action* with it, and close
-    it."""
+    """Open the identity in *directory*, await *action* with it, close it,
+    and return the result of *action*."""
     with Identity.open(directory) as identity:
         return asyncio.run(_awaited(action(identity)))
 
@@ -51,19 +53,21 @@ async def _awaited[T](given: Awaitable[T]) -> T:
 
 @app.command()
 def create(directory: Directory) -> None:
-    """Make an identity in a directory that is not there, or is empty."""
+    """Create an identity in a new directory, or in an empty one."""
     Identity.create(directory).close()
 
 
 @app.command()
 def add(directory: Directory, name: Name) -> None:
-    """Make a principal and print its key, this once."""
+    """Add a principal and print its key.  The key is shown only this
+    once."""
     print(done(directory, lambda identity: identity.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
-    """Give a principal another key and print it, this once."""
+    """Give a principal a new key and print the key.  The key is shown only
+    this once."""
     print(done(directory, lambda identity: identity.rekey(name)))
 
 
@@ -75,13 +79,13 @@ def remove(directory: Directory, name: Name) -> None:
 
 @app.command()
 def bind(directory: Directory, name: Name, role: Role) -> None:
-    """Let a principal act as a role."""
+    """Allow a principal to act as a role."""
     done(directory, lambda identity: identity.bind(name, role))
 
 
 @app.command()
 def unbind(directory: Directory, name: Name, role: Role) -> None:
-    """Take a role from a principal."""
+    """Remove a role from a principal."""
     done(directory, lambda identity: identity.unbind(name, role))
 
 
@@ -93,9 +97,11 @@ def principals(directory: Directory) -> None:
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command, and give the code that the shell gets: 0; 1, with
-    what was wrong in one line on the standard error; or 2, in Typer's own
-    words, for a command that is written wrong."""
+    """Run a command and return the exit status that the shell gets.
+
+    The status is 0 on success.  It is 1 when the command fails, and the
+    error is printed in one line on the standard error.  It is 2, with
+    Typer's own message, when the command line is malformed."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

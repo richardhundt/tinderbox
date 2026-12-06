@@ -10,10 +10,11 @@ FORM = "host.entry/1"
 """The name of the form, in each entry."""
 
 SENT = "sent"
-"""An entry of a message that a role of this host sent."""
+"""The kind of the entry of a message that a role of this host sent."""
 
 RECEIVED = "received"
-"""An entry of a message that a role of this host received."""
+"""The kind of the entry of a message that a role of this host
+received."""
 
 MEMBERS = frozenset({"form", "kind", "role", "seed", "message", "envelope"})
 
@@ -21,20 +22,22 @@ TURN_FORM = "host.turn/1"
 """The name of the form of an entry of a turn."""
 
 PARKED = "parked"
-"""An entry of a turn that is not asked again until somebody acts."""
+"""The kind of the entry of a turn that the dispatcher does not ask
+again until somebody acts."""
 
 RELEASED = "released"
-"""An entry of a parked turn that the operator has asked again."""
+"""The kind of the entry of a parked turn that the operator released, so
+that the dispatcher asks it again."""
 
 RELEASED_MEMBERS = frozenset({"form", "kind", "protocol", "role", "keys"})
 PARKED_MEMBERS = RELEASED_MEMBERS | {"cause", "error", "why", "reason", "attempts"}
 
 
 class Entry(TypedDict):
-    """One message in the record of one role: the role sent it, or the role
-    received it.  ``message`` is a sent message of flint-lang, with each
+    """One message in the record of one role, which the role either sent
+    or received.  ``message`` is a sent message of flint-lang, with each
     value in its normal form.  ``seed`` is the seed of the record.
-    ``envelope`` is the caller's: the host does not read it."""
+    ``envelope`` belongs to the caller, and the host does not read it."""
 
     form: str
     kind: Literal["sent", "received"]
@@ -45,12 +48,13 @@ class Entry(TypedDict):
 
 
 class Parked(TypedDict):
-    """A turn that is not asked again until somebody acts: what the
-    operator is told, and what the log keeps.  ``keys`` names the
-    enactment: the value of each entry key.  ``cause`` is the offset of the
-    entry that led to the turn, or ``None``.  ``error`` and ``why`` are of
-    the last failure.  ``reason`` is ``permanent`` for a failure of that
-    kind, and ``exhausted`` for a transient one that the policy gave up
+    """A turn that the dispatcher does not ask again until somebody acts.
+    It is what the operator is told, and what the log keeps.  ``keys``
+    names the enactment by the value of each entry key.  ``cause`` is the
+    offset of the entry that led to the turn, or ``None``.  ``error`` is
+    the name of the class of the last failure's error, and ``why`` is the
+    text of that error.  ``reason`` is ``permanent`` for a permanent failure,
+    and ``exhausted`` for a transient failure that the policy gave up
     after ``attempts`` asks."""
 
     protocol: str
@@ -64,9 +68,10 @@ class Parked(TypedDict):
 
 
 class LogDoesNotFit(Exception):
-    """The log has an entry that this host cannot take: it is not an entry
-    of a host, or it is of a protocol or a role that the host was not
-    given, or the record of its role refuses it."""
+    """The log has an entry that this host cannot read into its records.
+    The entry is not an entry of a host, or it is of a protocol or a role
+    that the host was not given, or the record of its role does not
+    accept it."""
 
 
 def entry(kind: Literal["sent", "received"], role: str, seed: Mapping[str, Any], message: Mapping[str, Any], envelope: Mapping[str, Any]) -> Entry:
@@ -75,8 +80,9 @@ def entry(kind: Literal["sent", "received"], role: str, seed: Mapping[str, Any],
 
 
 def checked(value: object, offset: int) -> Entry:
-    """*value*, the entry at *offset* of a log, having checked its form.
-    What its message holds is the engine's to check."""
+    """Return *value*, the entry at *offset* of a log, after checking its
+    form; raise ``LogDoesNotFit`` when the form is wrong.  The engine
+    checks the contents of its message."""
     where = f"the entry at offset {offset}"
     if not isinstance(value, Mapping) or set(value) != MEMBERS:
         raise LogDoesNotFit(f"{where} is not an entry of a host: an object with exactly {sorted(MEMBERS)} is expected")
@@ -105,8 +111,8 @@ def released_entry(protocol: str, role: str, keys: Mapping[str, Any]) -> dict[st
 
 
 def checked_turn(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
-    """*value*, the entry of a turn at *offset* of a log, having checked
-    its form."""
+    """Return *value*, the entry of a turn at *offset* of a log, after
+    checking its form; raise ``LogDoesNotFit`` when the form is wrong."""
     where = f"the entry at offset {offset}"
     kind = value.get("kind")
     if kind not in (PARKED, RELEASED):

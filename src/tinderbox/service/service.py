@@ -1,9 +1,9 @@
 """The knowledge service: a knowledge base for agents.
 
-It combines three pieces that know nothing of each other: the knowledge
-base, the gate and identity.  It keeps no store of its own and knows no
-HTTP: a surface, ``tinderbox.rest`` for one, hands it what a caller sent
-and gives back what it answers.
+It combines three pieces that do not know each other: the knowledge base,
+the gate and identity.  It does not keep a store of its own and does not
+know HTTP.  A surface, such as ``tinderbox.rest``, passes the service what
+a caller sent and returns the service's answer to the caller.
 
     with KnowledgeService.open("deployment") as service:
         token = await service.token("desk-agent", key, "Refund/support")
@@ -35,21 +35,22 @@ secret that signs tokens."""
 
 
 class RoleGone(PermissionError):
-    """The role of a token is no role any more: its protocol was
-    forgotten."""
+    """Raised when the role of a token is no longer a role, because its
+    protocol was forgotten."""
 
 
 class KnowledgeService:
-    """A knowledge base, the gate in front of it, and who may pass.
+    """A knowledge base, the gate in front of it, and the identity that
+    says who may pass.
 
-    It is made from the three pieces, whatever their stores are.  ``open``
-    and ``create`` are for the usual case, a directory with a SQLite file
-    for each store; another database is three other stores handed to the
-    pieces, and nothing here changes.
+    The service is built from the three pieces, whatever their stores are.
+    ``open`` and ``create`` are for the usual case, a directory with a
+    SQLite file for each store.  To use another database, pass three other
+    stores to the pieces; nothing in this class changes.
 
-    ``administration`` is the operator's and asks nobody.  A caller with a
-    token gets ``seen`` and ``administer``, each behind the scopes of its
-    role, as the gate has them at that moment.
+    ``administration`` is for the operator and does not check the caller.
+    A caller with a token uses ``seen`` and ``administer``, each behind the
+    scopes of the caller's role, as the gate has them at that moment.
     """
 
     def __init__(self, knowledge: KnowledgeBase, gate: Gate, identity: Identity, *, closing: Callable[[], None] | None = None) -> None:
@@ -66,9 +67,11 @@ class KnowledgeService:
 
     @classmethod
     def create(cls, directory: str | Path, ontology: Ontology) -> Self:
-        """A new deployment in *directory*, which is made, or is empty: a
-        store for each piece, the ontology in the knowledge store, and a
-        new secret that only its owner can read."""
+        """Create a deployment in *directory*.  The method creates
+        *directory* when it does not exist, and otherwise the directory
+        must be empty.  The deployment has a store for each piece, the
+        ontology in the knowledge store, and a new secret that only the
+        file's owner can read."""
         where = Path(directory)
         where.mkdir(parents=True, exist_ok=True)
         if any(where.iterdir()):
@@ -82,7 +85,7 @@ class KnowledgeService:
 
     @classmethod
     def open(cls, directory: str | Path) -> Self:
-        """The deployment in *directory*, which ``create`` made."""
+        """Open the deployment in *directory*, which ``create`` created."""
         where = Path(directory)
         if not (where / SECRET).is_file():
             raise FileNotFoundError(f"{where} is no deployment: it has no {SECRET}")
@@ -111,27 +114,28 @@ class KnowledgeService:
     # -- who is asking -----------------------------------------------------------------
 
     async def token(self, name: str, key: str, role: str | None = None) -> Token:
-        """A token for a principal in a role that it may act in."""
+        """Return a token for a principal in a role that the principal may
+        act in."""
         return await self.identity.token(name, key, role)
 
     async def claims(self, token: str) -> Claims:
-        """Who a token says is asking, and in which role."""
+        """Return who a token says is asking, and in which role."""
         return await self.identity.claims(token)
 
     # -- what a role may do ------------------------------------------------------------
 
     async def scopes(self, role: str) -> Scopes:
-        """The scopes of *role* now.  ``RoleGone`` for a role that the gate
-        does not have any more."""
+        """Return the scopes of *role* now.  Raises ``RoleGone`` for a role
+        that the gate no longer has."""
         try:
             return await self.gate.scopes(role)
         except UnknownRole as error:
             raise RoleGone(f"'{role}' is no role any more") from error
 
     async def seen(self, role: str) -> Knowledge:
-        """The knowledge base, as *role* may read and write it."""
+        """Return the knowledge base as *role* may read and write it."""
         return GatedKnowledge(self.knowledge, await self.scopes(role))
 
     async def administer(self, role: str) -> GatedAdministration:
-        """The administration, as *role* may use it."""
+        """Return the administration as *role* may use it."""
         return GatedAdministration(self.administration, await self.scopes(role))

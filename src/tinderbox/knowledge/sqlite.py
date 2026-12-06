@@ -1,13 +1,14 @@
 """A store in one SQLite file.
 
-Three tables, whatever the ontology says: ``entities``, ``attributes`` and
-``links``.  An attribute has its value as JSON, and beside it the text or
-the number that it is compared by, so each kind of value has a column of
-its own type.  A fourth table is the index of the search, by trigrams, and
-a fifth has one row: the ontology, as a document.
+The store has three tables, whatever the ontology says: ``entities``,
+``attributes`` and ``links``.  An attribute holds its value as JSON, and
+beside it the text or the number that it is compared by, so each kind of
+value has a column of its own type.  A fourth table is the search's
+trigram index, and a fifth has one row: the ontology, as a document.
 
-The file is this store's alone.  It is marked as one, and a file that is
-not is refused.
+The file belongs to this store alone.  ``create`` marks the file as a
+knowledge store, and ``open`` raises ``NotAStore`` for a file that is not
+marked.
 """
 
 from __future__ import annotations
@@ -27,10 +28,12 @@ from tinderbox.knowledge.selection import Condition, Group, Selection
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Write
 
 APPLICATION_ID = 0x544B4E57
-"""Marks a file as a knowledge store of Tinderbox ("TKNW")."""
+"""The SQLite ``application_id`` that marks a file as a Tinderbox
+knowledge store ("TKNW")."""
 
 FORM = 3
-"""The form of the tables; a file of another form is refused."""
+"""The form of the tables.  ``open`` raises ``NotAStore`` for a file of
+another form."""
 
 _TABLES = (
     "CREATE TABLE entities (type TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (type, id)) WITHOUT ROWID",
@@ -54,13 +57,13 @@ _SQL = {"=": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
 
 class NotAStore(Exception):
-    """The file is not a knowledge store of Tinderbox, or it is of another
-    form."""
+    """Raised when the file is not a Tinderbox knowledge store, or when it
+    has another form."""
 
 
 class SqliteStore:
-    """A store in the SQLite file at a path.  ``create`` makes the file,
-    and ``open`` takes one that ``create`` made."""
+    """A store in the SQLite file at a path.  ``create`` creates the file,
+    and ``open`` opens a file that ``create`` created."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -210,8 +213,9 @@ class SqliteStore:
 
     @staticmethod
     def _cell(column: str) -> str:
-        """The cell of one property of the entity ``e``: its text or its
-        number.  The name of the property is an argument."""
+        """Return the SQL that selects the cell of one property of the
+        entity ``e``: its text or its number.  The property's name is a
+        query parameter."""
         return f"SELECT a.{column} FROM attributes a WHERE a.type = e.type AND a.id = e.id AND a.name = ?"
 
     def _where(self, node: Condition | Group, arguments: list[Any]) -> str:

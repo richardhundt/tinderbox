@@ -5,9 +5,9 @@
     python -m tinderbox.log read log.sqlite --from 0
     python -m tinderbox.log follow log.sqlite --from 0 --timeout 5
 
-The commands are Typer's.  The piece itself imports nothing but the
-standard library; only this module, which runs it from a shell, imports
-Typer.
+The commands are Typer commands.  The log package itself imports only
+the standard library.  Only this module, which runs the log from a shell,
+imports Typer.
 """
 
 from __future__ import annotations
@@ -25,7 +25,8 @@ from tinderbox.log.sqlite import NotALog, SqliteLog
 
 PROGRAM = "python -m tinderbox.log"
 ERRORS = (FileExistsError, FileNotFoundError, NotALog, ValueError)
-"""What a command says in one line and ends with 1 for."""
+"""The errors that a command reports in one line on the standard error,
+before it exits with status 1."""
 
 app = typer.Typer(help="A durable list of JSON values.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -39,8 +40,8 @@ def _print(entries: Iterable[Entry]) -> None:
 
 
 def _to_the_end(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry]:
-    """The entries from *start*: *limit* of them, or each one that the log
-    has now."""
+    """Yield the entries from *start*: at most *limit* of them, or, when
+    *limit* is ``None``, each entry that the log has now."""
     left = log.end() - start if limit is None else limit
     while left > 0:
         entries = log.read(start, min(left, 100))
@@ -53,13 +54,14 @@ def _to_the_end(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry
 
 @app.command()
 def create(path: Where) -> None:
-    """Make a new, empty log."""
+    """Create a new, empty log."""
     SqliteLog.create(path).close()
 
 
 @app.command()
 def append(path: Where) -> None:
-    """Add each line of the input as an entry, and print its offset."""
+    """Append each line of the standard input as an entry, and print the
+    entry's offset."""
     with SqliteLog.open(path) as log:
         for number, line in enumerate(sys.stdin, start=1):
             if line.strip() == "":
@@ -87,15 +89,18 @@ def read(path: Where, start: From = 0, limit: Annotated[int | None, typer.Option
 
 @app.command()
 def follow(path: Where, start: From = 0, timeout: Annotated[float | None, typer.Option(help="End after this many seconds with no entry.")] = None) -> None:
-    """Print the entries from an offset, with what is added later."""
+    """Print the entries from an offset, and then each entry that is added
+    later."""
     with SqliteLog.open(path) as log:
         _print(following(log, start, timeout=timeout))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command, and give the code that the shell gets: 0; 1, with
-    what was wrong in one line on the standard error; or 2, in Typer's own
-    words, for a command that is written wrong."""
+    """Run a command and return the exit status that the shell gets.
+
+    The status is 0 on success.  It is 1 when the command fails, and the
+    error is printed in one line on the standard error.  It is 2, with
+    Typer's own message, when the command line is malformed."""
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

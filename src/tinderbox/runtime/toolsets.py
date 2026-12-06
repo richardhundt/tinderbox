@@ -1,11 +1,11 @@
-"""The tools that are offered to the roles which an agent acts as.
+"""The tools that are offered to the roles that agents act as.
 
     with toolsets.offer(["Refund/support"], KnowledgeTools(service)):
         toolsets.of("Refund/support")          # [the knowledge tools]
 
-Whatever has tools offers them to roles, and the agent of a role is made
-with what was offered to it.  So an agent names no tools, and what brings
-tools knows no agent.
+Any component that has tools offers them to roles, and the agent of a
+role is made with what was offered to it.  So an agent does not name any
+tools, and a component that brings tools does not know any agent.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from tinderbox.runtime.runtime import Runtime
 
 
 class Toolsets:
-    """Toolsets of Pydantic AI, each offered to some roles of a runtime."""
+    """Pydantic AI toolsets, each offered to some roles of a runtime."""
 
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
@@ -29,8 +29,8 @@ class Toolsets:
     @contextmanager
     def offer(self, roles: Iterable[str], toolset: AbstractToolset[TurnContext]) -> Iterator[None]:
         """Offer *toolset* to each of *roles*, until the block is left.  A
-        role that the runtime does not have is ``UnknownRole``, and then
-        nothing is offered."""
+        role that the runtime does not have raises ``UnknownRole``, and
+        then the toolset is not offered to any role."""
         names = list(dict.fromkeys(roles))
         for name in names:
             self.runtime.role(name)
@@ -43,6 +43,7 @@ class Toolsets:
                 self._offered[name].remove(toolset)
 
     def of(self, role: str) -> list[AbstractToolset[TurnContext]]:
-        """What is offered to *role* now, in the order of the offers."""
+        """The toolsets that are offered to *role* now, in the order of
+        the offers."""
         self.runtime.role(role)
         return list(self._offered.get(role, []))

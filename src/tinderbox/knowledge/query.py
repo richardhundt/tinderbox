@@ -2,13 +2,13 @@
 
     price=gt.100&status=in.(open,held)&order=placed_on.desc&limit=10
 
-This is the parser of the platform (``flint.graph.query``, its lines 62 to
-388 on 2026-12-02), brought over as it was: query parameters in, a
-``ParsedQuery`` out.  The half of that module that wrote SurrealQL did not
-come.  What a parsed query means for an ontology is in ``selection.py``.
+This is the platform's parser (``flint.graph.query``, its lines 62 to 388
+on 2026-12-02), copied as it was: it takes query parameters and returns a
+``ParsedQuery``.  The half of that module that wrote SurrealQL was not
+copied.  ``selection.py`` says what a parsed query means for an ontology.
 
-One thing is added: ``select=*``, each property, which a PostgREST client
-sends when it is told nothing else.
+One thing is added: ``select=*``, for every property, which a PostgREST
+client sends when its caller does not name any properties.
 
 Reference: https://docs.postgrest.org/en/stable/references/api.html
 """
@@ -27,7 +27,7 @@ RESERVED_PARAMS = frozenset({
 })
 
 MAX_LIMIT = 100
-"""The largest ``limit`` that a list takes."""
+"""The largest ``limit`` that a list accepts."""
 
 _FIELD_RE = re.compile(r"[a-z][a-z0-9_]*")
 _MAX_RECURSION = 4
@@ -102,8 +102,9 @@ class QueryValidationError(ValueError):
 
 
 def check_page(parsed: ParsedQuery) -> None:
-    """Hold a query's page to its bounds: ``limit`` 1 to ``MAX_LIMIT``,
-    ``offset`` not negative."""
+    """Check a query's page against its bounds: ``limit`` from 1 to
+    ``MAX_LIMIT``, and ``offset`` not negative.  Raises
+    ``QueryValidationError`` otherwise."""
     if not 1 <= parsed.limit <= MAX_LIMIT:
         raise QueryValidationError(f"limit must be between 1 and {MAX_LIMIT}")
     if parsed.offset < 0:
@@ -134,10 +135,11 @@ def parse_filter_value(raw: str) -> tuple[bool, Operator, str]:
 
 
 def parse_quoted(raw: str, at: int = 0) -> tuple[str, int]:
-    """The value in double quotes that begins at ``raw[at]``, and the index
-    after its closing quote.  As PostgREST reads one: what is between the
-    quotes is the value as it is written, a comma and a parenthesis too;
-    ``\\"`` is a quote in it and ``\\\\`` a backslash."""
+    """Return the value in double quotes that begins at ``raw[at]``, and
+    the index after its closing quote.  The function reads the value as
+    PostgREST does.  The text between the quotes is the value as it is
+    written, including any comma or parenthesis.  Inside it, ``\\"`` is a
+    quote and ``\\\\`` a backslash."""
     value: list[str] = []
     i = at + 1
     while i < len(raw):
@@ -355,8 +357,8 @@ def _validate_field_name(name: str) -> None:
 
 
 def _validate_alias(alias: str) -> None:
-    """An alias is formatted into SELECT, GROUP BY and ORDER BY, so it is
-    held to the field grammar: a bare identifier, no dots."""
+    """An alias is formatted into SELECT, GROUP BY and ORDER BY, so it
+    must match the field grammar: a bare identifier without dots."""
     if not _FIELD_RE.fullmatch(alias):
         raise QueryParseError(f"Invalid alias: {alias!r}")
 

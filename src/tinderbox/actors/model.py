@@ -1,5 +1,6 @@
-"""What the actors that a model drives share: the turn as a prompt shows
-it, and the errors by which such an actor says that its turn failed."""
+"""What the actors that a model drives have in common: the turn as a
+prompt shows it, and the errors that such an actor raises when its turn
+failed."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from tinderbox.actors.turns import Turn, kind
 @dataclass(frozen=True)
 class Supply:
     """A value that a message asks its sender to supply: its name, a few
-    words on what it takes, the deployment's instruction for it, and its
+    words on what it accepts, the deployment's instruction for it, and its
     JSON Schema as flint-lang publishes it."""
 
     name: str
@@ -33,8 +34,9 @@ class Offer:
     """A message that the role can send now, as a prompt shows it."""
 
     label: str
-    """A name for the offer that no other offer of the turn has: the name
-    of the message, with a number when two templates are of one message."""
+    """A name that is unique among the turn's offers: the name of the
+    message, with a number appended when two templates are of the same
+    message."""
     message: str
     instruction: str | None
     copy: dict[str, Any]
@@ -52,14 +54,14 @@ class TurnContext:
     turn: Turn
     brief: str
     offers: list[Offer]
-    """One for each template of the turn, in the same order."""
+    """One offer for each template of the turn, in the same order."""
     tools: bool
     """Whether the role has tools in this turn."""
     toolsets: tuple[Any, ...] = ()
     """The toolsets that the role is offered in this turn."""
 
     def variables(self) -> dict[str, Any]:
-        """What a template can name."""
+        """The names that a template can use, with their values."""
         return {
             "role": self.turn["role"],
             "protocol": self.protocol.name,
@@ -71,9 +73,10 @@ class TurnContext:
 
 
 class NoMessage(Exception):
-    """A language model gave no message that its role can send now: its
-    answers to the decision were not taken as often as the actor allows,
-    or it did something else that a model must not do."""
+    """A language model did not give a message that its role can send now.
+    Either the actor refused its answers to the decision as many times as
+    the actor allows, or the model did something else that a model must
+    not do."""
 
     def __init__(self, role: str, why: str) -> None:
         self.role = role
@@ -81,9 +84,9 @@ class NoMessage(Exception):
 
 
 class Undecided(Exception):
-    """A decision model gave no message that its role can send now: an
-    answer does not fit its question, or the engine does not accept what
-    the answers come to."""
+    """A decision model did not give a message that its role can send now:
+    an answer does not fit its question, or the engine does not accept the
+    transaction that the answers add up to."""
 
     def __init__(self, role: str, why: str) -> None:
         self.role = role
@@ -91,9 +94,9 @@ class Undecided(Exception):
 
 
 class Unsure(Undecided):
-    """A decision model picked an answer with less than the probability
-    that the deployment asks for.  ``question`` names it, and
-    ``probabilities`` has what the model gave."""
+    """A decision model picked an answer whose probability is below the
+    threshold that the deployment set.  ``question`` names the question,
+    and ``probabilities`` has the probabilities that the model gave."""
 
     def __init__(self, role: str, question: str, probability: float, threshold: float, probabilities: Mapping[str, float]) -> None:
         self.question = question
@@ -103,28 +106,28 @@ class Unsure(Undecided):
 
 TRANSIENT: tuple[type[Exception], ...] = (NoMessage, UsageLimitExceeded, ModelAPIError)
 """The errors of an actor that a model drives after which another ask can
-go well: a language model gave no message, a limit stopped it before it
-had read anything, or the endpoint did not answer as it should.  A language
-model does not answer the same twice, so the first two are transient
-too."""
+succeed: a language model gave no message, a limit stopped the model
+before it had read anything, or the endpoint did not answer as it should.
+The first two are transient too, because a language model does not give
+the same answer twice."""
 
 PERMANENT: tuple[type[Exception], ...] = (ModelRequestRejectedError, ModelQuotaExceededError, Undecided)
-"""The errors after which another ask cannot go well until somebody
+"""The errors after which another ask cannot succeed until somebody
 changes something: the endpoint refused the request (the key, the name of
 the model, the size of the context, the schema), a quota is spent, or a
-decision model is undecided, which it is again for the same state.  The
-first two are subclasses of ``ModelAPIError``; a policy asks the permanent
-classes first."""
+decision model is undecided, which it will be again for the same state.
+The first two are subclasses of ``ModelAPIError``, so a policy checks the
+permanent classes first."""
 
 
 class ModelActor:
     """The base of an actor that a model drives.
 
-    *brief* is the deployment's own words to the model about its role.
-    *instructions* has the deployment's instruction of a message under its
-    name, as the head of a protocol document has them, and of a value
-    under ``Message.value`` or under the name of the value.  *prompts* are
-    the texts that the model is shown.
+    *brief* is the deployment's own text to the model about its role.
+    *instructions* maps a message's name to the deployment's instruction
+    for that message, as the head of a protocol document has them.  It maps
+    ``Message.value``, or the name of the value, to the instruction for a
+    value.  *prompts* holds the texts that the model is shown.
     """
 
     has_tools = False
@@ -138,7 +141,8 @@ class ModelActor:
         self.schemas = Schemas(protocol)
 
     def context(self, turn: Turn) -> TurnContext:
-        """What the prompts and the tools read of *turn*."""
+        """The ``TurnContext`` of *turn*, which the prompts and the tools
+        read."""
         names = [template["message"] for template in turn["templates"]]
         offers: list[Offer] = []
         for number, template in enumerate(turn["templates"], start=1):

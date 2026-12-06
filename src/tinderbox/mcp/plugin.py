@@ -1,5 +1,5 @@
-"""The plugin ``mcp``: one entry is one MCP server, and its tools are
-offered to the roles that the entry names."""
+"""The plugin ``mcp``: one entry is one MCP server, and the plugin offers
+the server's tools to the roles that the entry names."""
 
 from __future__ import annotations
 
@@ -20,23 +20,26 @@ from tinderbox.runtime import Toolsets
 
 class McpConfig(PluginConfig):
     roles: list[str]
-    """The roles that get the server's tools, each by the name of its
-    protocol: ``Work/worker``."""
+    """The roles that get the server's tools, each qualified by the name
+    of its protocol: ``Work/worker``."""
     url: str | None = None
     """The server, over HTTP."""
     module: str | None = None
-    """Or a Python module that is the server, run by the deployment's own
-    interpreter as ``python -m``, over its standard input and output."""
+    """Or a Python module that is the server.  The plugin runs it with the
+    deployment's own interpreter, as ``python -m``, and talks to it over
+    its standard input and output."""
     command: list[str] | None = None
     """Or the server as any program: the program and its arguments."""
     env: dict[str, str] = {}
-    """What is added to the environment of a server that the plugin
-    starts.  Such a server does not inherit the deployment's environment."""
+    """Variables that are added to the environment of a server that the
+    plugin starts.  Such a server does not inherit the deployment's
+    environment."""
     prefix: str | None = None
     """What the name of each tool begins with, for the model: ``shell``
     gives ``shell_read_file``."""
     timeout: float = 60.0
-    """Seconds that the server has to answer, at the start and for a call."""
+    """The seconds that the server has to answer, when it starts and for
+    each call."""
 
     @model_validator(mode="after")
     def one_server(self) -> Self:
@@ -51,8 +54,8 @@ class McpConfig(PluginConfig):
 class McpTools(Plugin[McpConfig]):
     """Offers the tools of one MCP server to some roles.
 
-    A subclass can change a step: ``toolset`` makes the toolset, and
-    ``meta`` says what a call tells the server about its turn.
+    A subclass can override one step: ``toolset`` makes the toolset, and
+    ``meta`` returns what a call tells the server about its turn.
     """
 
     needs = (Toolsets,)
