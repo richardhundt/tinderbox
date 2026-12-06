@@ -333,6 +333,8 @@ class DecisionConfig(ModelRoleConfig):
     """Path to a JSON file whose `enumerations` define the discrete values the model selects among."""
     threshold: float | None = None
     """Minimum probability in `[0, 1]` required for a selected choice."""
+    confidence: str | None = None
+    """Optional `OUT` parameter name populated with the minimum calibrated probability across selected answers."""
 
 
 class DecisionRole(RoleActor[DecisionConfig]):
@@ -358,6 +360,7 @@ class DecisionRole(RoleActor[DecisionConfig]):
             prompts=self.prompts(ctx.root),
             ontology=ontology,
             threshold=config.threshold,
+            confidence=config.confidence,
             settings=cast(DecisionModelSettings, dict(config.settings)) if config.settings else None,
         )
 

@@ -354,6 +354,7 @@ Three additional templates live in `src/tinderbox/actors/templates/` and support
 | DEC-9 | A missing or mismatched answer, or a choice rejected by the engine, raises `UndecidedError`. |
 | DEC-10 | Over the wire to a `/v1/systemone` endpoint, the request contains the state and typed questions, and the response yields a transaction. A rejected endpoint request is classified as permanent. |
 | DEC-11 | Tickets are routed end-to-end by `Dispatcher`, and a low-confidence turn (`LowConfidenceError`) is parked on the first attempt. |
+| DEC-12 | When `confidence` names a `Float`, `Decimal`, or `String` `OUT` parameter on the role's outgoing messages, `DecisionActor` omits it from the model's questions and populates it directly with the minimum calibrated probability across every selected answer of the turn so downstream policy roles can band confidence in-band. |
 
 ### Example and manual model run
 
@@ -392,7 +393,7 @@ All five turns completed in 4 seconds. With `--threshold 0.9`, two tickets were 
 
 - **Enumerations and Booleans only.** Scalar score questions supported by decision models are unused because Flint charters have no bounded-score type.
 - **No mixed value sourcing.** A decision model cannot drive a role that also needs a generated label or timestamp, even if a helper function could supply it.
-- **Chosen probabilities are not persisted for accepted messages.** Probabilities are recorded in `LowConfidenceError` (and thus in parked log entries), but discarded once a transaction is accepted because no receipt format exists yet.
+- **Per-question probabilities are not persisted separately.** Setting `confidence="<param>"` carries the turn's minimum calibrated probability (`min(probs)`) in-band on the outgoing message (`Float`, `Decimal`, or `String`), while full per-option distributions remain available in `LowConfidenceError` (and parked log entries) when `threshold` is set.
 - **Single threshold per actor** rather than per-question thresholds.
 
 ## Architectural rationale

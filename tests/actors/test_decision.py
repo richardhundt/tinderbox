@@ -415,3 +415,54 @@ async def test_dec_11_the_tickets_are_sorted_by_the_dispatcher_and_an_unsure_tur
     records = {record["entry"]["ticket"]: record for record in host.records(found, "triage")}
     assert Engine(triage).done(records["T-1"]) and not Engine(triage).done(records["T-2"])
     assert host.parked() == told
+
+
+async def test_dec_12_confidence_parameter_carries_minimum_probability_in_band() -> None:
+    charter = """
+    protocol Banded {
+      roles { intake: Agent; classifier: Agent; policy: Agent; }
+      bindings {
+        id: String @key;
+        text: String;
+        kind: "bug" | "feature";
+        actionable: Boolean;
+        confidence: Float;
+      }
+      messages {
+        intake -> classifier.Open { out id; out text; }
+        classifier -> policy.Classify { in id; in text; out kind; out actionable; out confidence; }
+      }
+    }
+    """
+
+    def make_turn(proto: Protocol) -> Any:
+        engine = Engine(proto)
+        blank = engine.initial_record({})
+        opened = engine.step(blank, Engine.fill(engine.enabled(blank, "intake")[0], {"id": "T-1", "text": "Fix crash"}))
+        record = engine.apply(blank, engine.receive(blank, engine.sent_message(opened["outcome"])))
+        return {"protocol": proto.content_hash, "role": "classifier", "templates": engine.enabled(record, "classifier"), "record": record}
+
+    protocol = Charters().compile(charter)["Banded"]
+    turn = make_turn(protocol)
+
+    # Without confidence= configured, Float OUT parameter is rejected at construction.
+    with pytest.raises(ValueError, match="confidence"):
+        DecisionActor(protocol, Scripted(), "classifier")
+
+    # Misconfigured confidence name or non-scalar confidence type fails fast.
+    with pytest.raises(ValueError, match="no outgoing message"):
+        DecisionActor(protocol, Scripted(), "classifier", confidence="missing")
+    with pytest.raises(ValueError, match="cannot carry a confidence value"):
+        DecisionActor(protocol, Scripted(), "classifier", confidence="kind")
+
+    # With confidence="confidence", no question is asked for it and min(probs) is populated in-band.
+    model = Scripted({"Classify.kind": ("bug", 0.94), "Classify.actionable": 0.25})  # false has p = 0.75
+    tx = await DecisionActor(protocol, model, "classifier", confidence="confidence")(turn)
+    assert "Classify.confidence" not in model.requests[0].questions
+    assert tx["out"] == {"kind": "bug", "actionable": False, "confidence": 0.75}
+
+    # Decimal/String confidence parameter formats cleanly as a decimal string.
+    dec_protocol = Charters().compile(charter.replace("confidence: Float;", "confidence: Decimal;"))["Banded"]
+    dec_turn = make_turn(dec_protocol)
+    dec_tx = await DecisionActor(dec_protocol, Scripted({"Classify.kind": ("bug", 0.94), "Classify.actionable": 0.25}), "classifier", confidence="confidence")(dec_turn)
+    assert dec_tx["out"] == {"kind": "bug", "actionable": False, "confidence": "0.7500"}

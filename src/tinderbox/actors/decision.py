@@ -75,6 +75,28 @@ def is_required_boolean(schema: Mapping[str, Any]) -> bool:
     return schema.get("type") == "boolean"
 
 
+def _confidence_kind(schema: Mapping[str, Any]) -> str | None:
+    """Return ``'number'`` or ``'string'`` if ``schema`` can carry a calibrated confidence value."""
+    if "enum" in schema:
+        return None
+    kind = schema.get("type")
+    types = kind if isinstance(kind, list) else [kind]
+    if "number" in types:
+        return "number"
+    if "string" in types:
+        return "string"
+    return None
+
+
+def _answer_probability(question: DecisionQuestion, answer: DecisionAnswer | None) -> float | None:
+    """Return the calibrated probability of the chosen option for ``answer``."""
+    if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer) and answer.choice in question.criteria:
+        return float(answer.probabilities.get(answer.choice, 0.0))
+    if isinstance(question, NoulQuestion) and isinstance(answer, NoulAnswer):
+        return float(max(answer.noul, 1 - answer.noul))
+    return None
+
+
 class DecisionActor(ModelActor):
     """Actor driven by a Pydantic AI ``DecisionModel`` for discrete-choice roles.
 
@@ -94,6 +116,10 @@ class DecisionActor(ModelActor):
             provided, every enumeration used by the role must match uniquely.
         threshold: Optional minimum confidence probability in ``[0, 1]`` for
             each selected answer; picks below it raise ``LowConfidenceError``.
+        confidence: Optional name of an ``OUT`` parameter (typed ``Float``,
+            ``Decimal``, or ``String``) populated directly with the minimum
+            calibrated probability across all selected answers of the turn
+            instead of being asked as a decision question.
         settings: Optional ``DecisionModelSettings`` merged over model defaults
             on each request.
 
@@ -119,6 +145,7 @@ class DecisionActor(ModelActor):
         prompts: Prompts | None = None,
         ontology: Mapping[str, Any] | None = None,
         threshold: float | None = None,
+        confidence: str | None = None,
         settings: DecisionModelSettings | None = None,
     ) -> None:
         super().__init__(protocol, brief=brief, instructions=instructions, prompts=prompts)
@@ -129,6 +156,7 @@ class DecisionActor(ModelActor):
         self.model = model
         self.role = role
         self.threshold = threshold
+        self.confidence = confidence
         self.settings = settings
         self.descriptions = self._build_descriptions(self._extract_enumerations(ontology))
 
@@ -161,6 +189,7 @@ class DecisionActor(ModelActor):
         """
         wrong: list[str] = []
         described: dict[str, dict[str, str | None]] = {}
+        confidence_seen = False
         for message in self.protocol.messages:
             if message.sender != self.role:
                 continue
@@ -169,6 +198,11 @@ class DecisionActor(ModelActor):
                 if carried.adornment is not Adornment.OUT:
                     continue
                 schema = properties[carried.name]
+                if self.confidence is not None and carried.name == self.confidence:
+                    confidence_seen = True
+                    if _confidence_kind(schema) is None:
+                        wrong.append(f"'{carried.name}' ({describe_schema(schema)}) of '{message.name}' cannot carry a confidence value")
+                    continue
                 if is_required_boolean(schema):
                     continue
                 offered = options(schema)
@@ -185,6 +219,8 @@ class DecisionActor(ModelActor):
                     wrong.append(f"the enumerations {sorted(names)} of the ontology both have the values of '{carried.name}'")
                 else:
                     described[carried.name] = enumerations[names[0]]
+        if self.confidence is not None and not confidence_seen:
+            wrong.append(f"no outgoing message of '{self.role}' supplies confidence parameter '{self.confidence}'")
         if len(wrong) > 0:
             raise ValueError(f"a decision model cannot act as '{self.role}' of protocol '{self.protocol.name}': " + "; ".join(wrong))
         return described
@@ -216,6 +252,8 @@ class DecisionActor(ModelActor):
             questions[MESSAGE] = ChoiceQuestion(instructions=self.prompts.choose(context), criteria={offer.label: offer.instruction for offer in context.offers})
         for offer in context.offers:
             for supply in offer.supplies:
+                if self.confidence is not None and supply.name == self.confidence:
+                    continue
                 questions[f"{offer.label}.{supply.name}"] = self.build_question(context, offer, supply)
         return questions
 
@@ -237,13 +275,28 @@ class DecisionActor(ModelActor):
         """
         offers = context.offers
         chosen = 0
+        probabilities: list[float] = []
         if MESSAGE in questions:
             chosen = [offer.label for offer in offers].index(self.select_answer(context, MESSAGE, questions, answers))
+            probability = _answer_probability(questions[MESSAGE], answers.get(MESSAGE))
+            if probability is not None:
+                probabilities.append(probability)
         offer, template = offers[chosen], context.turn["templates"][chosen]
         values: dict[str, Any] = {}
+        confidence_supply: Supply | None = None
         for supply in offer.supplies:
-            selected = self.select_answer(context, f"{offer.label}.{supply.name}", questions, answers)
+            if self.confidence is not None and supply.name == self.confidence:
+                confidence_supply = supply
+                continue
+            key = f"{offer.label}.{supply.name}"
+            selected = self.select_answer(context, key, questions, answers)
+            probability = _answer_probability(questions[key], answers.get(key))
+            if probability is not None:
+                probabilities.append(probability)
             values[supply.name] = selected if is_required_boolean(supply.schema) else (options(supply.schema) or {})[selected]
+        if confidence_supply is not None:
+            score = min(probabilities) if probabilities else 1.0
+            values[confidence_supply.name] = round(score, 6) if _confidence_kind(confidence_supply.schema) == "number" else f"{score:.4f}"
         return Engine.fill(template, values)
 
     def select_answer(self, context: TurnContext, name: str, questions: Mapping[str, DecisionQuestion], answers: Mapping[str, DecisionAnswer]) -> Any:

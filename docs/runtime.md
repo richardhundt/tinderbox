@@ -139,7 +139,7 @@ The command compiles the charter with flint-lang, runs the verifier to obtain a 
 | `trajectory-routes` | `tinderbox.rest.TrajectoryRoutes` | `Recorder`, `RestApp` | — | — (`GET /trajectories`, `GET /trajectories/events`) |
 | `function` | `FunctionRole` | `Runtime` | — | `role`; `function`: `module:name` |
 | `agent` | `AgentRole` | `Runtime`, `Toolsets` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `limits`, `attempts`, `settings` |
-| `decision` | `DecisionRole` | `Runtime` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `settings` |
+| `decision` | `DecisionRole` | `Runtime` | — | `role`, `model`, `brief`, `instructions`, `prompts`, `ontology`, `threshold`, `confidence`, `settings` |
 | `knowledge-tools` | `tinderbox.tools.KnowledgeToolsPlugin` | `KnowledgeService`, `Toolsets` | — | `roles`, `prefix`, `descriptions`, `limit` |
 | `concurrency-limits` | `tinderbox.limits.ConcurrencyLimits` | `Runtime` | — | `max_concurrent`, `roles` ([limits.md](limits.md)) |
 
