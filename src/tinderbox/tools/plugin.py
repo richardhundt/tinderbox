@@ -1,17 +1,15 @@
-"""The knowledge tools as a plugin, which offers them to the roles that an
-agent acts as.
+"""Firebox plugin ``knowledge-tools`` exposing ``KnowledgeTools`` to configured roles.
 
     - id: knowledge-tools
       name: knowledge-tools
       config:
         roles: [Refund/support]
 
-It needs the knowledge service and the runtime's ``Toolsets``.  Each role
-that it names must be one of the runtime's and one that the gate has.
-When the plugin is mounted, it asks the knowledge service for the scopes
-of each role.  For a role that the gate does not have, the service raises
-its error then, before anything starts.  So load the protocol into the
-gate first: ``python -m tinderbox.service load``.
+Requires ``KnowledgeService`` and ``tinderbox.runtime.Toolsets``. Every
+configured role must exist in both the runtime and the gate. During ``mount``,
+the plugin queries ``KnowledgeService`` for each role's scopes so missing gate
+registrations fail fast at startup. Load protocols into the gate first via
+``python -m tinderbox.service load``.
 """
 
 from __future__ import annotations
@@ -23,24 +21,23 @@ from tinderbox.tools.knowledge import KnowledgeTools
 
 
 class KnowledgeToolsConfig(PluginConfig):
+    """Configuration for the ``knowledge-tools`` plugin."""
+
     roles: list[str]
-    """The roles that get the tools, each qualified by the name of its
-    protocol: ``Refund/support``."""
+    """Protocol-qualified roles receiving the tools (e.g., ``Refund/support``)."""
     prefix: str = "knowledge_"
-    """What the name of each tool begins with."""
+    """Prefix prepended to registered tool names."""
     descriptions: dict[str, str] = {}
-    """Descriptions of tools that the model is shown in place of
-    Tinderbox's, keyed by ``types``, ``get``, ``find``, ``search`` or
-    ``neighbours``."""
+    """Overrides for default tool descriptions, keyed by ``types``, ``get``, ``find``, ``search``, or ``neighbours``."""
     limit: int = 20
-    """How many entities a list returns when the model does not give a
-    limit."""
+    """Default maximum number of entities returned when the model omits a limit."""
 
 
 class KnowledgeToolsFor(Plugin[KnowledgeToolsConfig]):
-    """Offers the knowledge tools to some roles.
+    """Firebox plugin that offers ``KnowledgeTools`` to configured roles.
 
-    A subclass can override ``tools``, which makes the toolset.
+    Subclass hooks:
+        Override ``tools`` to customize ``KnowledgeTools`` construction.
     """
 
     needs = (KnowledgeService, Toolsets)
@@ -52,5 +49,5 @@ class KnowledgeToolsFor(Plugin[KnowledgeToolsConfig]):
             await service.scopes(role)
 
     def tools(self, service: KnowledgeService) -> KnowledgeTools:
-        """The tools over *service*."""
+        """Construct the ``KnowledgeTools`` toolset backed by ``service``."""
         return KnowledgeTools(service, prefix=self.config.prefix, descriptions=self.config.descriptions, limit=self.config.limit)

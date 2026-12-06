@@ -1,12 +1,14 @@
-"""The app: sign-in, the routes that the caller passes to it, and the errors.
+"""FastAPI application factories wiring authentication, routers, and error handlers.
 
-    app = create_app(lambda: KnowledgeService.open("deployment"))     # a knowledge server from a directory
-    app = app_over(identity, gate, {Runtime: runtime}, [turns.router])    # what plugins put together
+Examples::
 
-Nothing is built at import.  Each request reaches its service through
-FastAPI's dependencies (``deps``).  Identity says who is asking, the gate
-says which scopes the caller's role holds, and the routes of each service
-run over the service object that was passed to the app for them.
+    app = create_app(lambda: KnowledgeService.open("deployment"))
+    app = app_over(identity, gate, {Runtime: runtime}, [turns.router])
+
+No application is instantiated at import time. Route handlers resolve their
+backing services through FastAPI dependencies (``deps``): ``Identity``
+authenticates the caller, ``Gate`` resolves the caller's role scopes, and each
+router delegates to its bound service instance.
 """
 
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -28,14 +30,25 @@ KNOWLEDGE_TITLE = "Tinderbox knowledge server"
 KNOWLEDGE_SUMMARY = "A knowledge base for agents: entities and relationships held to an ontology, behind the scopes of a role."
 
 KNOWLEDGE_ROUTERS = (knowledge.router, admin.router)
-"""The routes over the knowledge service."""
+"""Default routers exposed by a standalone knowledge server."""
 
 
 def create_app(make: Callable[[], KnowledgeService], *, routers: Sequence[APIRouter] = ()) -> FastAPI:
-    """Return a knowledge server: an app over the service that *make*
-    returns, with that service's identity.  The app opens the service when
-    it starts and closes it when it ends.  The app adds *routers* after its
-    own routes."""
+    """Build a standalone FastAPI knowledge server managed by a lifespan context.
+
+    The application calls ``make()`` on startup to open the
+    ``KnowledgeService``, exposes its ``identity`` and ``gate`` on app state,
+    and closes the service cleanly on shutdown.
+
+    Args:
+        make: Zero-argument factory returning a context-managed
+            ``KnowledgeService`` instance.
+        routers: Additional FastAPI routers mounted after
+            ``KNOWLEDGE_ROUTERS``.
+
+    Returns:
+        A configured ``FastAPI`` application.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -59,12 +72,27 @@ def app_over(
     lifespan: Lifespan[FastAPI] | None = None,
     middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
-    """Return an app with sign-in by *identity*, the scopes of each role
-    from *gate*, and the routes of *routers*.  Each router runs over the
-    service in *services* that its dependencies ask for.  The services are
-    already open when they are passed, and their owner closes them, not the
-    app: a plugin is the owner when a kernel mounted it.  Each item of
-    *middleware* wraps the app, the first one outermost."""
+    """Build a FastAPI application over pre-opened services and caller-supplied routers.
+
+    Services passed in ``services`` are assumed to be already open and remain
+    owned by the caller (for example, a mounted plugin); the application does
+    not close them on shutdown.
+
+    Args:
+        identity: Identity provider used for authentication and token claims.
+        gate: Gate used to resolve the scopes held by a caller's role.
+        services: Mapping from service type to live service instance for
+            dependency injection.
+        routers: Route groups to include after the built-in auth router.
+        title: OpenAPI document title.
+        summary: OpenAPI document summary.
+        lifespan: Optional ASGI lifespan handler.
+        middleware: Starlette middleware stack wrapping the app, with the
+            first entry outermost.
+
+    Returns:
+        A configured ``FastAPI`` application.
+    """
     app = _assembled(FastAPI(title=title, summary=summary, lifespan=lifespan, middleware=list(middleware)), routers)
     app.state.identity = identity
     app.state.gate = gate

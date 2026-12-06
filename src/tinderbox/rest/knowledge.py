@@ -1,13 +1,12 @@
-"""The knowledge base over HTTP: entities, links, the search and batches.
+"""Knowledge-base HTTP routes: entities, links, trigram search, and atomic batches.
 
-A client asks for a list of entities in PostgREST's syntax, so a client
-of PostgREST can read from these routes:
+Entity listings accept PostgREST query syntax so standard PostgREST clients can
+query these endpoints directly::
 
     GET /entities/Order?price=gt.100&order=placed_on.desc&limit=10
 
-The routes are the same for every ontology: this module does not make a
-route for any one entity type.  Each route answers through the knowledge as
-the caller's role may see it.
+Routes are ontology-agnostic rather than generated per entity type, and every
+handler executes against a ``Knowledge`` view scoped to the caller's role.
 """
 
 from typing import Annotated
@@ -23,36 +22,34 @@ router = APIRouter(tags=["knowledge"])
 
 @router.get("/scopes")
 async def scopes(caller: Caller, service: Service) -> list[str]:
-    """Return the scopes of the caller's role, as they are now."""
+    """Return the scopes currently granted to the caller's role."""
     return [str(one) for one in await service.scopes(caller.role)]
 
 
 @router.get("/ontology")
 async def ontology(seen: Seen) -> Ontology:
-    """Return the ontology: the entity types, their properties, and the
-    relationships between them."""
+    """Return the active ontology: entity types, properties, and link definitions."""
     return seen.ontology
 
 
 @router.get("/entities/{type}")
 async def find(type: str, request: Request, seen: Seen) -> list[Entity]:
-    """List the entities of a type, selected in PostgREST's syntax: a
-    filter on a property (`price=gt.100`), `or`, `and`, `not`, `order`,
-    `limit`, `offset` and `select`."""
+    """Query entities of a given type using PostgREST syntax: property filters
+    (`price=gt.100`), logical operators (`or`, `and`, `not`), `order`,
+    `limit`, `offset`, and `select`."""
     return await seen.find(type, parse_query_params(dict(request.query_params)))
 
 
 @router.get("/entities/{type}/{id:path}")
 async def get(type: str, id: str, seen: Seen) -> Entity:
-    """Return one entity.  Its id is the rest of the path, and can contain
-    a `/`."""
+    """Fetch a single entity by type and ID. The `id` path parameter may contain `/`."""
     return await seen.get(type, id)
 
 
 @router.put("/entities/{type}/{id:path}")
 async def put(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], seen: Seen) -> Entity:
-    """Create the entity, or replace each of its properties.  The value of
-    the entity's identity is the id in the path."""
+    """Create an entity or replace all of its properties. The entity's identity
+    property is bound to the `id` in the path."""
     identity = seen.ontology.entity_type(type).identity.name
     if str(properties.get(identity, id)) != id:
         raise Unfit(f"the '{identity}' of the body is not the '{id}' of the path")
@@ -64,15 +61,15 @@ async def put(type: str, id: str, properties: Annotated[dict[str, JsonValue], Bo
 
 @router.patch("/entities/{type}/{id:path}")
 async def patch(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], seen: Seen) -> Entity:
-    """Set some properties of an entity that exists; `null` unsets a
-    property.  The response holds the whole entity, so this route also
-    requires the scope to read the type."""
+    """Update a subset of properties on an existing entity; `null` removes a
+    property. Returns the full entity, so read permission on the type is also
+    required."""
     return await seen.patch(type, id, properties)
 
 
 @router.delete("/entities/{type}/{id:path}", status_code=204)
 async def delete(type: str, id: str, seen: Seen) -> None:
-    """Remove an entity, and each link from it and to it."""
+    """Delete an entity along with all incoming and outgoing links."""
     await seen.delete(type, id)
 
 
@@ -85,20 +82,20 @@ async def links(
     target_type: str | None = None,
     target_id: str | None = None,
 ) -> list[Link]:
-    """List the links by their type and either end.  An end is a type and
-    an id: give both or neither."""
+    """List links filtered by link type and/or either endpoint. Each endpoint
+    filter requires both type and ID (or neither)."""
     return await seen.links(source=_end("source", source_type, source_id), type=type, target=_end("target", target_type, target_id))
 
 
 @router.put("/links", status_code=204)
 async def link(given: Link, seen: Seen) -> None:
-    """Link two entities that exist."""
+    """Create a link between two existing entities."""
     await seen.link(given.source, given.type, given.target)
 
 
 @router.delete("/links", status_code=204)
 async def unlink(given: Link, seen: Seen) -> None:
-    """Remove a link."""
+    """Delete an existing link."""
     await seen.unlink(given.source, given.type, given.target)
 
 
@@ -110,14 +107,14 @@ async def search(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     least: Annotated[float, Query(ge=0, le=1, description="The share of the trigrams of `q` that a text has, at least.")] = 0.5,
 ) -> list[Found]:
-    """Return the entities with a text that has enough of the trigrams of
-    `q`, best first, from the types that the caller may read."""
+    """Search readable entity types by trigram similarity against `q`, ranked
+    by best match first."""
     return await seen.search(q, type=type, limit=limit, least=least)
 
 
 @router.post("/batch", status_code=204)
 async def batch(changes: list[Change], seen: Seen) -> None:
-    """Apply each change, in order, or none of them."""
+    """Apply all changes atomically in order; if any change fails, none are applied."""
     await seen.apply(changes)
 
 

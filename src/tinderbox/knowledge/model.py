@@ -1,5 +1,4 @@
-"""The models of what a knowledge base holds, entities and links, and of
-the changes that a caller writes to it."""
+"""Domain models for knowledge base entities, links, search results, and mutation operations."""
 
 from __future__ import annotations
 
@@ -9,12 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class NotFound(LookupError):
-    """There is no such entity."""
+    """Raised when a referenced entity does not exist."""
 
 
 class Ref(BaseModel):
-    """The name of an entity: its type, and the value of its identity as
-    text."""
+    """Entity reference pairing an entity type label with its stringified identity."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -23,9 +21,10 @@ class Ref(BaseModel):
 
 
 class Entity(BaseModel):
-    """An entity: its type, its identity, and the value of each property
-    that it has.  A property that is not set is absent from
-    ``properties``."""
+    """An entity with its type, identity, and populated properties.
+
+    Unset properties are omitted from ``properties``.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -39,7 +38,7 @@ class Entity(BaseModel):
 
 
 class Link(BaseModel):
-    """A relationship between two entities."""
+    """Directed relationship between two entities."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -49,17 +48,20 @@ class Link(BaseModel):
 
 
 class Found(BaseModel):
-    """An entity that a search found, with its score.  The score is the
-    share of the query's trigrams that one of the entity's properties has,
-    and it is 1 when that property has all of them."""
+    """Trigram search match paired with its relevance score.
+
+    Attributes:
+        entity: Matched entity.
+        score: Fraction of query trigrams present in the best-matching property
+            of ``entity`` (``1.0`` if that property contains all of them).
+    """
 
     entity: Entity
     score: float
 
 
 class Put(BaseModel):
-    """A change that creates an entity, or replaces all of its
-    properties."""
+    """Mutation that creates an entity or replaces all of its properties."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -69,8 +71,10 @@ class Put(BaseModel):
 
 
 class Patch(BaseModel):
-    """A change that sets some properties of an existing entity.  A
-    ``null`` value unsets its property."""
+    """Mutation that updates selected properties of an existing entity.
+
+    Setting a property to ``None`` (JSON ``null``) unsets it.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -81,10 +85,12 @@ class Patch(BaseModel):
 
 
 class Merge(BaseModel):
-    """A change that sets some properties of an entity, and creates the
-    entity when it does not exist.  The properties must include the
-    identity.  A new entity must have each property that its type
-    requires, or the change raises ``Unfit``."""
+    """Mutation that upserts an entity by merging properties.
+
+    ``properties`` must include the entity's identity property. If the entity
+    does not yet exist, all required properties of its type must be supplied or
+    validation raises ``Unfit``.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -94,8 +100,7 @@ class Merge(BaseModel):
 
 
 class Delete(BaseModel):
-    """A change that removes an entity, and each link from it and to
-    it."""
+    """Mutation that deletes an entity along with all incoming and outgoing links."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -105,7 +110,7 @@ class Delete(BaseModel):
 
 
 class Join(BaseModel):
-    """A change that adds a link."""
+    """Mutation that adds a directed link between two entities."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -116,7 +121,7 @@ class Join(BaseModel):
 
 
 class Part(BaseModel):
-    """A change that removes a link."""
+    """Mutation that removes a directed link between two entities."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -127,4 +132,4 @@ class Part(BaseModel):
 
 
 Change = Annotated[Put | Patch | Merge | Delete | Join | Part, Field(discriminator="op")]
-"""One change of a batch."""
+"""Discriminated union representing a single mutation in a batch."""

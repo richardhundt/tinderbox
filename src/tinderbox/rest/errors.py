@@ -1,9 +1,13 @@
-"""The service's refusals, as HTTP responses.
+"""Mapping from domain and service exceptions to HTTP JSON responses.
 
-This module does not decide anything.  The service and its pieces raise an
-error with a name, and this module maps each name to a status.  The body is
-the same for every error: ``{"error": the name, "why": what the error
-says}``.
+This module makes no authorization or validation decisions. Underlying services
+raise typed exceptions, and ``install`` registers FastAPI handlers that map
+each exception class to an HTTP status code with a uniform JSON payload::
+
+    {"error": "<ExceptionClassName>", "why": "<message>"}
+
+``DoesNotFit`` responses also include a ``"misfits"`` field listing validation
+failures.
 """
 
 from fastapi import FastAPI, Request
@@ -18,9 +22,8 @@ from tinderbox.runtime import UnknownRole as NoSuchRole
 
 
 class NotThere(LookupError):
-    """The thing that a route was asked for does not exist: a turn, a
-    record or a parked turn.  The service reported this by returning
-    ``None``."""
+    """Raised when a requested resource (such as a turn, record, or parked turn)
+    does not exist, typically after a service lookup returns ``None``."""
 
 STATUS: list[tuple[type[Exception], int]] = [
     (NotSignedIn, 401),  # no good key, no good token
@@ -38,9 +41,11 @@ STATUS: list[tuple[type[Exception], int]] = [
     (RuleBroken, 422),  # a protocol document that the loader refuses
     (ValueError, 422),  # what was sent does not fit: the ontology, the form of a scope, a name
 ]
-"""The status of each error class.  When an error is an instance of two of
-these classes, the nearer class in the error's method resolution order
-decides."""
+"""Mapping of exception classes to HTTP status codes.
+
+If an exception inherits from multiple listed classes, the most specific class
+in its method resolution order takes precedence.
+"""
 
 
 def body(error: Exception) -> dict[str, object]:
@@ -51,8 +56,13 @@ def body(error: Exception) -> dict[str, object]:
 
 
 def install(app: FastAPI) -> None:
-    """Register a handler on *app* that answers each error class of
-    ``STATUS`` with its status."""
+    """Register exception handlers on ``app`` for every entry in ``STATUS``.
+
+    Responses with status 401 include a ``WWW-Authenticate: Bearer`` header.
+
+    Args:
+        app: The FastAPI application to configure.
+    """
 
     def handler(status: int):  # type: ignore[no-untyped-def]
         async def answer(request: Request, error: Exception) -> JSONResponse:

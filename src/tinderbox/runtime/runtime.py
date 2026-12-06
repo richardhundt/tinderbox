@@ -1,14 +1,12 @@
-"""The runtime: the host on a log, and the dispatcher that asks the actors
-of its roles.
+"""Core runtime combining a `Host` on a `Log` with a `Dispatcher` for role actors.
 
     runtime = Runtime(log, [refund])
     with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier", carrier):
-        await runtime.run()                # asks as the log says, until ``stop``
+        await runtime.run()  # dispatches due turns from the log until stop()
 
-The runtime does not keep anything of its own.  Each message is in the
-log, and so is each parked turn, so a runtime that is stopped at any
-moment and made again on the same log continues.  An ask that was cut off
-did not write anything, and the new runtime makes the ask again.
+`Runtime` owns no private state: every message and parked turn lives in the
+log. Stopping the runtime at any point and recreating it on the same log resumes
+cleanly; any interrupted dispatch wrote nothing and is re-dispatched.
 """
 
 from __future__ import annotations
@@ -44,59 +42,66 @@ from tinderbox.trajectory import TurnName
 logger = logging.getLogger(__name__)
 
 IDLE = 0.5
-"""How long the runtime waits for an entry, in seconds, before it checks
-whether it was asked to stop."""
+"""Seconds the runtime waits for log growth before re-checking for shutdown."""
 
 
 class UnknownRole(LookupError):
-    """No protocol of the runtime has that role."""
+    """Raised when a role name does not match any protocol registered on the runtime."""
 
 
 class SameName(ValueError):
-    """Two protocols of the runtime have the same name."""
+    """Raised when two protocols registered on the runtime share the same name."""
 
 
 class TwoActors(ValueError):
-    """A second actor was assigned to a role."""
+    """Raised when assigning a second actor to a role that already has one."""
 
 
 class Running(RuntimeError):
-    """The runtime is running already: it cannot be run a second time,
-    and its actors are the ones that it began with."""
+    """Raised when calling `run()` on a runtime that is already running."""
 
 
 def protocol_of(path: str | Path) -> Protocol:
-    """Load the protocol of the protocol document in the file at *path*.
-    flint-lang's loader refuses a document unless a verdict in it shows
-    the protocol safe."""
+    """Load a `Protocol` from the JSON protocol document at `path`.
+
+    flint-lang's loader rejects any document without a verifier verdict proving
+    the protocol safe.
+    """
     return flint.document.load(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 BUDGET = 3000
-"""How many states each search of the verifier may try, for a verdict on a
-protocol.  A protocol that is not shown safe within this budget may be
-shown safe with a larger one."""
+"""Default state budget per verifier search when producing a protocol verdict.
+
+Protocols not proved safe within this budget may still verify with a larger one.
+"""
 
 
 class NoSuchProtocol(LookupError):
-    """A charter does not have a protocol of that name, or it has several
-    protocols and none was named."""
+    """Raised when a charter lacks the requested protocol, or defines multiple protocols and none was named."""
 
 
 class NotShownSafe(ValueError):
-    """The verifier's verdict does not show the protocol safe, within the
-    budget that it was given."""
+    """Raised when the verifier cannot prove a protocol safe within the given state budget."""
 
 
 def document_of(charter: str, name: str | None = None, *, budget: int = BUDGET) -> Document:
-    """The protocol document of one protocol of the charter text
-    *charter*, with the verdict of flint-lang's verifier.  ``protocol_of``
-    and a deployment load this document.  *name* names the protocol; for
-    a charter with one protocol it can be left out.
+    """Compile one protocol from charter text into a verified `Document`.
 
-    A protocol that the verdict does not show safe raises
-    ``NotShownSafe``, with what the verifier found, so the protocol is
-    refused now and not when a deployment starts."""
+    The returned document embeds the flint-lang verifier verdict and can be
+    loaded by `protocol_of` and deployments.
+
+    Args:
+        charter: Raw flint-lang charter source text.
+        name: Protocol name within the charter; optional if the charter defines
+            only one protocol.
+        budget: Maximum states per verifier search.
+
+    Raises:
+        NoSuchProtocol: If `name` is missing from `charter` or ambiguous.
+        NotShownSafe: If the verifier cannot prove the protocol safe within
+            `budget`, surfacing verifier findings early rather than at startup.
+    """
     documents = Charters().documents(charter)
     if name is None and len(documents) != 1:
         raise NoSuchProtocol(f"the charter has {len(documents)} protocols ({', '.join(documents)}): name one")
@@ -112,11 +117,17 @@ def document_of(charter: str, name: str | None = None, *, budget: int = BUDGET) 
 
 
 class Open(TypedDict):
-    """An open ask: the role, named with its protocol, and the enactment's
-    keys, which together are the ask's lane; which ask of the turn it is;
-    when the ask began, in seconds since the epoch; and whether its actor
-    has begun.  Until the actor begins, the ask waits in a listener of
-    ``Asking``."""
+    """Snapshot of an active actor dispatch.
+
+    Attributes:
+        role: Protocol-qualified role name (combined with `keys` to form the
+            dispatch's lane).
+        keys: Enactment entry keys.
+        attempt: 1-based attempt number for this turn.
+        since: Dispatch start time as epoch seconds.
+        begun: `True` once the actor itself has started; `False` while waiting
+            in an `Asking` listener.
+    """
 
     role: str
     keys: dict[str, Any]
@@ -130,9 +141,11 @@ WAITING, WORKING, ENDED = "waiting", "working", "ended"
 
 @dataclass
 class _Ask:
-    """An open ask and its stage: the ask waits in a listener of
-    ``Asking``, its actor works, or the ask has ended and the runtime is
-    notifying the listeners of ``AskEnded``."""
+    """Internal tracking state for an active dispatch across its lifecycle stages.
+
+    Stages transition from `WAITING` (in `Asking` listeners) to `WORKING`
+    (inside the actor) to `ENDED` (notifying `AskEnded` listeners).
+    """
 
     due: Due
     role: str
@@ -145,54 +158,47 @@ _ASK: ContextVar[_Ask | None] = ContextVar("the ask that this task is of", defau
 
 
 class Runtime:
-    """The running protocols of one deployment.
+    """Coordinates protocol execution for a single deployment over a durable log.
 
-    The runtime makes the host, and the host takes every role of each
-    protocol, so that the host delivers a message from one role to another
-    itself: there is no transport between two hosts yet.  Through ``host``
-    a caller begins an enactment, submits a message for a role that a
-    person acts as, and receives.
+    Mounts a `Host` registering every role of every protocol so inter-role
+    messages are delivered locally (there is no inter-host transport yet).
+    Callers may use `host` directly to initiate enactments, submit messages for
+    human roles, and receive messages; external callers typically use `acting()`
+    (single role) or `operating()` (scope-checked operator).
 
-    *state* is where the host keeps the record of each role in each
-    enactment.  With ``None`` the records are kept in the process, and the
-    host reads its log from the start.  On a state in a file the host
-    reads only what the log has got since the state was written.
+    Roles use protocol-qualified names (e.g., `Refund/support`), matching the
+    gate. `assign()` binds an actor to a role and `run()` dispatches due turns
+    from the log, each in its own asyncio task—allowing concurrent dispatches
+    across enactments and across roles within an enactment with no built-in
+    concurrency limit (`open()` lists active dispatches). Roles without an
+    actor are skipped. Actors can be assigned and withdrawn dynamically, even
+    while the runtime is running; newly assigned actors receive all currently
+    pending turns for their role, so assignment order does not matter.
 
-    A caller from outside uses the runtime as one role (``acting``) or
-    operates it (``operating``).  Operating requires scopes on the
-    runtime's own nouns.
+    `attach()` registers named log consumers (such as the bridge) so operators
+    can inspect and control them; the runtime does not drive consumers itself.
 
-    A role is named with its protocol, ``Refund/support``, as the gate
-    names it.  ``assign`` assigns a role its actor, and ``run`` asks the
-    actors as the log says, each ask in a task of its own.  So the asks of
-    two enactments, and of two roles of one enactment, are open at the
-    same time, and the runtime does not have a limit of its own.  ``open``
-    lists the open asks.  A role without an actor is not asked.  An actor
-    can be assigned and withdrawn at any time, also while the runtime
-    runs.  An actor that is assigned is asked for each turn that its role
-    is owed, so the order in which the actors are assigned does not
-    matter.
+    Args:
+        log: Durable log backing the host.
+        protocols: Protocols to execute; duplicate protocol names raise `SameName`.
+        state: Per-role enactment state store. If `None`, records are held in
+            memory and the log is replayed from the start. With a file-backed
+            store, the host replays only entries received since the last write.
+        policy: `RetryPolicy` classifying actor errors and retry backoff. If
+            `None`, uses `TRANSIENT` and `PERMANENT` with `RetryPolicy`
+            defaults. Errors outside `policy` fault the actor and terminate
+            `run()`, unless the actor was assigned with a `fault` callback (in
+            which case the runtime withdraws the actor, calls `fault`, and keeps
+            running).
+        idle: Seconds to wait for log growth before checking for shutdown.
+        events: `firebox.Events` bus for runtime signals (`TurnParked`,
+            `AgentEvent`, `AskEnded`, and the `Asking` waterfall). Under the
+            kernel, this is the kernel's event bus so plugins can listen. If
+            `None`, a private `Events` instance is created.
 
-    *policy* says which errors of an actor make a failed turn, and how
-    such a turn is asked again.  With ``None`` the policy is the actors'
-    ``TRANSIENT`` and ``PERMANENT`` under the defaults of
-    ``RetryPolicy``.  An error that the policy does not name is a fault of
-    the actor's program, and it ends ``run``.  When the actor was assigned
-    with a *fault* callback, the runtime instead withdraws the actor,
-    calls *fault*, and keeps running.
-
-    ``attach`` registers a consumer of the log under a name, such as the
-    bridge, so that an operator sees how far the consumer has come.  The
-    runtime does not call the consumer itself.
-
-    *events* is where the runtime fires its events (``signals``): a turn
-    that is parked, what an agent does in a turn, the result of each ask,
-    and, as a waterfall, each ask of an actor.  Under the kernel *events*
-    is the kernel's, so that a plugin can listen.  With ``None`` the
-    runtime makes its own.
-
-    A subclass can override two steps: ``asked`` handles each ask, and
-    ``told`` each parked turn, before the event of each is fired.
+    Subclass hooks:
+        - `asked(asked)`: invoked for each completed dispatch before `AskEnded` fires.
+        - `told(parked)`: invoked for each parked turn before `TurnParked` fires.
     """
 
     def __init__(
@@ -219,7 +225,7 @@ class Runtime:
                 self._roles[f"{protocol.name}/{role.name}"] = (protocol, role.name)
         self.host = Host(log, self._roles.values(), state)
         self.dispatcher: Dispatcher | None = None
-        """The dispatcher, while the runtime runs."""
+        """Active `Dispatcher` while the runtime is running, or `None` when stopped."""
         self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
         self._actors: dict[str, tuple[Actor, Fault | None]] = {}
         self._consumers: dict[str, Consumer] = {}
@@ -232,42 +238,53 @@ class Runtime:
     # -- the roles ---------------------------------------------------------------------
 
     def roles(self) -> list[str]:
-        """The name of each role, in the order of the protocols."""
+        """Return all protocol-qualified role names in protocol registration order."""
         return list(self._roles)
 
     def role(self, name: str) -> tuple[Protocol, str]:
-        """The protocol and the role that *name* names:
-        ``Refund/support``."""
+        """Resolve a protocol-qualified role name (e.g., `Refund/support`) to `(Protocol, role_name)`.
+
+        Raises:
+            UnknownRole: If `name` does not match any registered role.
+        """
         if name not in self._roles:
             raise UnknownRole(f"there is no role '{name}': the roles are {', '.join(self._roles) or 'none'}")
         return self._roles[name]
 
     def name(self, protocol: str, role: str) -> str:
-        """The name, such as ``Refund/support``, of *role* of the protocol
-        whose hash is *protocol*.  An entry and a parked turn give a role
-        in that form, as a role and the hash of its protocol."""
+        """Format a `(protocol_hash, role)` pair into its protocol-qualified name (e.g., `Refund/support`).
+
+        Log entries and parked turns identify roles by protocol hash and local role name.
+        """
         return f"{self._names[protocol]}/{role}"
 
     # -- somebody from outside ---------------------------------------------------------
 
     def acting(self, role: str) -> Acting:
-        """The runtime as *role* acts in it.  A role that is not a role of
-        a protocol here raises ``MayNotAct``."""
+        """Return an `Acting` facade scoped to `role`.
+
+        Raises:
+            MayNotAct: If `role` is not a role of any protocol in this runtime.
+        """
         if role not in self._roles:
             raise MayNotAct(f"'{role}' is no role of a protocol here, so nobody acts as it")
         return Acting(self, role, *self._roles[role])
 
     def operating(self, scopes: Scopes) -> Operating:
-        """The runtime as an operator who holds *scopes* uses it.  Each
-        operation requires a scope on one of the runtime's own nouns."""
+        """Return an `Operating` facade bound to `scopes` (each operation checks a runtime noun scope)."""
         return Operating(self, scopes)
 
     def watching(self, role: str, scopes: Scopes) -> Operating | Acting:
-        """The runtime as *role* watches its log.  With
-        ``runtime.log:read`` among *scopes*, the role sees every entry.
-        Otherwise a role of a protocol sees the entries of its own
-        messages (``shows``).  A role that is both sees every entry, and a
-        role that is neither raises ``MayNotAct``."""
+        """Return a log-watching facade (`Operating` or `Acting`) for `role` and `scopes`.
+
+        If `scopes` grants `runtime.log:read`, returns `Operating` (full log
+        visibility, even if `role` is also a protocol role). Otherwise returns
+        `Acting` for `role` (visible entries determined by `Acting.shows`).
+
+        Raises:
+            MayNotAct: If `scopes` lacks `runtime.log:read` and `role` is not a
+                protocol role.
+        """
         if scopes.allows(READ, LOG):
             return Operating(self, scopes)
         return self.acting(role)
@@ -276,17 +293,26 @@ class Runtime:
 
     @contextmanager
     def assign(self, role: str, actor: Actor, *, fault: Fault | None = None) -> Iterator[None]:
-        """Have *actor* act as *role* until the block is left, also while
-        the runtime runs.  An actor that is assigned while the runtime
-        runs is asked for each turn that the role is owed at that moment.
-        An actor that is withdrawn is not asked again, and a turn of its
-        role is owed until the role has an actor again.  A second actor
-        for a role raises ``TwoActors``.
+        """Bind `actor` to `role` for the duration of the context manager.
 
-        With *fault*, an error of the actor that the policy does not
-        name does not end ``run``.  Instead the runtime withdraws the
-        actor and calls *fault* with the error, and the turn stays
-        owed."""
+        May be entered and exited while the runtime is running. A newly assigned
+        actor is dispatched immediately for all pending turns of `role`; once
+        withdrawn, no further dispatches occur and pending turns wait until
+        another actor is assigned.
+
+        Args:
+            role: Protocol-qualified role name.
+            actor: Callable invoked for each due turn.
+            fault: Optional callback for unclassified actor exceptions. If
+                provided, such errors do not terminate `run()`; instead, the
+                runtime withdraws the actor, invokes `fault(error)`, and leaves
+                the turn pending.
+
+        Raises:
+            UnknownRole: If `role` is not registered on the runtime.
+            ValueError: If `actor` is not callable.
+            TwoActors: If `role` already has an assigned actor.
+        """
         protocol, name = self.role(role)
         if not callable(actor):
             raise ValueError(f"the actor of '{role}' is not a function")
@@ -303,17 +329,21 @@ class Runtime:
                 self.dispatcher.unassign(protocol, name)
 
     def assigned(self) -> list[str]:
-        """The roles that have an actor."""
+        """Return the protocol-qualified names of roles with an assigned actor."""
         return list(self._actors)
 
     # -- who consumes the log ----------------------------------------------------------
 
     @contextmanager
     def attach(self, name: str, consumer: Consumer) -> Iterator[None]:
-        """Register *consumer* as a consumer of the log under *name*,
-        until the block is left.  An operator then sees how far the
-        consumer has come, and can have it retry and rewind.  A second
-        consumer under the same name raises ``TwoConsumers``."""
+        """Register `consumer` under `name` for the duration of the context manager.
+
+        Exposes the consumer to operators for position inspection, retry, and
+        rewind.
+
+        Raises:
+            TwoConsumers: If another consumer is already attached under `name`.
+        """
         if name in self._consumers:
             raise TwoConsumers(f"a consumer '{name}' is attached already")
         self._consumers[name] = consumer
@@ -323,12 +353,11 @@ class Runtime:
             self._consumers.pop(name, None)
 
     def consumers(self) -> dict[str, Consumer]:
-        """Each consumer that is attached, by its name, in the order in
-        which they were attached."""
+        """Return attached consumers keyed by name in attachment order."""
         return dict(self._consumers)
 
     def consumer(self, name: str) -> Consumer:
-        """The consumer that is attached as *name*."""
+        """Return the consumer attached under `name`, or raise `UnknownConsumer`."""
         if name not in self._consumers:
             raise UnknownConsumer(f"there is no consumer '{name}': the consumers are {', '.join(self._consumers) or 'none'}")
         return self._consumers[name]
@@ -336,17 +365,15 @@ class Runtime:
     # -- what an agent does ------------------------------------------------------------
 
     async def observed(self, turn: Turn, event: Mapping[str, Any]) -> None:
-        """Fire ``AgentEvent`` for *event*, which an agent did in *turn*.
-        An agent's actor receives this method as its ``observe``
-        callback."""
+        """Emit `AgentEvent` for an agent's activity during `turn`; passed as an agent actor's `observe` callback."""
         await self._quietly(AgentEvent(turn, event), self.name(turn["protocol"], turn["role"]))
 
     async def _quietly(self, event: Told, role: str) -> None:
-        """Fire *event* to each of its listeners.  An error that a
-        listener raises is written to the program's log and is not raised
-        further, because an event that is fired this way is telemetry,
-        and a trajectory that cannot be kept does not fail its turn
-        (decision 0002)."""
+        """Emit telemetry event `event` in parallel, logging listener errors without propagating them.
+
+        Trajectory and telemetry failures must never fail a protocol turn
+        (decision 0002).
+        """
         try:
             await self.events.parallel(event)
         except ExceptionGroup as failed:
@@ -354,9 +381,7 @@ class Runtime:
                 logger.error("a listener of %s failed for %s; the turn goes on", type(event).__name__, role, exc_info=error)
 
     def turn_name(self, turn: Turn) -> TurnName:
-        """The name of *turn*: the hash of its protocol, its role, and the
-        value of each entry key that its record has, as an ask and a
-        parked turn name a turn."""
+        """Return the canonical `TurnName` (protocol hash, role, and present entry keys) for `turn`."""
         record = turn["record"]
         held = {**record["seed"], **record["entry"]}
         protocol = self.protocols[self._names[turn["protocol"]]]
@@ -365,8 +390,11 @@ class Runtime:
     # -- the run -----------------------------------------------------------------------
 
     async def run(self) -> None:
-        """Ask the actors as the log says, until ``stop``.  The runtime
-        asks each turn that is due in a task of its own."""
+        """Run the dispatcher loop until `stop()`, executing each due turn in its own task.
+
+        Raises:
+            Running: If the runtime is already running.
+        """
         if self.dispatcher is not None:
             raise Running("the runtime runs already")
         registrations: list[Registration] = [(*self._roles[name], self._asks(name, actor)) for name, (actor, _) in self._actors.items()]
@@ -405,26 +433,27 @@ class Runtime:
             self._stopping = self._cut = False
 
     def stop(self) -> None:
-        """Have ``run`` end.  The runtime does not take a further turn.
-        It cancels each ask whose actor has not begun, which waited in a
-        listener of ``Asking``, and the turn of such an ask is owed.  The
-        run ends when each ask whose actor works has ended.  Then the
-        message of such an ask is in the log, or nothing of the ask is."""
+        """Request graceful shutdown of `run()`.
+
+        Stops accepting new turns and cancels dispatches still waiting in
+        `Asking` listeners (leaving their turns pending). Waits for dispatches
+        whose actors have already begun to finish so each either writes its
+        message or leaves the log untouched.
+        """
         if self._stopping:
             return
         self._stopping = True
         self._cut_short(WAITING)
 
     def open(self) -> list[Open]:
-        """The asks that are open now, in the order in which they
-        began."""
+        """Return active dispatches in the order they started."""
         return [
             {"role": ask.role, "keys": dict(self.turn_name(ask.due["turn"]).keys), "attempt": ask.due["attempt"], "since": ask.since, "begun": ask.stage != WAITING}
             for ask in self._asking.values()
         ]
 
     def _begin(self, dispatcher: Dispatcher, due: Due) -> None:
-        """Run the ask of *due* as a task of its own."""
+        """Spawn an asyncio task to execute the dispatch for `due`."""
         turn = due["turn"]
         ask = _Ask(due, self.name(turn["protocol"], turn["role"]), time.time())
         task = asyncio.create_task(self._work(dispatcher, ask), name=f"ask {ask.role}")
@@ -439,10 +468,10 @@ class Runtime:
         task.add_done_callback(ended)
 
     async def _work(self, dispatcher: Dispatcher, ask: _Ask) -> None:
-        """Run one ask: the listeners of ``Asking`` and the actor, the
-        dispatcher's handling of what the actor returned or raised, and
-        then the listeners of ``AskEnded``.  An error that nothing handles
-        ends the run."""
+        """Execute one dispatch: `Asking` waterfall and actor call, dispatcher outcome handling, and `AskEnded` notification.
+
+        Any unhandled error triggers shutdown of `run()`.
+        """
         ask.entered = True
         _ASK.set(ask)
         try:
@@ -462,9 +491,10 @@ class Runtime:
                 logger.error("the ask of %s failed while the run ends on another error", ask.role, exc_info=error)
 
     def _cut_short(self, *stages: str) -> None:
-        """Cut the wait for the next turn, and cancel each open ask that
-        is at one of *stages*.  A cancelled ask's turn is owed, because
-        nothing was written for the ask."""
+        """Interrupt the idle wait for the next turn and cancel active dispatches in `stages`.
+
+        Cancelled dispatches wrote nothing, so their turns remain pending.
+        """
         if self._task is not None and not self._cut:
             self._cut = True
             self._task.cancel()
@@ -473,10 +503,10 @@ class Runtime:
                 task.cancel()
 
     def _asks(self, role: str, actor: Actor) -> Actor:
-        """Wrap *actor* of *role* in the listeners of ``Asking``, and mark
-        the ask as begun when the listeners have called ``next`` through
-        to the actor.  With no listener the wrapper only calls the
-        actor."""
+        """Wrap `actor` for `role` in the `Asking` waterfall, marking the dispatch `WORKING` once `next` reaches `actor`.
+
+        With no listeners, simply invokes `actor`.
+        """
 
         def begun(asking: Asking) -> Any:
             # The ask is the task's own, also when a listener went on from a task that it made.
@@ -491,9 +521,10 @@ class Runtime:
         return ask
 
     async def _told(self, parked: Parked) -> None:
-        """Call ``told`` so that a stop does not cut it, because the log
-        has the turn as parked already.  A cancellation that arrives
-        meanwhile is raised when ``told`` has returned."""
+        """Invoke `told(parked)` shielded from cancellation because the parked turn is already committed to the log.
+
+        Any cancellation arriving during `told` is re-raised after it completes.
+        """
         telling = asyncio.ensure_future(self.told(parked))
         try:
             await asyncio.shield(telling)
@@ -504,8 +535,7 @@ class Runtime:
             raise
 
     def asked(self, asked: Asked) -> None:
-        """Handle each ask of an actor.  By default, write a line to the
-        program's log."""
+        """Handle each completed actor dispatch; logs the outcome to the application logger by default."""
         role, keys = self.name(asked["protocol"], asked["role"]), json.dumps(asked["keys"], ensure_ascii=False)
         if asked["failed"] is not None:
             failed = asked["failed"]
@@ -522,24 +552,31 @@ class Runtime:
                 logger.warning("%s %s gave what the engine does not accept: %s", role, keys, json.dumps(outcome, ensure_ascii=False))
 
     async def told(self, parked: Parked) -> None:
-        """Handle each parked turn.  By default, write a line to the
-        program's log and then fire ``TurnParked`` to each listener.  An
-        error that a listener raises ends the run."""
+        """Handle each parked turn; logs an error and emits `TurnParked` in parallel by default.
+
+        Exceptions raised by `TurnParked` listeners propagate and terminate `run()`.
+        """
         logger.error("PARKED %s %s", self.name(parked["protocol"], parked["role"]), json.dumps(parked, ensure_ascii=False))
         await self.events.parallel(TurnParked(parked))
 
     # -- the operator ------------------------------------------------------------------
 
     def parked(self) -> list[Parked]:
-        """The turns that are parked now, as the log has them."""
+        """Return currently parked turns recorded in the host log."""
         return self.host.parked()
 
     def release(self, role: str, keys: Mapping[str, Any]) -> bool:
-        """Release the parked turn of *role* in the enactment that *keys*
-        names, so that it is asked again as a turn that did not fail
-        before.  Return ``False`` when no such turn is parked.  The host
-        writes the release to the log, so a runtime that does not run now
-        asks the turn when it next runs."""
+        """Release the parked turn for `role` in enactment `keys` for fresh re-dispatch.
+
+        Writes the release to the log via the host, so a stopped runtime will
+        dispatch the turn on next startup.
+
+        Returns:
+            `True` if a matching parked turn was released, `False` otherwise.
+
+        Raises:
+            UnknownRole: If `role` is not registered on the runtime.
+        """
         protocol, name = self.role(role)
         if self.dispatcher is not None:
             return self.dispatcher.release(protocol.content_hash, name, keys)

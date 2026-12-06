@@ -1,4 +1,4 @@
-"""The turn: what an actor is called with (``docs/actors.md``)."""
+"""``Turn`` data structure and schema helpers (see ``docs/actors.md``)."""
 
 from __future__ import annotations
 
@@ -14,11 +14,16 @@ MEMBERS = frozenset({"protocol", "role", "templates", "record"})
 
 
 class Turn(TypedDict):
-    """One enactment in which a role can send: the hash of the protocol,
-    the role, the message templates that the role can send now, and the
-    record of the role, which has only what the role sent or received.  A
-    host makes the turn.  This piece reads it and does not import the
-    host."""
+    """Payload passed to an actor when its role can send in an enactment.
+
+    Constructed by the host and read by actors without importing the host.
+
+    Attributes:
+        protocol: Content hash of the protocol.
+        role: Name of the acting role.
+        templates: Non-empty list of message templates the role can currently send.
+        record: The role's local record (only messages it sent or received).
+    """
 
     protocol: str
     role: str
@@ -27,9 +32,19 @@ class Turn(TypedDict):
 
 
 def checked(protocol: Protocol, turn: object) -> Turn:
-    """*turn*, after checking that it has the form of a turn and is a turn
-    of *protocol*; raises ``ValueError`` otherwise.  flint-lang, not this
-    function, checks what the templates and the record hold."""
+    """Validate that ``turn`` has the ``Turn`` shape and matches ``protocol``.
+
+    Structural validation of ``templates`` and ``record`` contents is left to
+    flint-lang.
+
+    Returns:
+        ``turn`` typed as ``Turn``.
+
+    Raises:
+        ValueError: If ``turn`` lacks exact required keys, has a mismatched
+            protocol hash or unknown role, has an empty/non-list ``templates``,
+            or has a non-mapping ``record``.
+    """
     if not isinstance(turn, Mapping) or set(turn) != MEMBERS:
         raise ValueError(f"a turn: an object with exactly {sorted(MEMBERS)} is expected")
     if turn["protocol"] != protocol.content_hash:
@@ -44,9 +59,10 @@ def checked(protocol: Protocol, turn: object) -> Turn:
 
 
 def template_of(turn: Turn, message: object, keys: object) -> Template | None:
-    """The template of *turn* that has this *message* and these *keys*, or
-    ``None``.  Two sets of keys are the same when their canonical JSON is
-    the same text, which is flint-lang's equality of values."""
+    """Return the template in ``turn`` matching ``message`` and ``keys``, or ``None``.
+
+    Key equality uses ``canonical_json``, matching flint-lang's value equality.
+    """
     if not isinstance(keys, Mapping):
         return None
     try:
@@ -63,8 +79,7 @@ _NAMES = {"string": "String", "integer": "Integer", "number": "Float", "boolean"
 
 
 def nullable(schema: Mapping[str, Any]) -> bool:
-    """Whether the JSON Schema *schema*, one that flint-lang publishes for a
-    parameter, accepts ``null``."""
+    """Return whether the flint-lang parameter JSON Schema ``schema`` permits ``null``."""
     kinds = schema.get("type")
     if kinds == "null" or (isinstance(kinds, list) and "null" in kinds):
         return True
@@ -72,9 +87,7 @@ def nullable(schema: Mapping[str, Any]) -> bool:
 
 
 def kind(schema: Mapping[str, Any]) -> str:
-    """A few words for a person or a model on what *schema* accepts: the
-    name of the type as a charter has it, or the values of an
-    enumeration."""
+    """Return a concise human- and model-readable type description for ``schema`` (charter type name or enum values)."""
     if "enum" in schema:
         words = "one of " + ", ".join(json.dumps(value, ensure_ascii=False) for value in schema["enum"] if value is not None)
     elif "x-type" in schema:

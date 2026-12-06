@@ -1,20 +1,17 @@
-"""What an agent does in a turn, reported as it happens.
+"""Real-time AG-UI event reporting for agent turns.
 
-An actor that a model drives is handed an ``Observe``: a function that is
-called with the turn and one event, for each thing that the model was
-sent and each thing that it answered.  An event is an AG-UI event, as
-JSON, which is the format that a page for agents already reads.
+Model-driven actors accept an ``Observe`` callback that receives ``(turn, event)``
+for each model request and response part, serialized as AG-UI JSON::
 
     async def heard(turn: Turn, event: Mapping[str, Any]) -> None: ...
     support = AgentActor(protocol, model, observe=heard)
 
-``AgUi`` makes the events.  A text becomes three events, a start, the
-whole text and an end, because that is AG-UI's form.  The events do not
-carry the text letter by letter, so the actor calls the model as before,
-without streaming.
+``AgUi`` constructs the events. Each message string is emitted as a
+start/content/end triplet to conform to AG-UI's schema rather than streamed
+token by token, so the actor invokes the model without streaming.
 
-The events report how a message came about.  Tinderbox does not decide
-anything from them (``docs/trajectory.md``).
+Events record how a message was produced; Tinderbox makes no control-flow
+decisions from them (see ``docs/trajectory.md``).
 """
 
 from __future__ import annotations
@@ -47,43 +44,44 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart,
 from tinderbox.actors.turns import Turn
 
 Observe = Callable[[Turn, Mapping[str, Any]], Awaitable[None] | None]
-"""The function that is called for each thing that an agent does in a
-turn, with the turn and one AG-UI event as JSON.  It may be a coroutine
-function, and the actor then awaits it, so the model is called again only
-after the function has returned."""
+"""Callback invoked with ``(turn, event_json)`` for each emitted AG-UI event.
+
+May be synchronous or asynchronous; async callbacks are awaited before the
+actor issues the next model call.
+"""
 
 REFUSED = "refused"
-"""The name of the custom event for a decision that the engine did not
-accept.  The event's value has ``why``, the text that the model was
-told."""
+"""Custom AG-UI event name emitted when the engine rejects a candidate decision.
+
+Its ``value`` payload contains ``{"why": <reason>}``, matching the feedback
+sent back to the model.
+"""
 
 
 def as_json(event: BaseEvent) -> dict[str, Any]:
-    """*event* as it goes over the wire: with AG-UI's names, and without
-    the members that have no value."""
+    """Serialize ``event`` to wire-format JSON using AG-UI aliases and omitting ``None`` fields."""
     return event.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
 class AgUi:
-    """Makes the AG-UI events for what a Pydantic AI run shows.  It has
-    one method for each kind of thing, so that a subclass can override how
-    that thing is reported."""
+    """Translates Pydantic AI run requests and responses into AG-UI events.
+
+    Subclass hooks:
+        Each event category has a dedicated method (``started``, ``finished``,
+        ``asked``, ``answered``, ``text``, ``thought``, ``called``, ``result``,
+        ``refused``, ``identifier``) so subclasses can customize reporting.
+    """
 
     def started(self, step: str, instructions: str = "") -> list[BaseEvent]:
-        """The events for the start of a step of the turn, ``work`` or
-        ``decide``, with the instructions that the model is given in that
-        step."""
+        """Return step-start and system-instruction events for ``step`` (``"work"`` or ``"decide"``)."""
         return [StepStartedEvent(step_name=step), *self.text("system", instructions)]
 
     def finished(self, step: str) -> list[BaseEvent]:
-        """The event for the end of a step of the turn, however the step
-        ended."""
+        """Return the step-finished event for ``step``, regardless of how it terminated."""
         return [StepFinishedEvent(step_name=step)]
 
     def asked(self, request: ModelRequest) -> list[BaseEvent]:
-        """The events for what the model is sent: at the start of a step,
-        the prompt; then the result of each tool that the model called, and
-        the text that the model is told when its decision was refused."""
+        """Translate a ``ModelRequest`` (user prompt, tool returns, and retry feedback) into AG-UI events."""
         events: list[BaseEvent] = []
         for part in request.parts:
             if isinstance(part, UserPromptPart):
@@ -98,9 +96,7 @@ class AgUi:
         return events
 
     def answered(self, response: ModelResponse) -> list[BaseEvent]:
-        """The events for what the model answered: the text that it wrote,
-        its reasoning when the model returns it, and each tool that it
-        calls."""
+        """Translate a ``ModelResponse`` (assistant text, reasoning, and tool calls) into AG-UI events."""
         events: list[BaseEvent] = []
         for part in response.parts:
             if isinstance(part, TextPart):
@@ -112,12 +108,12 @@ class AgUi:
         return events
 
     def text(self, role: Literal["system", "user", "assistant"], text: str) -> list[BaseEvent]:
-        """The events for one whole text."""
+        """Wrap a complete non-empty message string as start, content, and end AG-UI events."""
         message = self.identifier()
         return [TextMessageStartEvent(message_id=message, role=role), TextMessageContentEvent(message_id=message, delta=text), TextMessageEndEvent(message_id=message)] if text else []
 
     def thought(self, text: str) -> list[BaseEvent]:
-        """The events for what the model thought before it answered."""
+        """Wrap a non-empty model reasoning string as AG-UI reasoning lifecycle events."""
         message = self.identifier()
         if not text:
             return []
@@ -130,7 +126,7 @@ class AgUi:
         ]
 
     def called(self, call: ToolCallPart) -> list[BaseEvent]:
-        """The events for a tool call of the model, with its arguments."""
+        """Translate a ``ToolCallPart`` and its arguments into AG-UI tool-call lifecycle events."""
         arguments = call.args if isinstance(call.args, str) else json.dumps(call.args or {}, ensure_ascii=False)
         return [
             ToolCallStartEvent(tool_call_id=call.tool_call_id, tool_call_name=call.tool_name),
@@ -139,15 +135,13 @@ class AgUi:
         ]
 
     def result(self, call: str, content: str) -> list[BaseEvent]:
-        """The event for what a tool returned, or for why its call
-        failed."""
+        """Return a ``ToolCallResultEvent`` for a tool return value or failure message."""
         return [ToolCallResultEvent(message_id=self.identifier(), tool_call_id=call, content=content, role="tool")]
 
     def refused(self, why: str) -> list[BaseEvent]:
-        """The event for a decision that the engine did not accept, with
-        the text that the model was told."""
+        """Return a ``REFUSED`` custom event carrying the rejection feedback sent to the model."""
         return [CustomEvent(name=REFUSED, value={"why": why})]
 
     def identifier(self) -> str:
-        """A unique id for one text or one result."""
+        """Return a unique hex identifier for a message or tool result event."""
         return uuid.uuid4().hex

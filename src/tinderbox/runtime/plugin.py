@@ -1,5 +1,4 @@
-"""The runtime as plugins: the log, the state, the protocols, and an actor
-for a role.
+"""Firebox plugins for the runtime layer: log, state, protocols, actors, and trajectories.
 
     - id: log
       name: sqlite-log
@@ -20,21 +19,17 @@ for a role.
         role: Refund/support
         model: {url: http://127.0.0.1:9000/v1, name: the-model}
 
-``LogFile`` provides the log, and ``StateFile`` provides the state, where
-the host keeps the record of each role in each enactment.
-``StateInMemory`` keeps those records in the process instead.
-``ProtocolRuntime`` makes the host on the log and the state, provides
-``Runtime`` and ``Toolsets``, and runs the dispatcher as its task.  An
-actor plugin assigns one role its actor: ``FunctionRole``, ``AgentRole``
-and ``DecisionRole`` are actor plugins, each a subclass of ``RoleActor``,
-which is also the base class for another kind of actor.
-``TrajectoryFile`` keeps what the agents did in each turn, beside the
-log.
+`LogFile` provides the durable log, `StateFile` persists per-role enactment
+records on disk, and `StateInMemory` holds them in memory. `ProtocolRuntime`
+mounts the host on the log and state store, provides `Runtime` and `Toolsets`,
+and spawns the dispatcher task. Actor plugins (`FunctionRole`, `AgentRole`,
+`DecisionRole`) subclass `RoleActor` to bind a single role to an actor; custom
+actor plugins can subclass `RoleActor` as well. `TrajectoryFile` records
+per-turn agent activity alongside the log.
 
-An actor is made when every plugin is mounted (``Context.ready``), so an
-agent has the tools that each plugin offered to its role, whatever the
-order of the entries.  The dispatcher begins after that, with the actors
-that are there.
+Actors are initialized once all plugins are mounted (`Context.ready`), ensuring
+each agent receives every toolset offered to its role regardless of config entry
+order, after which the dispatcher starts with the registered actors.
 """
 
 from __future__ import annotations
@@ -75,13 +70,11 @@ logger = logging.getLogger(__name__)
 
 class LogFileConfig(PluginConfig):
     file: Path
-    """The SQLite file of the log.  The plugin creates the file when it
-    does not exist.  A relative path is resolved against the directory of
-    the deployment file."""
+    """Path to the SQLite log file (created if absent; relative paths resolve against the deployment file's directory)."""
 
 
 class LogFile(Plugin[LogFileConfig]):
-    """Provides the log of the deployment: one SQLite file."""
+    """Provides the deployment's `Log` backed by a SQLite file."""
 
     provides = (Log,)
 
@@ -100,22 +93,18 @@ class LogFile(Plugin[LogFileConfig]):
 
 class StateFileConfig(PluginConfig):
     file: Path
-    """The SQLite file of the state.  The plugin creates the file when it
-    does not exist, and the host then builds the file's rows from the
-    log.  A relative path is resolved against the directory of the
-    deployment file."""
+    """Path to the SQLite state file (created if absent, then populated by the host from the log; relative paths resolve against the deployment file's directory)."""
 
 
 class StateFile(Plugin[StateFileConfig]):
-    """Provides the host's state, the record of each role in each
-    enactment, in one SQLite file.  A host on this state reads from its log
-    only the entries that the log has got since the state was written.
+    """Provides a SQLite-backed `StateStore` persisting per-role enactment records.
 
-    The file can be deleted while the deployment does not run.  The next
-    start then rebuilds it from the log, which takes longer the longer the
-    log is.  When the runtime is mounted, the host raises
-    ``StateDoesNotFit`` for a file that is not the state of this log and
-    these protocols."""
+    On startup, the host replays only log entries received since the state was
+    last written. The file may be deleted while the deployment is stopped; the
+    next start rebuilds it by replaying the full log (taking longer as the log
+    grows). Mounting the runtime raises `StateDoesNotFit` if the file does not
+    match the configured log and protocols.
+    """
 
     provides = (StateStore,)
 
@@ -130,9 +119,11 @@ class StateFile(Plugin[StateFileConfig]):
 
 
 class StateInMemory(Plugin):
-    """Provides a state that is kept in the process.  The host reads its
-    log from the start each time it starts, and holds every record in
-    memory."""
+    """Provides an in-memory `StateStore`.
+
+    The host replays the log from offset 0 on every startup and holds all
+    enactment records in memory.
+    """
 
     provides = (StateStore,)
 
@@ -144,8 +135,7 @@ class StateInMemory(Plugin):
 
 
 class RetryConfig(PluginConfig):
-    """How a failed turn is asked again: the numeric settings of
-    ``RetryPolicy``."""
+    """Numeric retry settings forwarded to `RetryPolicy` for failed turns."""
 
     attempts: int = 5
     delay: float = 1.0
@@ -155,18 +145,16 @@ class RetryConfig(PluginConfig):
 
 class RuntimeConfig(PluginConfig):
     protocols: list[Path]
-    """The protocol documents, each a JSON file with a verdict that shows
-    the protocol safe."""
+    """Paths to protocol JSON documents, each containing a verifier verdict proving the protocol safe."""
     retry: RetryConfig = RetryConfig()
 
 
 class ProtocolRuntime(Plugin[RuntimeConfig]):
-    """Provides the runtime of the protocols, and runs it as the plugin's
-    task.
+    """Provides `Runtime` and `Toolsets`, and runs `Runtime.run` as a background task.
 
-    A subclass can override two steps: ``runtime`` makes the runtime,
-    which may be a subclass of ``Runtime``, and ``policy`` makes its retry
-    policy.
+    Subclass hooks:
+        - `runtime()`: construct the `Runtime` (or a subclass).
+        - `policy()`: build the `RetryPolicy`.
     """
 
     needs = (Log, StateStore)
@@ -181,12 +169,11 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
         ctx.spawn(runtime.run, stop=runtime.stop)
 
     def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
-        """The runtime of *protocols* on *log*, with its records in *state*."""
+        """Construct the `Runtime` for `protocols` on `log` backed by `state`."""
         return Runtime(log, protocols, state=state, policy=self.policy())
 
     def policy(self) -> RetryPolicy:
-        """The retry policy: which errors of an actor make a failed turn,
-        and how such a turn is asked again."""
+        """Build the `RetryPolicy` classifying actor errors and retry backoff."""
         return RetryPolicy(transient=TRANSIENT, permanent=PERMANENT, **self.config.retry.model_dump())
 
 
@@ -195,24 +182,23 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
 
 class RoleConfig(PluginConfig):
     role: str
-    """The role that the actor acts as, named with its protocol:
-    ``Refund/support``."""
+    """Protocol-qualified role name for this actor (e.g., `Refund/support`)."""
 
 
 class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
-    """Assigns one role its actor.  A kind of actor is a subclass that
-    overrides one step, ``actor``.
+    """Base plugin that binds a single protocol role to an actor.
 
-    The plugin assigns the actor to its role when the plugin is mounted,
-    and withdraws the actor when the plugin is unmounted, also while the
-    runtime runs.  A role that the runtime does not have, and a second
-    actor for a role, fail the mount.
+    Assigns the actor on mount and withdraws it on unmount, including while the
+    runtime is running. Mounting fails if the role is unknown or already has an
+    actor.
 
-    An error of the actor that the retry policy does not name is a fault
-    of this plugin and of no other plugin.  The runtime withdraws the
-    actor and keeps running, and the plugin's task ends with the error, so
-    the kernel marks this plugin as failed.  The turn is asked when the
-    role has an actor again.
+    Actor errors not covered by the retry policy fault only this plugin: the
+    runtime withdraws the actor and keeps running, while this plugin's watch
+    task fails so the kernel marks it failed. Pending turns are dispatched once
+    the role has an actor again.
+
+    Subclass hooks:
+        - `actor()`: construct and return the `Actor` for the role.
     """
 
     needs = (Runtime,)
@@ -234,19 +220,17 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
         ctx.spawn(watch)
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
-        """Make the actor of *role* of *protocol*."""
+        """Construct and return the `Actor` for `role` of `protocol`."""
         raise NotImplementedError(f"{type(self).__name__} makes no actor")
 
 
 class FunctionConfig(RoleConfig):
     function: str
-    """The function that acts as the role, as ``module:name``.  It takes a
-    turn and returns a transaction or ``None``, and it may be a coroutine
-    function."""
+    """Callable import path (`module:name`) acting as the role; accepts a turn, returns a transaction or `None`, and may be async."""
 
 
 class FunctionRole(RoleActor[FunctionConfig]):
-    """The deployment's own function acts as the role."""
+    """Binds a deployment-provided Python callable to act as the role."""
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         function = member(self.config.function)
@@ -256,22 +240,23 @@ class FunctionRole(RoleActor[FunctionConfig]):
 
 
 class ModelConfig(PluginConfig):
-    """A model at an endpoint."""
+    """Model endpoint configuration."""
 
     name: str
-    """The name of the model at the endpoint."""
+    """Model identifier at the endpoint."""
     url: str | None = None
-    """The endpoint's base URL, without ``/chat/completions`` or
-    ``/systemone``.  When it is not set, the provider's own endpoint is
-    used, from the environment."""
+    """Endpoint base URL (without `/chat/completions` or `/systemone`). If `None`, uses the provider's default endpoint from the environment."""
     key_env: str | None = None
-    """The environment variable that holds a key for the endpoint.  The
-    key itself is not in any file."""
+    """Name of the environment variable holding the endpoint API key (the key itself is never stored in config files)."""
 
     def key(self) -> str | None:
-        """The key, when ``key_env`` names a variable.  A variable that is
-        named and not set raises ``BadEntry``.  The key is not printed
-        anywhere."""
+        """Return the API key from `os.environ[key_env]`, or `None` if `key_env` is unset.
+
+        The key value is never printed or logged.
+
+        Raises:
+            BadEntry: If `key_env` is configured but not set in the environment.
+        """
         if self.key_env is None:
             return None
         if self.key_env not in os.environ:
@@ -280,37 +265,35 @@ class ModelConfig(PluginConfig):
 
 
 class ModelRoleConfig(RoleConfig):
-    """The settings that every actor driven by a model has."""
+    """Shared configuration for model-driven role actors."""
 
     model: ModelConfig
     brief: str = ""
-    """The deployment's own words to the model about its role."""
+    """Deployment-specific description of the role shown to the model."""
     instructions: dict[str, str] = {}
-    """Instructions by name: a message's instruction under the message's
-    name, and a value's instruction under ``Message.value`` or under the
-    value's name."""
+    """Per-message and per-field instructions keyed by message name, `Message.value`, or value name."""
     prompts: Path | None = None
-    """A folder of prompt templates that replace Tinderbox's own."""
+    """Directory of custom prompt templates overriding Tinderbox's defaults."""
     settings: dict[str, Any] = {}
-    """The settings sent with each request, as Pydantic AI's model
-    settings: ``temperature``, ``timeout``."""
+    """Per-request Pydantic AI model settings (e.g., `temperature`, `timeout`)."""
 
 
 class AgentConfig(ModelRoleConfig):
     limits: UsageLimits = UsageLimits(request_limit=8)
-    """The limits on the work of one turn, as Pydantic AI's
-    ``UsageLimits``: ``request_limit``, ``tool_calls_limit``."""
+    """Per-turn Pydantic AI `UsageLimits` (e.g., `request_limit`, `tool_calls_limit`)."""
     attempts: int = 3
-    """How many answers the model can give to the decision."""
+    """Maximum decision-validation attempts allowed to the model per turn."""
 
 
 class AgentRole(RoleActor[AgentConfig]):
-    """A language model acts as the role, in the agent harness.  The
-    agent's tools are the ones that are offered to its role when a turn
-    begins.
+    """Binds an LLM agent harness to act as the role.
 
-    A subclass can override two steps, ``model`` and ``prompts``, and can
-    set ``kind``, the class of the actor.
+    On each turn, the agent receives the toolsets currently offered to its role.
+
+    Subclass hooks:
+        - `model()`: configure the backing LLM.
+        - `prompts()`: load prompt templates.
+        - `kind`: class attribute selecting the `AgentActor` subclass.
     """
 
     needs = (Runtime, Toolsets)
@@ -334,33 +317,31 @@ class AgentRole(RoleActor[AgentConfig]):
         )
 
     def model(self) -> Model | str:
-        """The model: at an endpoint that speaks OpenAI's chat
-        completions API, or, when no endpoint is set, the model that
-        Pydantic AI knows by the name ``provider:model``."""
+        """Return an OpenAI-compatible `OpenAIChatModel` for `url`, or a Pydantic AI `provider:model` string if `url` is unset."""
         config = self.config.model
         if config.url is None:
             return config.name
         return OpenAIChatModel(config.name, provider=OpenAIProvider(base_url=config.url, api_key=config.key()))
 
     def prompts(self, root: Path) -> Prompts:
-        """The texts that the model is shown."""
+        """Load prompt templates from `prompts` (relative to `root`) or return defaults."""
         return Prompts(directory=root / self.config.prompts if self.config.prompts is not None else None)
 
 
 class DecisionConfig(ModelRoleConfig):
     ontology: Path | None = None
-    """A JSON file whose ``enumerations`` describe the values that the
-    model chooses among."""
+    """Path to a JSON file whose `enumerations` define the discrete values the model selects among."""
     threshold: float | None = None
-    """The probability, from 0 to 1, that a pick must have."""
+    """Minimum probability in `[0, 1]` required for a selected choice."""
 
 
 class DecisionRole(RoleActor[DecisionConfig]):
-    """A decision model acts as the role: it chooses the message, and it
-    chooses each value from an enumeration.
+    """Binds a decision model to act as the role, selecting messages and enumerated values.
 
-    A subclass can override two steps, ``model`` and ``prompts``, and can
-    set ``kind``, the class of the actor.
+    Subclass hooks:
+        - `model()`: configure the backing `DecisionModel`.
+        - `prompts()`: load prompt templates.
+        - `kind`: class attribute selecting the `DecisionActor` subclass.
     """
 
     kind: ClassVar[type[DecisionActor]] = DecisionActor
@@ -381,12 +362,12 @@ class DecisionRole(RoleActor[DecisionConfig]):
         )
 
     def model(self) -> DecisionModel:
-        """The model: at an endpoint that speaks ``/v1/systemone``."""
+        """Return a `SystemOneModel` targeting the `/v1/systemone` endpoint."""
         config = self.config.model
         return SystemOneModel(config.name, provider=SystemOneProvider(base_url=config.url, api_key=config.key()))
 
     def prompts(self, root: Path) -> Prompts:
-        """The texts that the model is shown."""
+        """Load prompt templates from `prompts` (relative to `root`) or return defaults."""
         return Prompts(directory=root / self.config.prompts if self.config.prompts is not None else None)
 
 
@@ -394,40 +375,33 @@ class DecisionRole(RoleActor[DecisionConfig]):
 
 
 class RetentionConfig(PluginConfig):
-    """How long a run is kept after it ended."""
+    """Retention policy for completed trajectory runs."""
 
     days: float | None = None
-    """The number of days.  When it is not set, a run is kept for ever
-    and nothing is removed."""
+    """Days to retain completed runs; if `None`, runs are retained indefinitely and never pruned."""
 
 
 class TrajectoryConfig(PluginConfig):
     file: Path
-    """The SQLite file of the trajectories.  The plugin creates the file
-    when it does not exist.  A relative path is resolved against the
-    directory of the deployment file."""
+    """Path to the SQLite trajectories file (created if absent; relative paths resolve against the deployment file's directory)."""
     roles: list[str] | None = None
-    """The roles whose turns are kept, each named with its protocol:
-    ``Refund/support``.  When it is not set, the turns of every role that
-    an agent acts as are kept."""
+    """Protocol-qualified role names to record (e.g., `Refund/support`); if `None`, records all agent-backed roles."""
     longest: int | None = None
-    """The largest number of characters of a tool's result that is kept.
-    When it is not set, the whole result is kept."""
+    """Maximum characters retained per tool result; if `None`, stores full results."""
     retention: RetentionConfig = RetentionConfig()
 
 
 class TrajectoryFile(Plugin[TrajectoryConfig]):
-    """Keeps what the agents of the runtime did in each turn, in one
-    SQLite file beside the log.  The log does not need this file and
-    cannot rebuild it (decision 0002).  The plugin provides the
-    ``Recorder``.
+    """Records agent trajectories per turn in a SQLite file alongside the log and provides `Recorder`.
 
-    When the plugin is mounted, it ends as cut off each run that a
-    process left open when it stopped.  The file can be deleted while the
-    deployment does not run.
+    The log does not depend on this file and cannot rebuild it (decision 0002).
+    On mount, marks any runs left open by a previous stopped process as cut off
+    and prunes expired runs. The file may be deleted while the deployment is
+    stopped.
 
-    A subclass can override two steps: ``store`` opens the file, and
-    ``recorder`` makes the object that keeps the events and reads them.
+    Subclass hooks:
+        - `store()`: open or create the backing `Trajectories` store.
+        - `recorder()`: construct the `Recorder`.
     """
 
     needs = (Runtime,)
@@ -447,15 +421,13 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
         ctx.on(AskEnded, recorder.ended)
 
     def store(self, path: Path) -> Trajectories:
-        """Open the trajectories in the file at *path*, and create the
-        file when it does not exist."""
+        """Open the SQLite trajectory store at `path`, creating it if it does not exist."""
         if path.exists():
             return SqliteTrajectories.open(path)
         logger.info("made the trajectories %s", path)
         return SqliteTrajectories.create(path)
 
     def recorder(self, runtime: Runtime, store: Trajectories) -> Recorder:
-        """Make the ``Recorder`` that keeps the events of this
-        deployment's agents, and reads them."""
+        """Construct the `Recorder` that persists and streams events for this deployment's agents."""
         days = self.config.retention.days
         return Recorder(runtime, store, roles=self.config.roles, longest=self.config.longest, keep=None if days is None else timedelta(days=days))

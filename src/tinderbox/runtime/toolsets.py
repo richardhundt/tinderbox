@@ -1,11 +1,11 @@
-"""The tools that are offered to the roles that agents act as.
+"""Registry of Pydantic AI toolsets offered to agent-backed roles.
 
     with toolsets.offer(["Refund/support"], KnowledgeTools(service)):
-        toolsets.of("Refund/support")          # [the knowledge tools]
+        toolsets.of("Refund/support")  # [KnowledgeTools(...)]
 
-Any component that has tools offers them to roles, and the agent of a
-role is made with what was offered to it.  So an agent does not name any
-tools, and a component that brings tools does not know any agent.
+Tool providers register toolsets against protocol-qualified role names, and each
+agent retrieves the toolsets offered to its role—decoupling agents from tool
+providers.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from tinderbox.runtime.runtime import Runtime
 
 
 class Toolsets:
-    """Pydantic AI toolsets, each offered to some roles of a runtime."""
+    """Registry mapping runtime roles to offered Pydantic AI toolsets."""
 
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
@@ -28,9 +28,14 @@ class Toolsets:
 
     @contextmanager
     def offer(self, roles: Iterable[str], toolset: AbstractToolset[TurnContext]) -> Iterator[None]:
-        """Offer *toolset* to each of *roles*, until the block is left.  A
-        role that the runtime does not have raises ``UnknownRole``, and
-        then the toolset is not offered to any role."""
+        """Offer `toolset` to each role in `roles` for the duration of the context manager.
+
+        Validates every role before mutating state.
+
+        Raises:
+            UnknownRole: If any role in `roles` is unknown to the runtime (no
+                role receives `toolset`).
+        """
         names = list(dict.fromkeys(roles))
         for name in names:
             self.runtime.role(name)
@@ -43,7 +48,10 @@ class Toolsets:
                 self._offered[name].remove(toolset)
 
     def of(self, role: str) -> list[AbstractToolset[TurnContext]]:
-        """The toolsets that are offered to *role* now, in the order of
-        the offers."""
+        """Return the toolsets currently offered to `role`, in offer order.
+
+        Raises:
+            UnknownRole: If `role` is unknown to the runtime.
+        """
         self.runtime.role(role)
         return list(self._offered.get(role, []))

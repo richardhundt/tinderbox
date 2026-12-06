@@ -1,13 +1,14 @@
-"""The log from a shell: one JSON value on each line, in and out.
+"""Command-line interface for ``tinderbox.log`` using newline-delimited JSON.
+
+Usage::
 
     python -m tinderbox.log create log.sqlite
     echo '{"a": 1}' | python -m tinderbox.log append log.sqlite    # prints 0
     python -m tinderbox.log read log.sqlite --from 0
     python -m tinderbox.log follow log.sqlite --from 0 --timeout 5
 
-The commands are Typer commands.  The log package itself imports only
-the standard library.  Only this module, which runs the log from a shell,
-imports Typer.
+Only this CLI module imports Typer; the core ``tinderbox.log`` package imports
+only the standard library.
 """
 
 from __future__ import annotations
@@ -25,8 +26,7 @@ from tinderbox.log.sqlite import NotALog, SqliteLog
 
 PROGRAM = "python -m tinderbox.log"
 ERRORS = (FileExistsError, FileNotFoundError, NotALog, ValueError)
-"""The errors that a command reports in one line on the standard error,
-before it exits with status 1."""
+"""Exception types reported as a single-line message on stderr with exit code 1."""
 
 app = typer.Typer(help="A durable list of JSON values.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -40,8 +40,7 @@ def _print(entries: Iterable[Entry]) -> None:
 
 
 def _to_the_end(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry]:
-    """Yield the entries from *start*: at most *limit* of them, or, when
-    *limit* is ``None``, each entry that the log has now."""
+    """Yield up to *limit* entries starting at *start*, or all existing entries if *limit* is ``None``."""
     left = log.end() - start if limit is None else limit
     while left > 0:
         entries = log.read(start, min(left, 100))
@@ -54,14 +53,13 @@ def _to_the_end(log: SqliteLog, start: int, limit: int | None) -> Iterable[Entry
 
 @app.command()
 def create(path: Where) -> None:
-    """Create a new, empty log."""
+    """Create a new empty log file."""
     SqliteLog.create(path).close()
 
 
 @app.command()
 def append(path: Where) -> None:
-    """Append each line of the standard input as an entry, and print the
-    entry's offset."""
+    """Append each non-blank JSON line from stdin and print its offset."""
     with SqliteLog.open(path) as log:
         for number, line in enumerate(sys.stdin, start=1):
             if line.strip() == "":
@@ -75,32 +73,32 @@ def append(path: Where) -> None:
 
 @app.command()
 def end(path: Where) -> None:
-    """Print the offset that the next entry gets."""
+    """Print the next offset to be assigned."""
     with SqliteLog.open(path) as log:
         print(log.end())
 
 
 @app.command()
 def read(path: Where, start: From = 0, limit: Annotated[int | None, typer.Option(help="At most this many; every entry when left out.")] = None) -> None:
-    """Print the entries from an offset."""
+    """Print entries starting from an offset."""
     with SqliteLog.open(path) as log:
         _print(_to_the_end(log, start, limit))
 
 
 @app.command()
 def follow(path: Where, start: From = 0, timeout: Annotated[float | None, typer.Option(help="End after this many seconds with no entry.")] = None) -> None:
-    """Print the entries from an offset, and then each entry that is added
-    later."""
+    """Print entries from an offset and stream newly appended entries."""
     with SqliteLog.open(path) as log:
         _print(following(log, start, timeout=timeout))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command and return the exit status that the shell gets.
+    """Run the CLI with *arguments* and return a shell exit code.
 
-    The status is 0 on success.  It is 1 when the command fails, and the
-    error is printed in one line on the standard error.  It is 2, with
-    Typer's own message, when the command line is malformed."""
+    Returns:
+        ``0`` on success, ``1`` on handled command errors (printed as a single
+        line to stderr), or ``2`` on malformed arguments (with Typer's usage error).
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

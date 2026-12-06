@@ -1,26 +1,26 @@
-"""The gate: the scopes of each role.
+"""Role-based scope authorization (`Gate`).
 
     gate = Gate(SqliteGrantStore.create("grants.sqlite"), nouns=["Order", "Customer"])
-    await gate.load(refund)                                  # the roles of a protocol
+    await gate.load(refund)                                  # register protocol roles
 
-    await gate.grant("Refund/support", "Order:read")        # a role of a protocol, by its protocol's name
-    await gate.grant("loader", "*:write")                    # a name outside any protocol
+    await gate.grant("Refund/support", "Order:read")         # protocol role (Protocol/role)
+    await gate.grant("loader", "*:write")                    # deployment-defined role
     scopes = await gate.scopes("Refund/support")
     scopes.allows("read", "Order")                           # True
 
-A scope is ``noun:verb``: a noun that the gate was given, and ``read`` or
-``write``.  A role is a role of a protocol.  The gate does not know a
-principal: an outer layer decides who plays a role before the gate is
-involved, and then asks the gate for the role's scopes.  The gate does not
-know what its scopes guard either: ``tinderbox.service`` puts it in front
-of a knowledge base.  It is not a general system of access rules.
+A scope has the form `noun:verb`, where `noun` is a registered noun (or `*`)
+and `verb` is `read`, `write`, or `*`. `Gate` has no concept of principals—an
+outer layer authenticates the caller and resolves their role before consulting
+the gate. It is also agnostic to what its scopes protect (`tinderbox.service`
+places it in front of a knowledge base) and is intentionally not a general
+access-control engine.
 
-``GrantStore`` is the port of the gate's store, and ``SqliteGrantStore`` is
-the first store, in a file of its own.  ``docs/gate.md`` has the rules, the
-choices and the limits.
+`GrantStore` defines the storage protocol, with `SqliteGrantStore` as the
+built-in SQLite backend. See `docs/gate.md` for rules, design choices, and
+limits.
 
-This piece imports flint-lang, for the roles of a protocol.  It does not
-import any other piece.
+Layer boundary: standalone piece. Imports `flint-lang` (for protocol role
+definitions) and no other `tinderbox` piece.
 """
 
 from tinderbox.gate.gate import GRANTS, Gate, UnknownNoun, UnknownRole

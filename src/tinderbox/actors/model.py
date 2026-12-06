@@ -1,6 +1,4 @@
-"""What the actors that a model drives have in common: the turn as a
-prompt shows it, and the errors that such an actor raises when its turn
-failed."""
+"""Shared turn representation, base class, and error taxonomy for model-driven actors."""
 
 from __future__ import annotations
 
@@ -19,9 +17,14 @@ from tinderbox.actors.turns import Turn, kind
 
 @dataclass(frozen=True)
 class Supply:
-    """A value that a message asks its sender to supply: its name, a few
-    words on what it accepts, the deployment's instruction for it, and its
-    JSON Schema as flint-lang publishes it."""
+    """Outgoing parameter that a message sender must supply.
+
+    Attributes:
+        name: Parameter name.
+        kind: Human- and model-readable type summary.
+        instruction: Optional deployment instruction for this parameter.
+        schema: JSON Schema published by flint-lang for this parameter.
+    """
 
     name: str
     kind: str
@@ -31,37 +34,53 @@ class Supply:
 
 @dataclass(frozen=True)
 class Offer:
-    """A message that the role can send now, as a prompt shows it."""
+    """Message template available to a role in a turn, formatted for prompts.
+
+    Attributes:
+        label: Unique identifier among the turn's offers (message name, with
+            a ``_<n>`` suffix when multiple templates share a message name).
+        message: Protocol message name.
+        instruction: Optional deployment instruction for this message.
+        copy: Fixed fields to echo in the transaction (``protocol``, ``message``, ``keys``).
+        reads: Read-only ``in`` parameter values visible to the sender.
+        supplies: Outgoing parameters the sender must provide.
+    """
 
     label: str
-    """A name that is unique among the turn's offers: the name of the
-    message, with a number appended when two templates are of the same
-    message."""
+    """Unique identifier among the turn's offers (message name, suffixed with ``_<n>`` on duplicates)."""
     message: str
     instruction: str | None
     copy: dict[str, Any]
-    """What the answer copies: the protocol, the message and its keys."""
+    """Fixed transaction header fields: ``protocol``, ``message``, and ``keys``."""
     reads: dict[str, Any]
     supplies: list[Supply]
 
 
 @dataclass(frozen=True)
 class TurnContext:
-    """What a prompt and a tool can read of a turn.  It is the ``deps`` of
-    each run of the turn."""
+    """Read-only turn context passed as Pydantic AI ``deps`` to prompts and tools.
+
+    Attributes:
+        protocol: Flint protocol definition for the enactment.
+        turn: Validated ``Turn`` payload.
+        brief: Deployment-supplied role brief.
+        offers: One ``Offer`` per turn template, in template order.
+        tools: Whether the role has any tools in this turn.
+        toolsets: Toolsets offered to the role for this turn.
+    """
 
     protocol: Protocol
     turn: Turn
     brief: str
     offers: list[Offer]
-    """One offer for each template of the turn, in the same order."""
+    """One ``Offer`` per turn template, in the same order."""
     tools: bool
     """Whether the role has tools in this turn."""
     toolsets: tuple[Any, ...] = ()
-    """The toolsets that the role is offered in this turn."""
+    """Toolsets offered to the role in this turn."""
 
     def variables(self) -> dict[str, Any]:
-        """The names that a template can use, with their values."""
+        """Return the template variable mapping exposed to Jinja prompt templates."""
         return {
             "role": self.turn["role"],
             "protocol": self.protocol.name,
@@ -73,10 +92,14 @@ class TurnContext:
 
 
 class NoMessage(Exception):
-    """A language model did not give a message that its role can send now.
-    Either the actor refused its answers to the decision as many times as
-    the actor allows, or the model did something else that a model must
-    not do."""
+    """Raised when an LLM fails to produce an accepted message for its role.
+
+    Occurs either after exhausting all decision retry attempts or on other
+    invalid model behavior (``UnexpectedModelBehavior``).
+
+    Attributes:
+        role: Name of the role that failed to produce a message.
+    """
 
     def __init__(self, role: str, why: str) -> None:
         self.role = role
@@ -84,9 +107,14 @@ class NoMessage(Exception):
 
 
 class Undecided(Exception):
-    """A decision model did not give a message that its role can send now:
-    an answer does not fit its question, or the engine does not accept the
-    transaction that the answers add up to."""
+    """Raised when a decision model fails to produce an accepted message.
+
+    Occurs when an answer does not fit its question or the engine rejects
+    the assembled transaction.
+
+    Attributes:
+        role: Name of the role that remained undecided.
+    """
 
     def __init__(self, role: str, why: str) -> None:
         self.role = role
@@ -94,9 +122,13 @@ class Undecided(Exception):
 
 
 class Unsure(Undecided):
-    """A decision model picked an answer whose probability is below the
-    threshold that the deployment set.  ``question`` names the question,
-    and ``probabilities`` has the probabilities that the model gave."""
+    """Raised when a decision model's chosen answer falls below ``threshold``.
+
+    Attributes:
+        role: Name of the role (inherited from ``Undecided``).
+        question: Name of the question whose confidence was too low.
+        probabilities: Probability distribution returned by the model for ``question``.
+    """
 
     def __init__(self, role: str, question: str, probability: float, threshold: float, probabilities: Mapping[str, float]) -> None:
         self.question = question
@@ -105,29 +137,35 @@ class Unsure(Undecided):
 
 
 TRANSIENT: tuple[type[Exception], ...] = (NoMessage, UsageLimitExceeded, ModelAPIError)
-"""The errors of an actor that a model drives after which another ask can
-succeed: a language model gave no message, a limit stopped the model
-before it had read anything, or the endpoint did not answer as it should.
-The first two are transient too, because a language model does not give
-the same answer twice."""
+"""Model-actor exceptions where retrying the dispatch may succeed.
+
+Covers an LLM returning no valid message, a usage limit halting the run before
+any output, and transient API errors. The first two are transient because LLM
+outputs are non-deterministic.
+"""
 
 PERMANENT: tuple[type[Exception], ...] = (ModelRequestRejectedError, ModelQuotaExceededError, Undecided)
-"""The errors after which another ask cannot succeed until somebody
-changes something: the endpoint refused the request (the key, the name of
-the model, the size of the context, the schema), a quota is spent, or a
-decision model is undecided, which it will be again for the same state.
-The first two are subclasses of ``ModelAPIError``, so a policy checks the
-permanent classes first."""
+"""Model-actor exceptions that will not succeed on retry without intervention.
+
+Covers rejected requests (invalid credentials, model name, context length, or
+schema), exhausted quotas, and an undecided decision model (deterministic for
+a given state). Because ``ModelRequestRejectedError`` and
+``ModelQuotaExceededError`` subclass ``ModelAPIError``, retry policies must
+check ``PERMANENT`` before ``TRANSIENT``.
+"""
 
 
 class ModelActor:
-    """The base of an actor that a model drives.
+    """Base class for model-driven actors.
 
-    *brief* is the deployment's own text to the model about its role.
-    *instructions* maps a message's name to the deployment's instruction
-    for that message, as the head of a protocol document has them.  It maps
-    ``Message.value``, or the name of the value, to the instruction for a
-    value.  *prompts* holds the texts that the model is shown.
+    Args:
+        protocol: Flint protocol definition for the enactment.
+        brief: Deployment-specific description of the role shown to the model.
+        instructions: Optional mapping of message names to message instructions
+            (as in a protocol document header), and of ``Message.value`` or
+            ``value`` names to parameter instructions.
+        prompts: ``Prompts`` instance supplying the Jinja templates shown to
+            the model (defaults to ``Prompts()``).
     """
 
     has_tools = False
@@ -141,8 +179,7 @@ class ModelActor:
         self.schemas = Schemas(protocol)
 
     def context(self, turn: Turn) -> TurnContext:
-        """The ``TurnContext`` of *turn*, which the prompts and the tools
-        read."""
+        """Build the ``TurnContext`` for ``turn`` consumed by prompts and tools."""
         names = [template["message"] for template in turn["templates"]]
         offers: list[Offer] = []
         for number, template in enumerate(turn["templates"], start=1):

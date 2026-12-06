@@ -1,4 +1,4 @@
-"""Trajectories in one SQLite file."""
+"""SQLite implementation of the `Trajectories` storage port."""
 
 from __future__ import annotations
 
@@ -17,11 +17,10 @@ from ag_ui.core import BaseEvent, RunErrorEvent, RunFinishedEvent, RunStartedEve
 from tinderbox.trajectory.port import CUT, Kept, Run, TurnName
 
 APPLICATION_ID = 0x54524A59
-"""The ``application_id`` that marks a SQLite file as trajectories of this
-package: the letters TRJY."""
+"""SQLite `application_id` magic number identifying trajectory files (`"TRJY"`)."""
 
 FORM = 1
-"""The format version of the file, stored as its ``user_version``."""
+"""Schema format version stored in SQLite `user_version`."""
 
 _SCHEMA = (
     # AUTOINCREMENT: a number is never given twice, so a place and a run stay what they named after a prune.
@@ -40,8 +39,7 @@ _EVENTS = "SELECT event.place, event.run, event.at, run.protocol, run.role, run.
 
 
 class NotTrajectories(Exception):
-    """Raised when a file is not trajectories of this package, or when it
-    has a different format version."""
+    """Raised when a file is not a valid trajectory store or has an unsupported format version."""
 
 
 def _json(event: BaseEvent) -> dict[str, Any]:
@@ -49,8 +47,11 @@ def _json(event: BaseEvent) -> dict[str, Any]:
 
 
 class SqliteTrajectories:
-    """Trajectories in one SQLite file.  ``create`` creates a new file, and
-    ``open`` opens an existing one.  One process writes to the file."""
+    """SQLite-backed `Trajectories` store persisted in a single file.
+
+    Use `create()` to initialize a new file and `open()` for an existing one.
+    Assumes a single writer process.
+    """
 
     def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
         self._connection = connection
@@ -59,8 +60,11 @@ class SqliteTrajectories:
 
     @classmethod
     def create(cls, path: str | os.PathLike[str]) -> Self:
-        """Create new, empty trajectories at *path*.  Raise
-        ``FileExistsError`` when a file already exists at *path*."""
+        """Create a new, empty trajectory store at `path`.
+
+        Raises:
+            FileExistsError: If a file already exists at `path`.
+        """
         where = Path(path)
         with open(where, "x"):
             pass
@@ -75,9 +79,13 @@ class SqliteTrajectories:
 
     @classmethod
     def open(cls, path: str | os.PathLike[str]) -> Self:
-        """Open the trajectories at *path*.  Raise ``FileNotFoundError``
-        when there is no file at *path*, and ``NotTrajectories`` when the
-        file is something else."""
+        """Open an existing trajectory store at `path`.
+
+        Raises:
+            FileNotFoundError: If no file exists at `path`.
+            NotTrajectories: If the file is not a valid trajectory store or has
+                an unsupported format version.
+        """
         where = Path(path)
         if not where.is_file():
             raise FileNotFoundError(f"no trajectories at {where}")
@@ -194,7 +202,7 @@ class SqliteTrajectories:
     # -- the file ----------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close the file.  The store cannot be used after this call."""
+        """Close the SQLite connection; the store cannot be used afterward."""
         with self._lock:
             self._connection.close()
 
@@ -206,8 +214,10 @@ class SqliteTrajectories:
 
 
 class _Written:
-    """One transaction: the writes in the block are committed together, or
-    rolled back together when the block raises."""
+    """Context manager wrapping a SQLite `BEGIN IMMEDIATE` write transaction.
+
+    Commits on normal exit and rolls back if the block raises.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

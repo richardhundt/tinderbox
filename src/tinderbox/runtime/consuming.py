@@ -1,22 +1,20 @@
-"""A consumer of the runtime's log, as an operator sees it.
+"""Operator-facing port and types for log consumers.
 
     with runtime.attach("bridge", bridge):
-        operator = runtime.operating("operator")
-        await operator.consumers()              # how far each has come, and what it set aside
-        await operator.retry("bridge")          # try what is set aside again
-        await operator.rewind("bridge", 0)      # apply the log again from an offset
+        operator = runtime.operating(scopes)
+        await operator.consumers()          # progress and set-aside entries per consumer
+        await operator.retry("bridge")      # retry set-aside entries
+        await operator.rewind("bridge", 0)  # replay the log from an offset
 
-A consumer reads the log by offset and builds something from it.  The
-bridge, which writes the facts of each message to the knowledge base, is
-a consumer.  A consumer keeps its own place, in the store where it keeps
-what it builds.  The log does not know its consumers: a consumer does not
-commit an offset to the log, and there are no consumer groups.  The word
-is Kafka's, for a reader that is assigned the log and seeks to an offset
-that it stored itself.
+A consumer reads the log by offset and maintains a derived view (for example,
+the bridge projecting message facts into the knowledge base). Each consumer
+persists its own cursor alongside its output. The log tracks neither consumer
+offsets nor consumer groups—following Kafka's model of a manually assigned
+reader seeking to a client-stored offset.
 
-The runtime knows a consumer by a name and by this port, and does not
-call the consumer on its own: the port is for the operator.  The dispatcher does not
-wait for a consumer (``docs/contributing/decisions/0001``).
+The runtime registers consumers by name solely to expose this port to
+operators; it does not drive consumers itself, and the dispatcher never waits
+on a consumer (`docs/contributing/decisions/0001`).
 """
 
 from __future__ import annotations
@@ -26,8 +24,7 @@ from typing import Protocol, TypedDict
 
 
 class Aside(Protocol):
-    """An entry that a consumer could not apply: the entry's offset in the
-    log, the name of the error's class, and the error's message."""
+    """A log entry that a consumer failed to apply: offset, exception class name, and error message."""
 
     @property
     def offset(self) -> int: ...
@@ -38,9 +35,7 @@ class Aside(Protocol):
 
 
 class Place(Protocol):
-    """How far a consumer has come: the offset of the entry that the
-    consumer applies next, and each entry before that offset that is set
-    aside."""
+    """Consumer progress snapshot: next offset to apply and any earlier set-aside entries."""
 
     @property
     def offset(self) -> int: ...
@@ -49,34 +44,35 @@ class Place(Protocol):
 
 
 class Consumer(Protocol):
-    """The methods of a consumer of the log that an operator calls."""
+    """Operator-facing protocol implemented by log consumers."""
 
     async def position(self) -> Place:
-        """How far the consumer has come, as the consumer stores it."""
+        """Return the consumer's persisted progress."""
         ...
 
     async def retry(self) -> list[int]:
-        """Try each entry that is set aside again, and return the offsets
-        of the entries that are applied now."""
+        """Retry all set-aside entries and return the offsets that succeeded."""
         ...
 
     async def rewind(self, offset: int = 0) -> None:
-        """Go back to *offset* and apply each entry from there on again.
-        An offset that the log does not have raises ``ValueError``."""
+        """Rewind to `offset` and re-apply all entries from there onward.
+
+        Raises:
+            ValueError: If `offset` is out of range for the log.
+        """
         ...
 
 
 class UnknownConsumer(LookupError):
-    """No consumer of that name is attached to the runtime."""
+    """Raised when no consumer with the requested name is attached to the runtime."""
 
 
 class TwoConsumers(ValueError):
-    """A second consumer was attached under a name that another consumer
-    has already."""
+    """Raised when attaching a second consumer under a name already in use."""
 
 
 class SetAside(TypedDict):
-    """An entry that is set aside, as an operator sees it."""
+    """Operator view of a single set-aside log entry."""
 
     offset: int
     error: str
@@ -84,27 +80,25 @@ class SetAside(TypedDict):
 
 
 class Consuming(TypedDict):
-    """A consumer as an operator sees it."""
+    """Operator view of an attached log consumer."""
 
     name: str
     offset: int
-    """The offset of the entry that the consumer applies next."""
+    """Offset of the next log entry the consumer will apply."""
     end: int
-    """The end of the log.  The consumer has applied every entry when its
-    offset equals ``end``."""
+    """Current end offset of the log; the consumer is caught up when `offset == end`."""
     set_aside: list[SetAside]
 
 
 class Retried(TypedDict):
-    """The result of a retry."""
+    """Result of retrying a consumer's set-aside entries."""
 
     applied: list[int]
-    """The offsets of the entries that are applied now."""
+    """Offsets of entries that succeeded on retry."""
     set_aside: list[SetAside]
-    """The entries that stay set aside, each with what its error said in
-    this retry."""
+    """Entries still set aside, updated with the error details from this retry."""
 
 
 def set_aside(place: Place) -> list[SetAside]:
-    """The entries that *place* has set aside, as an operator sees them."""
+    """Convert `place.set_aside` into operator-facing `SetAside` dicts."""
     return [{"offset": one.offset, "error": one.error, "why": one.why} for one in place.set_aside]

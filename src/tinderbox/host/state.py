@@ -1,21 +1,22 @@
-"""The state of a host: the record of each role in each enactment, kept
-where it can be read by its key.
+"""Keyed read-model state store indexing per-role enactment records beside the log.
 
-The log is the source of truth, and it is ordered by time.  A caller asks
-a host about one enactment: "what can support send in R-17 now?".  So
-beside the log the host keeps a row for each role in each enactment, with
-that role's record, and the offset of the log that the rows are as of.
-The rows are a read model.  The host writes them after the entry that
-changed them, and it rebuilds a lost state from the log.
+The log is the time-ordered source of truth, whereas callers query the host by
+enactment (for example, "what can ``support`` send in ``R-17`` now?"). Beside
+the log, the host maintains one ``Row`` per ``(protocol, role, enactment)``
+together with a ``Mark`` recording the log offset folded into the store. Rows
+are written after the log entries that produced them and can be rebuilt from
+the log if lost.
+
+Example::
 
     state = SqliteState.create("desk.state")
     host = Host(log, roles, state)
 
-The port is ``StateStore``.  ``MemoryState`` keeps the rows in the process,
-so a host on it reads its log from the start each time.  ``SqliteState``
-keeps them in a file, so a host on it reads only what the log has got
-since.  The rules that each store follows are in ``docs/host.md``, and
-``tests/host/state_rules.py`` tests a store against them.
+The storage port is ``StateStore``. ``MemoryState`` stores rows in memory so a
+host replays its log from offset 0 on each startup; ``SqliteState`` persists
+them to a SQLite file so startup replays only entries received since the saved
+mark. Contract rules are specified in ``docs/host.md`` and verified by
+``tests/host/state_rules.py``.
 """
 
 from __future__ import annotations
@@ -31,14 +32,16 @@ from tinderbox.host.entries import Parked
 
 @dataclass(frozen=True)
 class Row:
-    """The state of one role in one enactment.
+    """Materialized state of a single role in a single enactment.
 
-    ``enactment`` names the enactment as the host does: the canonical JSON
-    of the value of each entry key.  ``record`` is flint-lang's record of
-    the role, whole.  ``open`` says whether the role can send in the
-    enactment now, as the engine decided when the row was written.
-    ``parked`` is the turn that is parked, and ``parked_at`` is the offset
-    of its entry in the log.
+    Attributes:
+        protocol: Protocol content hash.
+        role: Role name.
+        enactment: Canonical JSON bytes of the enactment's entry-key values.
+        record: Complete ``flint-lang`` record for the role.
+        open: Whether the role had at least one enabled message when written.
+        parked: Parked turn metadata if currently parked, else ``None``.
+        parked_at: Log offset of the parking entry if parked, else ``None``.
     """
 
     protocol: str
@@ -56,21 +59,19 @@ class Row:
 
 @dataclass(frozen=True)
 class Mark:
-    """What the rows are as of.
+    """Checkpoint describing the exact log position represented by the stored rows.
 
-    ``offset`` is the offset of the next entry of the log, which the rows
-    do not have yet.  ``digest`` is a digest of the entry before that
-    offset, or ``None`` at the start of a log.  The host uses it to check
-    that a state belongs to this log and not to another.  ``roles`` names
-    the roles that the host takes, because the rows of a host with other
-    roles are not the rows of this one.
-
-    ``delivered`` is the offset below which each message that a role of
-    the host sent was offered to its receiver, when that receiver is a
-    role of the host too.  It equals ``offset`` unless the host stopped
-    between a send and its delivery, or in the middle of its start.  The
-    next start then offers the sends from ``delivered`` on again, and a
-    receiver that already has a message returns ``duplicate``.
+    Attributes:
+        offset: Next log offset not yet folded into the store.
+        digest: SHA-256 digest of the entry at ``offset - 1``, or ``None`` at
+            offset 0. Used to verify that the state belongs to this log.
+        roles: Canonical JSON representation of the host's ``(protocol, role)``
+            set; prevents reusing state across hosts with different roles.
+        delivered: Offset below which all local-to-local sends have been offered
+            to their receiver. Equals ``offset`` unless the host stopped between
+            a send and its local delivery (or mid-startup), in which case startup
+            re-offers sends from ``delivered`` onward (already-delivered messages
+            return ``"duplicate"``).
     """
 
     offset: int
@@ -80,59 +81,59 @@ class Mark:
 
 
 class StateDoesNotFit(Exception):
-    """The state does not belong to this log and these roles.  It is of
-    other roles, it is ahead of the log, or the entry before its mark is a
-    different entry.
+    """Raised when a state store does not match this host's log or role set.
 
-    The host raises this error and does not rebuild the state.  A state
-    that is ahead of its log means that the log lost entries, and the log
-    is the source of truth, so a host that quietly rebuilt the state would
-    hide the loss.  An operator who knows that the state is the wrong one
-    deletes it, and the next start rebuilds it from the log."""
+    Raised if the stored roles differ, the state's offset is ahead of the log,
+    or the digest of the entry before its mark does not match. The host refuses
+    to rebuild automatically because a state ahead of its log indicates log
+    loss; an operator who knows the state file is stale can delete it so the
+    next startup rebuilds from the log.
+    """
 
 
 class StateStore(Port):
-    """Rows by their key, and the mark that they are as of."""
+    """Storage protocol for keyed enactment rows and their log checkpoint ``Mark``."""
 
     def mark(self) -> Mark | None:
-        """What the rows are as of; ``None`` for a store that was never
-        written (STATE-4)."""
+        """Return the stored ``Mark``, or ``None`` if the store has never been written (STATE-4)."""
         ...
 
     def get(self, protocol: str, role: str, enactment: bytes) -> Row | None:
-        """The row of *role* in *enactment*, as it was last written
-        (STATE-1)."""
+        """Return the latest ``Row`` for *role* in *enactment*, or ``None`` if absent (STATE-1)."""
         ...
 
     def rows(self, protocol: str, role: str) -> list[Row]:
-        """Every row of *role*, in the order in which the enactments
-        began here (STATE-2).  It reads them all."""
+        """Return all rows for *role* in enactment creation order (STATE-2).
+
+        Reads every row for the role.
+        """
         ...
 
     def open_rows(self, protocol: str, role: str) -> list[Row]:
-        """The rows of *role* in which it can send now, in the same order
-        (STATE-2).  It does not read any other row."""
+        """Return rows for *role* where ``open`` is ``True``, in enactment creation order (STATE-2).
+
+        Must not scan closed rows.
+        """
         ...
 
     def parked(self) -> list[Row]:
-        """The rows with a parked turn, in the order of ``parked_at``
-        (STATE-2)."""
+        """Return all rows with a parked turn, ordered by ``parked_at`` (STATE-2)."""
         ...
 
     def write(self, rows: Sequence[Row], mark: Mark) -> None:
-        """Replace the row with the same key by each of *rows*, and the
-        mark by *mark*.  The store writes all of it, or none of it
-        (STATE-3)."""
+        """Atomically upsert *rows* by key and replace the stored mark with *mark* (STATE-3)."""
         ...
 
     def close(self) -> None:
-        """Close what the store holds open."""
+        """Release any resources held by the store."""
         ...
 
 
 class MemoryState:
-    """Keeps the rows in the memory of the process, and nowhere else.  A
-    host on a new ``MemoryState`` reads its log from the start."""
+    """In-memory ``StateStore`` implementation.
+
+    A host initialized with a fresh ``MemoryState`` replays its log from offset 0.
+    """
 
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str, bytes], Row] = {}

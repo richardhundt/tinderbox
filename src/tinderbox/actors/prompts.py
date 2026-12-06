@@ -1,16 +1,15 @@
-"""The texts that a language model is shown.
+"""Jinja prompt templates for LLM- and decision-model-backed actors.
 
-Each text is a Jinja template, and ``Prompts`` has a method of the same
-name that renders it.  A deployment changes a text in one of three ways,
-without editing Tinderbox's source:
+Each prompt is a Jinja template paired with a same-named method on ``Prompts``.
+Deployments can override any template without modifying Tinderbox source::
 
-    Prompts(templates={"decide": "Decide now. ..."})     # the text of a template
-    Prompts(directory="deploy/prompts")                   # a folder with decide.jinja in it
-    class Ours(Prompts): ...                              # a method that does something else
+    Prompts(templates={"decide": "Decide now. ..."})  # inline template string
+    Prompts(directory="deploy/prompts")               # directory containing decide.jinja
+    class CustomPrompts(Prompts): ...                 # method override
 
-When a deployment does not replace a template, ``Prompts`` uses the one
-in ``templates/`` beside this file.  ``TurnContext.variables`` lists the
-names that a template can use.
+Any template not overridden falls back to the defaults in ``templates/``
+adjacent to this module. See ``TurnContext.variables`` for the variables
+available in templates.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ if TYPE_CHECKING:
     from tinderbox.actors.model import Offer, Supply, TurnContext
 
 DEFAULTS = Path(__file__).parent / "templates"
-"""The folder of Tinderbox's own templates."""
+"""Directory containing Tinderbox's built-in Jinja prompt templates."""
 
 
 def _json(value: Any) -> str:
@@ -34,12 +33,23 @@ def _json(value: Any) -> str:
 
 
 class Prompts:
-    """The texts of one deployment.  When a template uses a name that the
-    context does not have, rendering raises an error instead of producing
-    an empty text."""
+    """Renders Jinja prompt templates for a deployment.
+
+    Uses ``StrictUndefined`` so referencing an unknown variable raises a Jinja
+    error instead of silently rendering an empty string.
+
+    Args:
+        directory: Optional directory containing ``<name>.jinja`` overrides.
+        templates: Optional mapping of template names (from ``NAMES``) to
+            inline Jinja template strings. Takes precedence over ``directory``.
+
+    Raises:
+        ValueError: If ``templates`` contains an unknown template name or
+            ``directory`` does not exist.
+    """
 
     NAMES = ("instructions", "turn", "work", "decide", "closed", "refused", "state", "choose", "value")
-    """The names of the templates; each one is the file ``<name>.jinja``."""
+    """Supported template names, each corresponding to a ``<name>.jinja`` file."""
 
     def __init__(self, *, directory: str | Path | None = None, templates: Mapping[str, str] | None = None) -> None:
         unknown = sorted(set(templates or {}) - set(self.NAMES))
@@ -57,46 +67,46 @@ class Prompts:
         self.environment.filters["json"] = _json
 
     def render(self, name: str, context: TurnContext, **more: Any) -> str:
-        """The template *name*, rendered for *context*."""
+        """Render template ``name`` with ``context.variables()`` and any extra keyword variables."""
         return self.environment.get_template(f"{name}.jinja").render(**context.variables(), **more).strip()
 
     def instructions(self, context: TurnContext) -> str:
-        """The system instructions: the model's role, the deployment's
-        brief, and how a turn goes.  They are sent with each request of the
-        turn."""
+        """Render the system instructions (role, brief, and turn rules) sent with every request."""
         return self.render("instructions", context)
 
     def turn(self, context: TurnContext) -> str:
-        """The record of the role, and each message that it can send."""
+        """Render the role's record and available message offers."""
         return self.render("turn", context)
 
     def work(self, context: TurnContext) -> str:
-        """The prompt that starts the work, after the turn's prompt."""
+        """Render the prompt that initiates the work stage after the turn prompt."""
         return self.render("work", context)
 
     def decide(self, context: TurnContext) -> str:
-        """The prompt that asks the model for the decision."""
+        """Render the prompt requesting the final message decision."""
         return self.render("decide", context)
 
     def closed(self, context: TurnContext) -> str:
-        """What the model is told when it calls a tool while it decides."""
+        """Render the retry message returned if the model calls a tool during the decision stage."""
         return self.render("closed", context)
 
     def refused(self, context: TurnContext, why: str) -> str:
-        """What the model is told when its answer is refused."""
+        """Render the retry feedback explaining why the model's candidate decision was rejected."""
         return self.render("refused", context, why=why)
 
     # -- for a decision model ----------------------------------------------------------
 
     def state(self, context: TurnContext) -> str:
-        """What a decision model judges: the role, the brief and the record."""
+        """Render the state summary (role, brief, and record) evaluated by a decision model."""
         return self.render("state", context)
 
     def choose(self, context: TurnContext) -> str:
-        """The question of which message the role sends."""
+        """Render the decision-model question asking which message the role should send."""
         return self.render("choose", context)
 
     def value(self, context: TurnContext, offer: Offer, supply: Supply) -> str:
-        """The question for one value that a message supplies.  The
-        template can also use ``offer`` and ``supply``."""
+        """Render the decision-model question for a single ``supply`` parameter.
+
+        Exposes ``offer`` and ``supply`` as additional template variables.
+        """
         return self.render("value", context, offer=offer, supply=supply)

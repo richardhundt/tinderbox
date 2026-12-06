@@ -1,11 +1,9 @@
-"""A grant store in one SQLite file.
+"""SQLite implementation of `GrantStore` backed by a single database file.
 
-Two tables: ``grants``, each row a role and a scope, and ``roles``, each
-row a protocol and one of its roles.
-
-The file belongs to this store alone.  ``create`` marks the file as a
-grant store, and ``open`` raises ``NotAGrantStore`` for a file that is not
-marked.
+Uses two `WITHOUT ROWID` tables: `grants(role, scope)` and
+`roles(protocol, role)`. The file belongs exclusively to this store; `create`
+stamps `PRAGMA application_id` and `PRAGMA user_version`, and `open` raises
+`NotAGrantStore` if either does not match.
 """
 
 from __future__ import annotations
@@ -18,12 +16,10 @@ from types import TracebackType
 from typing import Self
 
 APPLICATION_ID = 0x544B4754
-"""The SQLite ``application_id`` that marks a file as a Tinderbox grant
-store ("TKGT")."""
+"""SQLite `application_id` identifying a Tinderbox grant store (ASCII `TKGT`)."""
 
 FORM = 2
-"""The form of the tables.  ``open`` raises ``NotAGrantStore`` for a file
-of another form."""
+"""Schema version stored in SQLite `user_version`; `open` rejects mismatches."""
 
 _TABLES = (
     "CREATE TABLE grants (role TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (role, scope)) WITHOUT ROWID",
@@ -32,13 +28,15 @@ _TABLES = (
 
 
 class NotAGrantStore(Exception):
-    """Raised when the file is not a Tinderbox grant store, or when it has
-    another form."""
+    """Raised when a file is not a valid Tinderbox grant store or has an incompatible schema version."""
 
 
 class SqliteGrantStore:
-    """A grant store in the SQLite file at a path.  ``create`` creates the
-    file, and ``open`` opens a file that ``create`` created."""
+    """Thread-safe SQLite-backed `GrantStore`.
+
+    Use `create` to initialize a new WAL-mode database file and `open` to load
+    an existing one.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

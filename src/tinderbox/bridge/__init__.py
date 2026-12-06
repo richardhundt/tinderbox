@@ -1,25 +1,26 @@
-"""The bridge: it writes the facts of the messages in a log to a
-knowledge base.
+"""Host-log-to-knowledge-base bridge.
+
+Projects facts from sent protocol messages in a host log into a knowledge base:
 
     bridge = Bridge(log, knowledge, [refund], Facts.of({"Refund": {"RequestReturn": [...]}}))
     await bridge.run()
 
-The bridge follows the host's log.  For each message that was sent, it
-writes the facts that the deployment names for that message.  The
-bridge's position in the log is a mark in the knowledge base, which the
-bridge writes in the same step as the facts.  The bridge sets aside an
-entry that it cannot apply, and tries that entry again later.
+The bridge tails the host log and writes the deployment-declared facts for each
+sent message. It persists its log position as a mark in the knowledge base within
+the same transaction as the facts, keeping cursor and data consistent. Entries
+that fail to apply are set aside and retried later.
 
-The plugin ``bridge`` writes through the gate of the knowledge service, as
-a role of its own.
+The ``bridge`` plugin writes through the knowledge service gate under its own
+configured role.
 
-This package is a surface, as the tools are.  It connects the runtime's
-log to the knowledge service, and it does not decide anything itself.  The
-deployment says which facts a message makes, and the knowledge service
-decides whether they are written.  The package imports the two services,
-the kernel, and the data forms of the pieces.  No other package imports
-it.  ``docs/bridge.md`` has the
-rules, the choices and the limits.
+Architecture:
+    Surface package (alongside tools). Connects the runtime log to the knowledge
+    service without making policy decisions itself: the deployment declares which
+    facts a message produces, and the knowledge service enforces schema and access
+    control. Imports the two services, the kernel, and piece data models; no other
+    package imports it.
+
+See ``docs/bridge.md`` for rules, design decisions, and limits.
 """
 
 from tinderbox.bridge.bridge import IDLE, MARK, NOT_APPLIED, Bridge, MarkDoesNotFit, Position, SetAside, digest

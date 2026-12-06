@@ -1,20 +1,20 @@
-"""Which facts a message makes, as a deployment declares them, by protocol
-and by message.
+"""Declarative message-to-fact mappings, keyed by protocol and message name.
+
+Example deployment declaration::
 
     Refund:
       RequestReturn:
         - entity: Return
-          id: returnId                               # the identity, from a parameter of the message
-          set: {order: orderId, item: item}          # a property, from a parameter
+          id: returnId                               # entity identity from a message parameter
+          set: {order: orderId, item: item}          # properties mapped from message parameters
         - link: of_order
           from: {Return: returnId}
           to: {Order: orderId}
 
-A value is always a parameter of the message, never a constant.  A message
-binds each of its parameters once in an enactment, so a fact that is
-written twice, or late, is the same fact.  That is why the bridge can
-apply an entry more than once, and can apply an entry after a later
-entry.
+Every value is sourced from a message parameter, never a literal constant.
+Because a message binds each parameter once per enactment, re-applying or
+late-applying a fact produces the identical result. This idempotency allows the
+bridge to safely retry entries out of order or more than once.
 """
 
 from __future__ import annotations
@@ -30,38 +30,37 @@ from tinderbox.knowledge import Change, Join, Merge, Ontology, Ref
 
 
 class BadFacts(ValueError):
-    """The facts that a deployment declares for a message do not fit its
-    protocols or its ontology."""
+    """Raised when declared message facts do not conform to the protocols or ontology."""
 
 
 class EntityFact(BaseModel):
-    """An entity that a message creates or adds to.  The entity is created
-    when it does not exist, and each property under ``set`` gets the value
-    of its parameter."""
+    """Fact that creates or updates an entity from a message's parameters.
+
+    Creates the entity if it does not exist and assigns each property in ``set``
+    from the corresponding message parameter.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     entity: str
-    """The type of the entity."""
+    """Target entity type label."""
     id: str
-    """The parameter whose value is the entity's identity."""
+    """Message parameter supplying the entity's identity value."""
     set: dict[str, str] = {}
-    """For each property of the entity, the parameter whose value the
-    property gets."""
+    """Mapping from entity property name to message parameter name."""
 
 
 class LinkFact(BaseModel):
-    """A link that a message makes between two entities that already
-    exist."""
+    """Fact that creates a directed link between two existing entities."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     link: str
-    """The type of the relationship."""
+    """Relationship type name."""
     source: dict[str, str] = Field(alias="from")
-    """One entity: its type, and the parameter whose value is its
-    identity."""
+    """Single-entry ``{entity_type: parameter_name}`` mapping for the source entity (alias ``from``)."""
     target: dict[str, str] = Field(alias="to")
+    """Single-entry ``{entity_type: parameter_name}`` mapping for the target entity (alias ``to``)."""
 
     @model_validator(mode="after")
     def one_at_each_end(self) -> LinkFact:
@@ -71,8 +70,7 @@ class LinkFact(BaseModel):
         return self
 
     def ends(self) -> tuple[tuple[str, str], tuple[str, str]]:
-        """Return the source and the target, each as a type and a
-        parameter."""
+        """Return ``((source_type, source_param), (target_type, target_param))``."""
         return next(iter(self.source.items())), next(iter(self.target.items()))
 
 
@@ -80,8 +78,7 @@ Fact = EntityFact | LinkFact
 
 
 class Facts(BaseModel):
-    """The facts that each message makes, by protocol name and by message
-    name."""
+    """Message-to-fact declarations keyed by protocol name and message name."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -89,17 +86,21 @@ class Facts(BaseModel):
 
     @classmethod
     def of(cls, given: Mapping[str, Any]) -> Facts:
-        """Return the facts in *given*, a mapping in the form that a
-        deployment file uses."""
+        """Validate and construct ``Facts`` from *given* in deployment-file mapping format."""
         return cls.model_validate({"by_protocol": given})
 
     def of_message(self, protocol: str, message: str) -> list[Fact]:
+        """Return the declared facts for *message* in *protocol*, or an empty list."""
         return self.by_protocol.get(protocol, {}).get(message, [])
 
     def check(self, protocols: Iterable[Protocol], ontology: Ontology) -> None:
-        """Raise ``BadFacts`` unless each named protocol, message and
-        parameter exists, and the ontology has each named entity type,
-        property and relationship."""
+        """Validate all fact declarations against *protocols* and *ontology*.
+
+        Raises:
+            BadFacts: If any referenced protocol, message, bound parameter, entity
+                type, property, or relationship is missing or invalid (including
+                assigning the identity property inside ``set``).
+        """
         known = {protocol.name: protocol for protocol in protocols}
         for name, by_message in self.by_protocol.items():
             if name not in known:
@@ -143,8 +144,7 @@ class Facts(BaseModel):
             raise BadFacts(f"{where}: no relationship '{fact.link}' joins a {source} to a {target}")
 
     def changes(self, protocol: str, message: str, values: Mapping[str, Any], ontology: Ontology) -> list[Change]:
-        """Return the changes that *message* of *protocol* makes, with
-        *values* for its parameters."""
+        """Build knowledge base ``Change`` operations for *message* of *protocol* using parameter *values*."""
         made: list[Change] = []
         for fact in self.of_message(protocol, message):
             if isinstance(fact, EntityFact):

@@ -1,22 +1,21 @@
-"""The events that a runtime fires (``firebox.Events``).
+"""Runtime event types emitted on `firebox.Events`.
 
-    events.on(TurnParked, tell)                 # told of each turn that is parked
-    events.on(AgentEvent, recorder.heard)       # told of each thing that an agent does
-    events.on(AskEnded, recorder.ended)         # told what came of each ask
-    events.on(Asking, around)                   # around each ask of an actor
-    events.on(ModelRequesting, around)          # around each request of an agent to its model
-    events.on(ToolCalling, around)              # around each tool that an agent calls
+    events.on(TurnParked, tell)            # notified when a turn is parked
+    events.on(AgentEvent, recorder.heard)  # notified of each agent activity event
+    events.on(AskEnded, recorder.ended)    # notified of each dispatch outcome
+    events.on(Asking, around)              # waterfall around each actor dispatch
+    events.on(ModelRequesting, around)     # waterfall around each agent LLM request
+    events.on(ToolCalling, around)         # waterfall around each agent tool execution
 
-The first three are ``Told`` events, and no part of the runtime waits for
-an answer from their listeners.  The last three are waterfalls
-(``Around``): a listener wraps the ask of an actor, a request of an agent
-to its model, or a tool that an agent calls.  Tinderbox does not have such
-a listener of its own.  A listener that does not call ``next``, or that
-returns something else, changes what the protocol's roles do, and is
-responsible for that change (``PRINCIPLES.md``, 13).
+The first three are `Told` notifications: the runtime expects no return value
+from their listeners. The last three are `Around` waterfalls wrapping an actor
+dispatch, an agent's LLM request, or a tool call. Tinderbox registers no
+built-in waterfall listeners; any listener that skips `next` or alters the
+return value changes protocol behavior and is responsible for that change
+(`PRINCIPLES.md`, 13).
 
-``FiresEvents`` fires the last two from inside Pydantic AI.  It is a
-Pydantic AI capability, which the plugin ``agent`` passes to the actor.
+`FiresEvents` is the Pydantic AI capability passed by the `agent` plugin to emit
+`ModelRequesting` and `ToolCalling` from inside Pydantic AI.
 """
 
 from __future__ import annotations
@@ -38,20 +37,23 @@ from firebox import Around, Events, Told
 
 @dataclass(frozen=True)
 class TurnParked(Told):
-    """A turn was parked, and the runtime does not ask it again until
-    somebody acts on it.  The runtime fires this event when the turn is
-    parked, and again when a run begins on a log in which the turn is
-    parked.  It is fired with ``parallel``, and an error that a listener
-    raises ends the run."""
+    """Notification emitted when a turn is parked and awaits operator release.
+
+    Fired both when a turn is parked and on startup for turns already parked in
+    the log. Dispatched via `parallel`; exceptions raised by listeners terminate
+    `Runtime.run`.
+    """
 
     parked: Parked
 
 
 @dataclass(frozen=True)
 class AgentEvent(Told):
-    """Something that an agent did in a turn: *event* is one AG-UI event,
-    as JSON.  It is fired with ``parallel``.  An error that a listener
-    raises is written to the program's log and does not fail the turn."""
+    """Notification carrying a single JSON-serialized AG-UI `event` emitted by an agent in `turn`.
+
+    Dispatched via `parallel`; listener exceptions are logged to the application
+    logger and do not fail the turn.
+    """
 
     turn: Turn
     event: Mapping[str, Any]
@@ -59,18 +61,21 @@ class AgentEvent(Told):
 
 @dataclass(frozen=True)
 class AskEnded(Told):
-    """The result of an ask, of an agent or of any other actor.  It is
-    fired with ``parallel``, and an error that a listener raises is
-    written to the program's log."""
+    """Notification carrying the `Asked` outcome of any actor dispatch (agent or otherwise).
+
+    Dispatched via `parallel`; listener exceptions are logged to the application
+    logger.
+    """
 
     asked: Asked
 
 
 @dataclass(frozen=True)
 class Asking(Around[Any]):
-    """An actor is about to be asked for *turn*, as the role *role*,
-    named with its protocol.  It is fired as a waterfall around the ask:
-    ``next`` returns what the actor returns, a transaction or ``None``."""
+    """Waterfall fired around an actor dispatch for protocol-qualified `role` and `turn`.
+
+    Calling `next` invokes the actor and returns a transaction or `None`.
+    """
 
     role: str
     turn: Turn
@@ -78,12 +83,13 @@ class Asking(Around[Any]):
 
 @dataclass(frozen=True)
 class ModelRequesting(Around[ModelResponse]):
-    """An agent is about to send a request to its model, in *turn*.
-    *request* is Pydantic AI's request context: the conversation, the
-    settings, and what the answer is held to.  It is fired as a waterfall
-    around the request: ``next`` returns the model's response.  A listener
-    that does not call ``next`` answers in the model's place, with a
-    ``ModelResponse``."""
+    """Waterfall fired around an agent's LLM request during `turn`.
+
+    `request` is Pydantic AI's `ModelRequestContext` (conversation, settings,
+    and output constraints). Calling `next` sends the request and returns the
+    `ModelResponse`; omitting `next` substitutes a `ModelResponse` in place of
+    the model.
+    """
 
     turn: Turn
     request: ModelRequestContext
@@ -91,12 +97,12 @@ class ModelRequesting(Around[ModelResponse]):
 
 @dataclass(frozen=True)
 class ToolCalling(Around[Any]):
-    """An agent is about to run the tool *tool* in *turn*, with
-    *arguments* as the tool's schema validated them.  *call* is the id of
-    the call.  It is fired as a waterfall around the tool: ``next``
-    returns the tool's result.  A listener that does not call ``next``
-    answers in the tool's place, and the model receives what the listener
-    returns."""
+    """Waterfall fired around an agent executing `tool` during `turn`.
+
+    `arguments` holds the schema-validated tool arguments and `call` is the
+    tool call ID. Calling `next` executes the tool and returns its result;
+    omitting `next` returns the listener's value directly to the model.
+    """
 
     turn: Turn
     tool: str
@@ -106,9 +112,10 @@ class ToolCalling(Around[Any]):
 
 @dataclass
 class FiresEvents(AbstractCapability[TurnContext]):
-    """A capability of Pydantic AI that fires ``ModelRequesting`` and
-    ``ToolCalling`` on *events*, each as a waterfall around what Pydantic
-    AI would do.  With no listener it does not change anything."""
+    """Pydantic AI capability emitting `ModelRequesting` and `ToolCalling` waterfalls on `events`.
+
+    Acts as a no-op pass-through when no listeners are registered.
+    """
 
     events: Events
 

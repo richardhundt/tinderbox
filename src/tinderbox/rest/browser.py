@@ -1,29 +1,28 @@
-"""The app for a page in a browser: which origins may call the app, and a
-session in a cookie.
+"""Browser client support: CORS origin allowlists and HttpOnly cookie sessions.
+
+Plugin configuration example::
 
     - id: cors
       name: cors
       config:
-        origins: ["http://localhost:5173"]     # the pages that may call the app from another origin
+        origins: ["http://localhost:5173"]     # allowed cross-origin browser frontends
     - id: session
-      name: session                            # POST /session, DELETE /session, and the cookie
+      name: session                            # POST /session, DELETE /session, and cookie auth
 
-A page signs in at ``POST /session`` and receives the token of ``POST
-/token`` in a cookie that the page cannot read.  The browser then sends the
-cookie with each request, including the request of an ``EventSource``,
-which cannot send a header.  A request with an ``Authorization`` header is
-signed by the header, as before.
+A browser frontend signs in at ``POST /session`` and receives the bearer token
+in an ``HttpOnly`` cookie inaccessible to JavaScript. The browser attaches the
+cookie automatically to subsequent requests—including ``EventSource`` streams,
+which cannot send custom headers. Requests with an ``Authorization`` header
+continue to authenticate via that header.
 
-A browser sends a cookie with a request from any page, whoever wrote the
-page.  So the app accepts a write that carries the cookie only from a page
-of the app's own origin or of an origin that the deployment names
-(``Sessions.trusted``).  This is the only refusal that the surface makes
-itself rather than a service, because it concerns an HTTP header, and no
-service knows about cookies.
+Because browsers attach cookies to cross-site requests, cookie-authenticated
+writes are accepted only from the app's own origin or from origins configured
+in ``Origins`` (``Sessions.trusted``). This CSRF check is the only refusal
+enforced by the HTTP surface itself, as backend services have no knowledge of
+cookies or HTTP headers.
 
-This module does not define any route.  The module ``session`` has the two
-routes, ``deps`` reads a request's token through this module, and
-``plugin`` has the two plugins.
+Routes live in ``session``, token extraction runs through ``deps``, and the
+``cors`` and ``session`` plugins are defined in ``plugin``.
 """
 
 from collections.abc import Iterable
@@ -35,30 +34,41 @@ from starlette.responses import Response
 from tinderbox.identity import Token
 
 COOKIE = "tinderbox_session"
-"""The name of a session's cookie.  A browser keeps cookies by host and not
-by port, so two deployments on one host must use two names."""
+"""Default session cookie name.
+
+Browsers scope cookies by host rather than port, so multiple deployments on
+the same host must configure distinct cookie names.
+"""
 
 READS = frozenset({"GET", "HEAD", "OPTIONS"})
-"""The methods that do not change anything.  The app does not check which
-page sent a request with one of these methods, because another origin's
-page cannot read the response."""
+"""Safe HTTP methods exempt from cross-site origin checks.
+
+Cross-origin pages cannot read responses to these methods without CORS
+permission.
+"""
 
 
 class NotAnOrigin(ValueError):
-    """The text that was named is not an origin, which is a scheme, a host
-    and a port."""
+    """Raised when a configured origin is not a bare ``scheme://host[:port]``."""
 
 
 class CrossSite(PermissionError):
-    """A write came with the cookie of a session from a page of an origin
-    that the app does not trust."""
+    """Raised when a cookie-authenticated write arrives from an untrusted origin."""
 
 
 def origin(text: str) -> str:
-    """Return *text* as an origin, in the form in which a browser sends
-    one: ``http://localhost:5173``.  Raise ``NotAnOrigin`` for a path, a
-    ``*`` or a text without a scheme, because a browser's ``Origin`` is
-    never equal to one of them."""
+    """Validate and normalize an origin string to browser ``Origin`` format.
+
+    Args:
+        text: Candidate origin such as ``http://localhost:5173``.
+
+    Returns:
+        Normalized lowercase ``scheme://netloc`` string.
+
+    Raises:
+        NotAnOrigin: If ``text`` lacks an ``http``/``https`` scheme or host,
+            contains a wildcard ``*``, or includes a path, query, or fragment.
+    """
     parts = urlsplit(text)
     if parts.scheme not in ("http", "https") or parts.netloc == "" or parts.path or parts.query or parts.fragment or "*" in text:
         raise NotAnOrigin(f"'{text}' is not an origin: an origin is a scheme, a host and a port and nothing after, as 'http://localhost:5173' is")
@@ -66,9 +76,13 @@ def origin(text: str) -> str:
 
 
 class Origins:
-    """The origins, besides the app's own, whose pages may call the app
-    from a browser.  The plugin ``cors`` shares the origins in its settings
-    with the app."""
+    """Allowlist of cross-origin browser frontends permitted to call the app.
+
+    Populated and shared on app state by the ``cors`` plugin.
+
+    Args:
+        origins: Iterable of origin strings validated via :func:`origin`.
+    """
 
     def __init__(self, origins: Iterable[str]) -> None:
         self.origins = tuple(origin(one) for one in origins)
@@ -78,20 +92,32 @@ class Origins:
 
 
 class Sessions:
-    """A browser's session: a principal's token in a cookie.
+    """Browser session cookie manager storing a principal's bearer token.
 
-    A subclass can override a step.  ``trusted`` decides whether a write
-    may come by cookie from the page that sent it, and ``keep`` writes the
-    cookie.
+    Args:
+        cookie: Cookie name used for storing the session token.
+
+    Subclass hooks:
+        * :meth:`trusted`: Override to customize CSRF origin verification.
+        * :meth:`keep`: Override to customize cookie attributes when signing in.
     """
 
     def __init__(self, cookie: str = COOKIE) -> None:
         self.cookie = cookie
 
     def token(self, request: Request) -> str | None:
-        """Return the token in the cookie of *request*, or ``None`` when the
-        request has no cookie.  Raise ``CrossSite`` for a write from a page
-        that is not trusted."""
+        """Extract the session token from ``request``'s cookies, if present.
+
+        Args:
+            request: Incoming HTTP request.
+
+        Returns:
+            The token string, or ``None`` if the session cookie is absent.
+
+        Raises:
+            CrossSite: If ``request`` is a state-changing method from an
+                untrusted origin.
+        """
         kept = request.cookies.get(self.cookie)
         if kept is None:
             return None
@@ -99,21 +125,24 @@ class Sessions:
         return kept
 
     def check(self, request: Request) -> None:
-        """Raise ``CrossSite`` for a write that came from a page that is
-        not trusted."""
+        """Verify that a state-changing request originates from a trusted site.
+
+        Raises:
+            CrossSite: If ``request.method`` is not in ``READS`` and
+                :meth:`trusted` returns ``False``.
+        """
         if request.method not in READS and not self.trusted(request):
             raise CrossSite(f"a {request.method} with the cookie of a session came from a page of {request.headers.get('origin') or 'another site'}, which this deployment does not name")
 
     def trusted(self, request: Request) -> bool:
-        """Return whether *request* came from a page of the app's own
-        origin, from a page of an origin that the deployment names, or from
-        no page at all.
+        """Return whether ``request`` comes from a trusted origin or non-browser client.
 
-        A browser states where a request comes from in ``Sec-Fetch-Site``.
-        An older browser states it in ``Origin``, which this method compares
-        with ``Host``.  A request with neither header was not sent by a
-        browser, so only the request's own program chose to send the
-        cookie."""
+        Checks the configured ``Origins`` allowlist first, then
+        ``Sec-Fetch-Site`` (accepting ``same-origin`` and ``none``), and falls
+        back to comparing ``Origin``'s host against ``Host`` for older browsers.
+        Requests lacking both ``Sec-Fetch-Site`` and ``Origin`` are treated as
+        non-browser clients and allowed.
+        """
         said = request.headers.get("origin")
         named = request.app.state.services.get(Origins)
         if said is not None and named is not None and said in named:
@@ -126,12 +155,12 @@ class Sessions:
         return True
 
     def keep(self, response: Response, request: Request, token: Token, now: float) -> None:
-        """Write the cookie of *token* into *response*.  A page cannot
-        read the cookie, another site's page does not send it, and it
-        expires when the token does.  When *request* came over HTTPS, the
-        browser sends the cookie only over HTTPS.  The cookie's path is the
-        path that the app is served under, so a browser sends it to this
-        app and not to any app beside it."""
+        """Set the ``HttpOnly``, ``SameSite=strict`` session cookie on ``response``.
+
+        Sets ``max_age`` from ``token.expires - now``, marks the cookie
+        ``Secure`` if ``request`` arrived over HTTPS, and scopes ``path`` to
+        the app's mount path so sibling mounted apps do not receive it.
+        """
         response.set_cookie(
             self.cookie,
             token.text,
@@ -143,12 +172,10 @@ class Sessions:
         )
 
     def forget(self, response: Response, request: Request) -> None:
-        """Make the browser drop the cookie."""
+        """Instruct the browser to delete the session cookie."""
         response.delete_cookie(self.cookie, path=self.path(request), httponly=True, samesite="strict", secure=request.url.scheme == "https")
 
     @staticmethod
     def path(request: Request) -> str:
-        """Return the path that the app of *request* is served under:
-        ``/`` for the app at the top, and ``/acme`` for an app that is
-        mounted at ``/acme``."""
+        """Return the app's mount path for cookie scoping (``/`` at root, or e.g. ``/acme``)."""
         return request.scope.get("root_path") or "/"

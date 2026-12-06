@@ -1,13 +1,10 @@
-"""The port of a principal store: the calls that an identity makes on the
-database under it.
+"""Storage protocol (`PrincipalStore`) for `Identity`.
 
-A store keeps two things, each as text: principals with the hash of
-their key, and the roles that each principal may act in.  A store never
-sees a key, does not keep any token, and does not interpret a role.
-
-A store's methods are not coroutines, so an identity calls them in a
-worker thread.  Each store has a database of its own, which no other
-piece opens.
+Persists principal key hashes and role bindings as strings. The store never
+sees plaintext keys, stores no tokens, and treats roles as opaque strings. All
+methods are synchronous and invoked by `Identity` off the event loop in a
+worker thread (`asyncio.to_thread`). Each store owns an exclusive database file
+that no other piece opens.
 """
 
 from __future__ import annotations
@@ -16,40 +13,38 @@ from typing import Protocol
 
 
 class PrincipalStore(Protocol):
-    """The methods that every principal store provides.
-    ``tests/identity/principal_rules.py`` has the rules that each
-    implementation is tested against."""
+    """Persistence protocol for principals, key hashes, and role bindings.
+
+    Implementations must satisfy the contract suite in
+    `tests/identity/principal_rules.py`.
+    """
 
     def put(self, name: str, key: str) -> None:
-        """Store the principal *name* with *key*, the hash of its key.  When
-        the principal already exists, replace its hash."""
+        """Store `name` with its key hash `key`, replacing the hash if `name` already exists."""
         ...
 
     def key(self, name: str) -> str | None:
-        """Return the hash of the key of *name*, or ``None`` when there is no
-        such principal."""
+        """Return the stored key hash for `name`, or `None` if `name` does not exist."""
         ...
 
     def remove(self, name: str) -> None:
-        """Remove the principal and each of its roles."""
+        """Delete principal `name` and all of its role bindings."""
         ...
 
     def principals(self) -> list[str]:
-        """Return the name of each principal, in order."""
+        """Return all principal names, sorted lexicographically."""
         ...
 
     def bind(self, name: str, role: str) -> None:
-        """Record that *name* may act as *role*.  Binding the same role again
-        does not add a second binding."""
+        """Bind `name` to `role` (idempotent)."""
         ...
 
     def unbind(self, name: str, role: str) -> None:
-        """Remove the record that *name* may act as *role*.  Removing a
-        binding that does not exist is not an error."""
+        """Remove `role` from `name`; a no-op if the binding does not exist."""
         ...
 
     def roles(self, name: str) -> list[str]:
-        """Return the roles that *name* may act in, in order."""
+        """Return all roles bound to `name`, sorted lexicographically."""
         ...
 
     def close(self) -> None: ...

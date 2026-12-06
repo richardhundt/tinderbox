@@ -1,17 +1,15 @@
-"""The state of a host in one SQLite file.
+"""SQLite-backed ``StateStore`` persisting host read-model state in a single file.
 
-The table ``row`` has a row for each role in an enactment: its record as
-JSON, whether the role can send now, and its parked turn.  The table
-``mark`` has the single mark that the rows are as of.  A write of rows and
-the mark is one transaction.
+Table ``row`` stores one row per ``(protocol, role, enactment)`` with its JSON
+record, ``open`` flag, and parked turn metadata; table ``mark`` stores the
+single ``Mark`` row. Each ``write()`` commits rows and mark in one transaction.
 
-The store does not sync the file at each write.  It does not need to,
-because the log is synced, and a state that is behind its log is caught
-up from the log.  A state cannot be ahead of a log that is synced.
+Runs with ``PRAGMA synchronous = NORMAL`` rather than full fsync: because the
+log is fsynced and authoritative, any lost tail writes are replayed on startup,
+and the state can never outrun the durable log.
 
-The file belongs to this store alone.  ``create`` marks the file with
-``APPLICATION_ID``, and ``open`` raises ``NotAState`` for a file that
-does not have that mark.
+Files are tagged with ``APPLICATION_ID`` and ``FORM``; ``open()`` raises
+``NotAState`` if a file does not match both.
 """
 
 from __future__ import annotations
@@ -27,11 +25,10 @@ from typing import Any, Self
 from tinderbox.host.state import Mark, Row
 
 APPLICATION_ID = 0x544B5354
-"""Marks a file as the state of a host of Tinderbox ("TKST")."""
+"""SQLite ``application_id`` identifying a Tinderbox host state file (ASCII ``"TKST"``)."""
 
 FORM = 1
-"""The form of the tables.  ``open`` raises ``NotAState`` for a file of
-another form."""
+"""Schema format version stored in SQLite ``user_version``; ``open()`` raises ``NotAState`` on mismatch."""
 
 _TABLES = (
     # ``began`` keeps the order in which the enactments began here; a row that is written again keeps its own.
@@ -46,18 +43,19 @@ _TABLES = (
 _COLUMNS = "protocol, role, enactment, record, open, parked, parked_at"
 
 _NOT_SYNCED = "PRAGMA synchronous = NORMAL"
-"""The log is the durable store, so a state that loses its last writes
-is caught up from the log."""
+"""Relaxed sync pragma safe because the durable log can replay any lost state writes."""
 
 
 class NotAState(Exception):
-    """The file is not the state of a host of Tinderbox, or it is of
-    another form."""
+    """Raised when a file is not a Tinderbox host state database or has an unsupported format version."""
 
 
 class SqliteState:
-    """The state of a host in the SQLite file at a path.  ``create`` makes
-    the file, and ``open`` opens a file that ``create`` made."""
+    """SQLite-backed ``StateStore`` persisted in a single file.
+
+    Use ``SqliteState.create`` to create a new state file and
+    ``SqliteState.open`` to open an existing one.
+    """
 
     def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
         self._connection = connection

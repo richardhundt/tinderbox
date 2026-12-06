@@ -1,28 +1,24 @@
-"""The feed, which passes the entries of the runtime's log, as they are
-added, to many readers at once.
+"""Multi-reader fan-out stream over the runtime's log.
 
     feed = Feed(runtime)
-    task = asyncio.create_task(feed.run())             # one task waits on the log for every reader
-    start = feed.start("latest")                       # or "earliest", or an offset
-    async for kept in feed.follow(start, runtime.watching("operator").shows):
-        ...                                            # each entry that the reader may see, once, in order
+    task = asyncio.create_task(feed.run())  # single task awaits log growth for all readers
+    start = feed.start("latest")            # or "earliest", or a specific offset
+    async for kept in feed.follow(start, runtime.watching(role, scopes).shows):
+        ...                                 # each visible entry, once, in order
 
-A reader names the offset that it starts at and keeps its own place.
-Neither the feed nor the log keeps a reader's place.  A reader that was
-away comes back with the offset after the last entry that it had, and
-does not miss anything.  A reader that starts at ``latest`` every time
-misses the entries that were added while it was away.
+Readers supply their starting offset and track their own cursor; neither the
+feed nor the log persists reader positions. A reconnecting reader resumes from
+the offset after its last received entry without missing anything, whereas
+starting at `latest` skips entries appended while disconnected.
 
-Reading the log does not block, so each reader reads the log itself, from
-its own offset.  Waiting for an entry that is not in the log yet does
-block.  Every reader that waits is at the end of the log, whatever offset
-it began at, so one task waits there and wakes all the waiting readers.
-The feed does not keep anything for a reader between two reads, so a slow
-reader slows only itself.
+Because log reads are non-blocking, each follower reads directly from its own
+offset. Only waiting at the tail of the log blocks, so one shared task waits at
+the tail and wakes all waiting followers on growth. No per-reader state is
+buffered between reads, so a slow follower affects only itself.
 
-The runtime decides which reader may see which entry
-(``Runtime.watching``).  The feed belongs to a service, so it does not
-know HTTP.  ``tinderbox.rest`` sends the feed as server-sent events.
+Entry visibility is controlled by `Runtime.watching`. As a service-layer
+component, `Feed` has no HTTP knowledge; `tinderbox.rest` exposes it as
+server-sent events.
 """
 
 from __future__ import annotations
@@ -37,27 +33,26 @@ if TYPE_CHECKING:
     from tinderbox.runtime.runtime import Runtime
 
 IDLE = 0.5
-"""How long the feed waits for an entry, in seconds, before it checks
-whether it was stopped."""
+"""Seconds `Feed.run` waits for log growth before re-checking for shutdown."""
 
 BATCH = 100
-"""How many entries a reader reads at a time."""
+"""Maximum log entries fetched per batch by a follower."""
 
 EARLIEST = "earliest"
 LATEST = "latest"
 
 
 def everything(kept: Entry) -> bool:
-    """Show every entry: the default of ``Feed.follow``."""
+    """Default visibility predicate for `Feed.follow` that admits every entry."""
     return True
 
 
 class Feed:
-    """The log of *runtime*, followed by many readers.
+    """Fan-out stream over `runtime.log` supporting multiple concurrent followers.
 
-    ``run`` is the one task that waits on the log, and each call of
-    ``follow`` is a reader.  When the feed does not run, a reader gets the
-    entries that the log has and then waits until the feed runs.
+    `run` is the single task waiting on log growth; each `follow` call is an
+    independent follower. If `run` is not active, a follower drains existing
+    entries and blocks until `run` starts.
     """
 
     def __init__(self, runtime: Runtime, *, idle: float = IDLE, batch: int = BATCH) -> None:
@@ -72,11 +67,14 @@ class Feed:
     # -- where a reader starts ---------------------------------------------------------
 
     def start(self, given: str | int) -> int:
-        """The offset that *given* names: an offset of the log, as an
-        integer or a string of digits; ``earliest``, the start of the log;
-        or ``latest``, the log's current end, so that the reader reads only
-        the entries that are added from now on.  An offset that the log
-        does not have raises ``ValueError``."""
+        """Resolve `given` to a starting log offset.
+
+        Accepts an integer offset, a decimal digit string, `"earliest"` (0), or
+        `"latest"` (the current log end, reading only future appends).
+
+        Raises:
+            ValueError: If `given` is invalid or outside `[0, log.end()]`.
+        """
         if given == EARLIEST:
             return 0
         end = self.log.end()
@@ -91,11 +89,12 @@ class Feed:
         return given
 
     def after(self, last: str) -> int:
-        """The offset at which a returning reader continues: the offset
-        after *last*, which is the offset of the last entry that the reader
-        had, as text.  An offset at which the log does not have an entry
-        raises ``ValueError``, because the reader was reading another
-        log."""
+        """Resolve the resumption offset after `last`, a reader's last received offset as a string.
+
+        Raises:
+            ValueError: If `last` is not a valid offset present in this log
+                (for example, when reconnecting against a different log).
+        """
         if not (last.isascii() and last.isdigit()) or int(last) >= self.log.end():
             raise ValueError(f"the log has no entry at offset {last!r}")
         return int(last) + 1
@@ -103,10 +102,11 @@ class Feed:
     # -- a reader ----------------------------------------------------------------------
 
     async def follow(self, start: int, shows: Callable[[Entry], bool] = everything) -> AsyncGenerator[Entry]:
-        """Yield each entry from the offset *start* on that *shows*
-        admits, once and in order: first the entries that the log has,
-        then each entry as it is added.  The generator ends when the feed
-        is stopped."""
+        """Yield each entry from `start` onward admitted by `shows`, once and in order.
+
+        Streams existing entries first, then newly appended entries as they
+        arrive. Terminates when the feed is stopped.
+        """
         offset = start
         while not self._stopped:
             # The pulse is taken before the read, with nothing awaited between: an entry that
@@ -128,9 +128,11 @@ class Feed:
     # -- the one task that waits -------------------------------------------------------
 
     async def run(self) -> None:
-        """Wait on the log until ``stop``, and wake each reader when the
-        log has grown.  When ``run`` ends, also when it is cancelled, each
-        reader ends."""
+        """Await log growth until `stop()` is called, waking followers on each append.
+
+        When `run` exits (including on cancellation), all active followers
+        terminate.
+        """
         self._stopped = False
         end = self.log.end()
         # A reader that began before this task did may wait for an entry that is there by now: it looks again.
@@ -146,15 +148,15 @@ class Feed:
             self.wake()
 
     def stop(self) -> None:
-        """End each reader at once, and have ``run`` end within ``idle``
-        seconds, because ``stop`` does not cut the wait on the log.  A stop
-        applies to the current run only: a feed that is run again after
-        ``stop`` runs."""
+        """Stop all active followers immediately and signal `run` to exit within `idle` seconds.
+
+        Does not interrupt an in-flight blocking wait on the log. Applies only
+        to the current run; `run()` may be called again afterward.
+        """
         self._stopped = True
         self.wake()
 
     def wake(self) -> None:
-        """Have each reader that waits look at the log again.  ``run`` calls
-        this when the log has grown."""
+        """Wake all waiting followers so they re-read the log; called by `run` on log growth."""
         pulse, self._pulse = self._pulse, asyncio.Event()
         pulse.set()

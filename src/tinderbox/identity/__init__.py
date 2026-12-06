@@ -1,33 +1,33 @@
-"""Identity: who is asking, and in which role.
+"""Principal authentication, role bindings, and JWT bearer tokens (`Identity`).
 
     identity = Identity(SqlitePrincipalStore.create("principals.sqlite"), Tokens(secret))
 
-    key = await identity.add("desk-agent")                   # the key, shown this once
+    key = await identity.add("desk-agent")                   # returned once; only its hash is stored
     await identity.bind("desk-agent", "Refund/support")
     token = await identity.token("desk-agent", key, "Refund/support")
     await identity.claims(token.text)                        # Claims(principal, role, expires)
 
-A principal is an agent, a service or a person with a key.  A token is for
-one role that the principal is bound to.  The store keeps a key only as
-its hash, made by ``pwdlib`` (Argon2).  A token is a JWT, made by PyJWT,
-and no store keeps it.  A token expires at its expiry time.  It also stops
-being valid when its principal is removed, when the principal gets another
-key, or when the principal may no longer act in the token's role.
+A principal is an agent, service, or person authenticated by a secret key and
+bound to one or more roles. Keys are stored only as Argon2 hashes (`pwdlib`).
+Tokens are stateless JWTs signed by PyJWT and are not persisted; they expire at
+`expires` and become invalid immediately if the principal is removed, rekeyed,
+or unbound from the token's role.
 
-The package uses the building blocks of FastAPI's guide to security.  It
-is small on purpose: it does not have a sign-up, or a token that renews
-another token.  ``PrincipalStore`` is the port of the identity's store,
-and ``SqlitePrincipalStore`` is the first store, in a file of its own.
-``docs/identity.md`` has the rules, the choices and the limits.
+Built on the security primitives from FastAPI's security guide and kept
+intentionally minimal (no self-service sign-up or refresh tokens).
+`PrincipalStore` defines the storage protocol, with `SqlitePrincipalStore` as
+the built-in SQLite backend. See `docs/identity.md` for rules, design choices,
+and limits.
 
-An identity can live in a directory of its own.  This is for a deployment
-that does not have a knowledge service to keep the identity:
+An identity can also live in a standalone directory for deployments without a
+knowledge service:
 
     python -m tinderbox.identity create who
-    python -m tinderbox.identity add who alice              # prints the key, this once
+    python -m tinderbox.identity add who alice              # prints the key once
     python -m tinderbox.identity bind who alice Refund/support
 
-This piece imports PyJWT and pwdlib.  It does not import any other piece.
+Layer boundary: standalone piece. Imports PyJWT and pwdlib and no other
+`tinderbox` piece.
 """
 
 from tinderbox.identity.identity import (

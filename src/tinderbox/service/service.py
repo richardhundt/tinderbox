@@ -1,14 +1,13 @@
-"""The knowledge service: a knowledge base for agents.
+"""Core `KnowledgeService` composing `KnowledgeBase`, `Gate`, and `Identity`.
 
-It combines three pieces that do not know each other: the knowledge base,
-the gate and identity.  It does not keep a store of its own and does not
-know HTTP.  A surface, such as ``tinderbox.rest``, passes the service what
-a caller sent and returns the service's answer to the caller.
+Combines the three independent pieces without owning a store of its own or
+depending on HTTP; transport surfaces such as `tinderbox.rest` forward caller
+inputs to this service and serialize its responses.
 
     with KnowledgeService.open("deployment") as service:
         token = await service.token("desk-agent", key, "Refund/support")
         claims = await service.claims(token.text)
-        seen = await service.seen(claims.role)          # the knowledge, as that role may see it
+        seen = await service.seen(claims.role)          # role-scoped Knowledge view
         await seen.find("Order")
 """
 
@@ -30,27 +29,31 @@ KNOWLEDGE = "knowledge.sqlite"
 GRANTS = "grants.sqlite"
 PRINCIPALS = "principals.sqlite"
 SECRET = "token.secret"
-"""The files of a deployment in a directory: one for each store, and the
-secret that signs tokens."""
+"""Filenames in a directory-backed deployment: one SQLite file per store plus
+the token-signing secret."""
 
 
 class RoleGone(PermissionError):
-    """Raised when the role of a token is no longer a role, because its
-    protocol was forgotten."""
+    """Raised when a token's role no longer exists because its protocol was forgotten."""
 
 
 class KnowledgeService:
-    """A knowledge base, the gate in front of it, and the identity that
-    says who may pass.
+    """Composed knowledge base, gate, and identity service.
 
-    The service is built from the three pieces, whatever their stores are.
-    ``open`` and ``create`` are for the usual case, a directory with a
-    SQLite file for each store.  To use another database, pass three other
-    stores to the pieces; nothing in this class changes.
+    Works with any backing store implementations passed to the three pieces;
+    `create` and `open` handle the standard directory layout with one SQLite
+    file per store.
 
-    ``administration`` is for the operator and does not check the caller.
-    A caller with a token uses ``seen`` and ``administer``, each behind the
-    scopes of the caller's role, as the gate has them at that moment.
+    `administration` exposes unauthenticated operator operations. Authenticated
+    callers obtain role-scoped views via `seen` and `administer`, evaluated
+    against the gate's current grants at call time.
+
+    Args:
+        knowledge: Backing `KnowledgeBase`.
+        gate: Service `Gate` (its `nouns` and `owned` entries are initialized
+            from `knowledge.ontology` and `OWNED`).
+        identity: Service `Identity`.
+        closing: Optional teardown callback invoked by `close`.
     """
 
     def __init__(self, knowledge: KnowledgeBase, gate: Gate, identity: Identity, *, closing: Callable[[], None] | None = None) -> None:
@@ -67,11 +70,16 @@ class KnowledgeService:
 
     @classmethod
     def create(cls, directory: str | Path, ontology: Ontology) -> Self:
-        """Create a deployment in *directory*.  The method creates
-        *directory* when it does not exist, and otherwise the directory
-        must be empty.  The deployment has a store for each piece, the
-        ontology in the knowledge store, and a new secret that only the
-        file's owner can read."""
+        """Create a new deployment in `directory` with `ontology`.
+
+        Creates `directory` if it does not exist; otherwise it must be empty.
+        Initializes SQLite stores for all three pieces, loads `ontology` into
+        the knowledge store, and writes a fresh signing secret to an owner-only
+        file (`0600`).
+
+        Raises:
+            FileExistsError: If `directory` is non-empty.
+        """
         where = Path(directory)
         where.mkdir(parents=True, exist_ok=True)
         if any(where.iterdir()):
@@ -85,7 +93,11 @@ class KnowledgeService:
 
     @classmethod
     def open(cls, directory: str | Path) -> Self:
-        """Open the deployment in *directory*, which ``create`` created."""
+        """Open an existing deployment in `directory` created by `create`.
+
+        Raises:
+            FileNotFoundError: If `directory` lacks the signing secret or any store file.
+        """
         where = Path(directory)
         if not (where / SECRET).is_file():
             raise FileNotFoundError(f"{where} is no deployment: it has no {SECRET}")
@@ -101,7 +113,7 @@ class KnowledgeService:
         return cls(KnowledgeBase(knowledge), Gate(grants, nouns=()), Identity(principals, tokens), closing=closing)
 
     def close(self) -> None:
-        """Close the stores, when this service opened them."""
+        """Close all backing stores if this service opened them."""
         if self._closing is not None:
             self._closing()
 
@@ -114,28 +126,30 @@ class KnowledgeService:
     # -- who is asking -----------------------------------------------------------------
 
     async def token(self, name: str, key: str, role: str | None = None) -> Token:
-        """Return a token for a principal in a role that the principal may
-        act in."""
+        """Authenticate `name` with `key` and issue a `Token` for `role`."""
         return await self.identity.token(name, key, role)
 
     async def claims(self, token: str) -> Claims:
-        """Return who a token says is asking, and in which role."""
+        """Validate `token` and return its `Claims`."""
         return await self.identity.claims(token)
 
     # -- what a role may do ------------------------------------------------------------
 
     async def scopes(self, role: str) -> Scopes:
-        """Return the scopes of *role* now.  Raises ``RoleGone`` for a role
-        that the gate no longer has."""
+        """Return the current `Scopes` granted to `role`.
+
+        Raises:
+            RoleGone: If `role` is no longer registered in the gate.
+        """
         try:
             return await self.gate.scopes(role)
         except UnknownRole as error:
             raise RoleGone(f"'{role}' is no role any more") from error
 
     async def seen(self, role: str) -> Knowledge:
-        """Return the knowledge base as *role* may read and write it."""
+        """Return a `GatedKnowledge` view scoped to `role`'s current grants."""
         return GatedKnowledge(self.knowledge, await self.scopes(role))
 
     async def administer(self, role: str) -> GatedAdministration:
-        """Return the administration as *role* may use it."""
+        """Return a `GatedAdministration` view scoped to `role`'s current grants."""
         return GatedAdministration(self.administration, await self.scopes(role))

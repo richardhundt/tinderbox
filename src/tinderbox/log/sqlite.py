@@ -1,4 +1,4 @@
-"""A log in one SQLite file."""
+"""SQLite-backed implementation of the ``Log`` protocol."""
 
 from __future__ import annotations
 
@@ -14,11 +14,10 @@ from typing import Any, Self
 from tinderbox.log.port import Entry, text_of, whole
 
 APPLICATION_ID = 0x464C4C47
-"""The ``application_id`` that marks a SQLite file as a log of this
-package: the letters FLLG."""
+"""SQLite ``application_id`` identifying a Tinderbox log file (ASCII ``"FLLG"``)."""
 
 FORM = 1
-"""The format version of the file, stored as its ``user_version``."""
+"""Schema format version stored in SQLite ``user_version``."""
 
 _SCHEMA = (
     "CREATE TABLE entry (offset INTEGER PRIMARY KEY, value TEXT NOT NULL) STRICT",
@@ -33,22 +32,21 @@ _SCHEMA = (
 _END = "SELECT COALESCE(MAX(offset) + 1, 0) FROM entry"
 
 _DURABLE = "PRAGMA synchronous = FULL"
-"""The pragma that the log sets on each connection, so that a commit
-returns only after the operating system has synced the entry to the
-file."""
+"""SQLite pragma applied to every connection so commits fsync before returning."""
 
 
 class NotALog(Exception):
-    """Raised when a file is not a log of this package, or when it has a
-    different format version."""
+    """Raised when a file is not a Tinderbox log or has an unsupported format version."""
 
 
 class SqliteLog:
-    """A log in one SQLite file.  ``SqliteLog.create`` creates a new file,
-    and ``SqliteLog.open`` opens an existing one.  ``create`` does not open
-    an existing file, and ``open`` does not create a missing one.  Several
-    threads can use one log, and several processes can each open the same
-    file."""
+    """Durable append-only log stored in a single SQLite file.
+
+    Use ``SqliteLog.create`` for a new file (fails if the file exists) and
+    ``SqliteLog.open`` for an existing one (fails if the file is missing).
+    Thread-safe on a single instance and safe for concurrent access across
+    multiple processes opening the same file.
+    """
 
     def __init__(self, connection: sqlite3.Connection, path: Path, poll: float) -> None:
         self._connection = connection
@@ -58,8 +56,15 @@ class SqliteLog:
 
     @classmethod
     def create(cls, path: str | os.PathLike[str], *, poll: float = 0.05) -> Self:
-        """Create a new, empty log at *path*.  Raise ``FileExistsError``
-        when a file already exists at *path* (LOG-10)."""
+        """Create a new empty log file at *path* (LOG-10).
+
+        Args:
+            path: Destination file path.
+            poll: Interval in seconds between cross-process polls in ``wait()``.
+
+        Raises:
+            FileExistsError: If a file already exists at *path*.
+        """
         where = Path(path)
         with open(where, "x"):
             pass
@@ -74,9 +79,16 @@ class SqliteLog:
 
     @classmethod
     def open(cls, path: str | os.PathLike[str], *, poll: float = 0.05) -> Self:
-        """Open the log at *path*.  Raise ``FileNotFoundError`` when there is
-        no file at *path*, and ``NotALog`` when the file is not a log
-        (LOG-10)."""
+        """Open an existing log file at *path* (LOG-10).
+
+        Args:
+            path: Path to an existing log file.
+            poll: Interval in seconds between cross-process polls in ``wait()``.
+
+        Raises:
+            FileNotFoundError: If no file exists at *path*.
+            NotALog: If the file is not a valid Tinderbox log of format ``FORM``.
+        """
         where = Path(path)
         if not where.is_file():
             raise FileNotFoundError(f"no log at {where}")
@@ -95,10 +107,11 @@ class SqliteLog:
 
     @staticmethod
     def _connect(where: Path) -> sqlite3.Connection:
-        """Return a connection to the existing file at *where*.  Each
-        statement runs in a transaction of its own, except the statements
-        inside a transaction that this class opens.  The connection has not
-        read the file yet."""
+        """Open an autocommit SQLite connection to *where* without reading it yet.
+
+        Uses ``isolation_level=None`` so statements run outside implicit
+        transactions unless this class opens one explicitly.
+        """
         return sqlite3.connect(
             f"{where.resolve().as_uri()}?mode=rw",
             uri=True,
@@ -138,9 +151,11 @@ class SqliteLog:
         return end
 
     def wait(self, offset: int, timeout: float) -> bool:
-        """An append through this object wakes the wait at once.  The wait
-        sees an append by another process at its next poll, and the polls
-        are ``poll`` seconds apart."""
+        """Wait up to *timeout* seconds for an entry at *offset*.
+
+        Appends on this instance wake waiting threads immediately; appends from
+        other processes are detected on the next poll (spaced by ``poll`` seconds).
+        """
         whole("offset", offset, 0)
         deadline = time.monotonic() + timeout
         with self._changed:
@@ -154,7 +169,7 @@ class SqliteLog:
                 self._changed.wait(min(remaining, self._poll))
 
     def close(self) -> None:
-        """Close the file.  The log cannot be used after this call."""
+        """Close the SQLite connection; the log cannot be used afterwards."""
         with self._changed:
             self._connection.close()
 

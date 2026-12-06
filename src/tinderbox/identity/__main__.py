@@ -1,19 +1,18 @@
-"""The principals of an identity in a directory, from a shell.
+"""CLI for managing principals in a standalone directory-backed identity.
 
     python -m tinderbox.identity create who
-    python -m tinderbox.identity add who alice              # prints the key, this once
-    python -m tinderbox.identity rekey who alice            # prints the new key, this once
+    python -m tinderbox.identity add who alice              # prints the key once
+    python -m tinderbox.identity rekey who alice            # prints the new key once
     python -m tinderbox.identity bind who alice Refund/support
     python -m tinderbox.identity unbind who alice Refund/support
     python -m tinderbox.identity remove who alice
     python -m tinderbox.identity principals who
 
-These commands are for the operator, and they do not need a token.  A
-role is plain text here, and the commands do not check that it exists.
-The piece that keeps the roles checks that, when a token for the role is
-used.  A deployment with a knowledge service keeps its principals in that
-service's directory, and ``python -m tinderbox.service`` has the same
-commands for that directory.  The commands are Typer commands.
+These Typer commands are for local operators and require no token. Role names
+are stored as opaque strings without verifying that they exist; the gate layer
+validates role existence when a token is presented. Deployments with a
+knowledge service store principals in the service directory and use
+`python -m tinderbox.service`.
 """
 
 from __future__ import annotations
@@ -30,8 +29,7 @@ from tinderbox.identity.identity import Identity
 
 PROGRAM = "python -m tinderbox.identity"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""The errors that a command reports in one line on the standard error,
-before it exits with status 1."""
+"""Exception types formatted as single-line stderr messages with exit code 1."""
 
 app = typer.Typer(help="The principals of an identity in a directory.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -41,8 +39,7 @@ Role = Annotated[str, typer.Argument(help="The role, by the name of its protocol
 
 
 def done[T](directory: Path, action: Callable[[Identity], Awaitable[T]]) -> T:
-    """Open the identity in *directory*, await *action* with it, close it,
-    and return the result of *action*."""
+    """Open the identity in `directory`, await `action` against it, and close it."""
     with Identity.open(directory) as identity:
         return asyncio.run(_awaited(action(identity)))
 
@@ -53,55 +50,54 @@ async def _awaited[T](given: Awaitable[T]) -> T:
 
 @app.command()
 def create(directory: Directory) -> None:
-    """Create an identity in a new directory, or in an empty one."""
+    """Create an identity in a new or empty directory."""
     Identity.create(directory).close()
 
 
 @app.command()
 def add(directory: Directory, name: Name) -> None:
-    """Add a principal and print its key.  The key is shown only this
-    once."""
+    """Add a principal and print its key (shown once)."""
     print(done(directory, lambda identity: identity.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
-    """Give a principal a new key and print the key.  The key is shown only
-    this once."""
+    """Rotate a principal's key and print the new key (shown once)."""
     print(done(directory, lambda identity: identity.rekey(name)))
 
 
 @app.command()
 def remove(directory: Directory, name: Name) -> None:
-    """Remove a principal."""
+    """Remove a principal and its role bindings."""
     done(directory, lambda identity: identity.remove(name))
 
 
 @app.command()
 def bind(directory: Directory, name: Name, role: Role) -> None:
-    """Allow a principal to act as a role."""
+    """Bind a principal to a role."""
     done(directory, lambda identity: identity.bind(name, role))
 
 
 @app.command()
 def unbind(directory: Directory, name: Name, role: Role) -> None:
-    """Remove a role from a principal."""
+    """Unbind a role from a principal."""
     done(directory, lambda identity: identity.unbind(name, role))
 
 
 @app.command()
 def principals(directory: Directory) -> None:
-    """Print each principal and its roles."""
+    """List all principals and their bound roles."""
     for one in done(directory, lambda identity: identity.principals()):
         print(" ".join([one.name, *one.roles]))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command and return the exit status that the shell gets.
+    """Run the CLI and return the process exit code.
 
-    The status is 0 on success.  It is 1 when the command fails, and the
-    error is printed in one line on the standard error.  It is 2, with
-    Typer's own message, when the command line is malformed."""
+    Returns:
+        0 on success, 1 on expected operational errors (printed as a single
+        line to stderr), or 2 on invalid CLI arguments (handled by Typer).
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

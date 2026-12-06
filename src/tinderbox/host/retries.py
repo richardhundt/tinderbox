@@ -1,22 +1,18 @@
-"""The policy of a dispatcher for a turn that failed.
+"""Retry and parking policy for failed actor turns.
 
-An actor reports that its turn failed by raising an error.  The
-deployment declares which classes of error are of which kind, because the
-host does not know the actors:
+Actors signal a turn failure by raising an exception. Because the host is
+agnostic to actor implementations, the deployment classifies exception types:
 
-- **transient**: another ask can succeed.  The cause is outside the turn
-  and clears with time, or the turn went through a model, whose answer
-  differs from one call to the next.  The dispatcher asks the turn again,
-  and waits longer each time.
-- **permanent**: another ask of the same kind cannot succeed until
-  somebody changes something.  The dispatcher does not ask the turn again.
+- **transient**: Retryable (external/temporary fault or non-deterministic model
+  output). Retried with exponential backoff.
+- **permanent**: Non-retryable without external intervention. Parked immediately.
 
-The dispatcher **parks** a turn that it does not ask again, and tells the
-operator.  It parks a turn with a permanent failure at once, and a turn
-with a transient failure when the policy gives up.
+The dispatcher **parks** a turn—persisting it in the log and escalating to the
+operator—immediately on a permanent failure, or once transient retries are
+exhausted.
 
-An error of neither kind is a fault of the program, and it ends the run of
-the dispatcher.
+Exceptions matching neither class are treated as actor program faults and abort
+the dispatcher run (unless handled by a ``Fault`` callback).
 """
 
 from __future__ import annotations
@@ -27,14 +23,16 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Which errors of an actor count as a failed turn, and how often and
-    how soon the dispatcher asks such a turn again.
+    """Configuration classifying actor exceptions and controlling exponential retry backoff.
 
-    ``attempts`` is the number of times that the dispatcher asks an actor
-    for one state of its record, counting the first ask.  The second ask
-    comes ``delay`` seconds after the first ask failed.  Each later wait
-    is ``factor`` times the wait before it, and no wait is longer than
-    ``longest``.
+    Attributes:
+        transient: Exception classes eligible for retry.
+        permanent: Exception classes that park the turn immediately.
+        attempts: Total attempts for a given record state, including the initial
+            invocation (must be >= 1).
+        delay: Base backoff delay in seconds before the second attempt (>= 0).
+        factor: Multiplier applied to the backoff after each subsequent failure (>= 1).
+        longest: Upper bound on retry backoff in seconds (>= ``delay``).
     """
 
     transient: tuple[type[Exception], ...] = ()
@@ -52,15 +50,17 @@ class RetryPolicy:
 
     @property
     def failures(self) -> tuple[type[Exception], ...]:
-        """Each class that is a failed turn, of either kind."""
+        """All classified failure exception classes (``permanent`` first, then ``transient``)."""
         return self.permanent + self.transient
 
     def kind(self, error: Exception) -> Literal["transient", "permanent"]:
-        """The kind of *error*, which must be an instance of one of
-        ``failures``.  The permanent classes are checked first, so a
-        permanent class can be a subclass of a transient one."""
+        """Classify *error* as ``"permanent"`` or ``"transient"``.
+
+        *error* must be an instance of ``self.failures``. Checks ``permanent``
+        before ``transient`` so a permanent exception may subclass a transient one.
+        """
         return "permanent" if isinstance(error, self.permanent) else "transient"
 
     def wait(self, attempt: int) -> float:
-        """Seconds between the failure of ask *attempt* and the next ask."""
+        """Return backoff seconds before the retry following failed attempt *attempt*."""
         return min(self.longest, self.delay * self.factor ** (attempt - 1))

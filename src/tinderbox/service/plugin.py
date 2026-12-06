@@ -1,13 +1,12 @@
-"""The knowledge service as a plugin.
+"""Firebox plugin exposing a directory-backed `KnowledgeService`.
 
     - id: knowledge
       name: knowledge-server
       config:
-        directory: kb          # a deployment that `python -m tinderbox.service create` made
+        directory: kb          # deployment created by `python -m tinderbox.service create`
 
-When the plugin is mounted, it opens the deployment and provides
-``KnowledgeService`` and the deployment's ``Identity``.  When the plugin is
-unmounted, it closes the deployment.
+On mount, opens the deployment and provides `KnowledgeService`, `Identity`, and
+`Gate` to the runtime context; closes the deployment on unmount.
 """
 
 from __future__ import annotations
@@ -22,16 +21,16 @@ from tinderbox.service.service import KnowledgeService
 
 class KnowledgeServerConfig(PluginConfig):
     directory: Path
-    """The directory of the deployment.  A relative path is resolved
-    against the directory of the deployment file."""
+    """Deployment directory path; relative paths resolve against the deployment file's directory."""
 
 
 class KnowledgeServer(Plugin[KnowledgeServerConfig]):
-    """Provides the knowledge service of a directory, with its identity
-    and its gate: the principals of that directory, the tokens that it
-    signs, and the scopes of each role.  So every other part of the
-    deployment signs its callers in the same way, and asks the same gate
-    what each caller may do."""
+    """Firebox plugin providing a deployment's `KnowledgeService`, `Identity`, and `Gate`.
+
+    Sharing these instances ensures every plugin in the deployment authenticates
+    callers with the same principals and signing secret and checks permissions
+    against the same gate.
+    """
 
     provides = (KnowledgeService, Identity, Gate)
 

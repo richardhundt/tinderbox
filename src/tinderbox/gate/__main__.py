@@ -1,19 +1,17 @@
-"""Manage the grants of a gate in a directory, from a shell.
+"""CLI for managing grants in a standalone directory-backed gate.
 
     python -m tinderbox.gate create scopes
-    python -m tinderbox.gate load scopes refund.protocol.json       # the roles of a protocol can then hold grants
+    python -m tinderbox.gate load scopes refund.protocol.json       # register protocol roles
     python -m tinderbox.gate grant scopes operator runtime.parked:read
     python -m tinderbox.gate revoke scopes operator runtime.parked:read
     python -m tinderbox.gate grants scopes
 
-The commands are for the operator, and they do not ask for a token.  They
-are for a deployment without a knowledge service, which names the gate's
-directory in the entry of the plugin ``gate``.  A deployment with a
-knowledge service keeps its grants in that service's directory, and
-``python -m tinderbox.service`` has the same commands for it, which also
-know the entity types.  Here a scope names an owned noun, such as
-``runtime.parked``, and cannot name an entity type.  The commands are
-Typer commands.
+These Typer commands are for local operators and require no token. They target
+deployments without a knowledge service, where the gate directory is configured
+on the `gate` plugin. Deployments with a knowledge service store grants in the
+service directory and use `python -m tinderbox.service`, which also knows
+ontology entity types; this CLI only handles owned nouns (e.g.
+`runtime.parked`) and cannot grant entity types.
 """
 
 from __future__ import annotations
@@ -32,7 +30,7 @@ from tinderbox.gate.gate import Gate
 
 PROGRAM = "python -m tinderbox.gate"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""The errors that a command reports in one line, exiting with code 1."""
+"""Exception types formatted as single-line stderr messages with exit code 1."""
 
 app = typer.Typer(help="The grants of a gate in a directory.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -42,7 +40,7 @@ AScope = Annotated[str, typer.Argument(help="The scope, noun:verb: runtime.parke
 
 
 def done[T](directory: Path, action: Callable[[Gate], Awaitable[T]]) -> T:
-    """Open the gate of *directory*, do *action* with it, and close it."""
+    """Open the gate in `directory`, await `action` against it, and close it."""
     with Gate.open(directory) as gate:
         return asyncio.run(_awaited(action(gate)))
 
@@ -53,13 +51,13 @@ async def _awaited[T](given: Awaitable[T]) -> T:
 
 @app.command()
 def create(directory: Directory) -> None:
-    """Create a gate in a directory that does not exist or is empty."""
+    """Create a gate in a new or empty directory."""
     Gate.create(directory).close()
 
 
 @app.command()
 def load(directory: Directory, document: Annotated[Path, typer.Argument(help="The protocol document.")]) -> None:
-    """Keep the roles of a protocol, so that they can hold grants."""
+    """Register a protocol's roles so they can hold grants."""
     protocol = flint.document.load(json.loads(document.read_text(encoding="utf-8")))
     done(directory, lambda gate: gate.load(protocol))
     print(protocol.name)
@@ -67,27 +65,30 @@ def load(directory: Directory, document: Annotated[Path, typer.Argument(help="Th
 
 @app.command()
 def grant(directory: Directory, role: Role, scope: AScope) -> None:
-    """Give a role a scope."""
+    """Grant a scope to a role."""
     done(directory, lambda gate: gate.grant(role, scope))
 
 
 @app.command()
 def revoke(directory: Directory, role: Role, scope: AScope) -> None:
-    """Take a scope from a role."""
+    """Revoke a scope from a role."""
     done(directory, lambda gate: gate.revoke(role, scope))
 
 
 @app.command()
 def grants(directory: Directory) -> None:
-    """Print each role that has a grant, and its scopes."""
+    """List all roles with grants and their scopes."""
     for role, scopes in done(directory, lambda gate: gate.grants()).items():
         print(" ".join([role, *(str(scope) for scope in scopes)]))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command and return its exit code: 0 on success; 1, with the
-    error in one line on standard error; or 2, with Typer's own message,
-    for a command line that is not valid."""
+    """Run the CLI and return the process exit code.
+
+    Returns:
+        0 on success, 1 on expected operational errors (printed as a single
+        line to stderr), or 2 on invalid CLI arguments (handled by Typer).
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

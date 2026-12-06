@@ -1,20 +1,17 @@
-"""The administration of a knowledge service: its ontology, the roles and
-their grants, and the principals.
+"""Administrative operations for a knowledge service: ontology, grants, and principals.
 
-``Administration`` performs each operation without checking the caller:
-it is for the operator, who has the files anyway.  ``GatedAdministration``
-has the same methods behind some scopes, on nouns that the pieces own,
-each named with its piece's name:
+`Administration` executes operations directly for local operators who control
+the deployment files. `GatedAdministration` wraps the same API behind explicit
+owned-noun scopes prefixed by each piece's name:
 
     knowledge.ontology:write       replace the ontology
-    gate.grants:read               see the roles, the grants and what is stale
-    gate.grants:write              load and forget a protocol; grant and revoke
-    identity.principals:read       see the principals and their roles
-    identity.principals:write      add, rekey and remove a principal; bind and unbind
+    gate.grants:read               list roles, grants, and stale grants
+    gate.grants:write              load/forget protocols; grant/revoke scopes
+    identity.principals:read       list principals and their roles
+    identity.principals:write      add/rekey/remove principals; bind/unbind roles
 
-A scope must name one of these nouns explicitly: ``*:write`` covers every
-entity type and none of these nouns.  The label of an entity type does not
-have a dot, so no type has the name of one of these nouns.
+Wildcards such as `*:write` cover only ontology entity types and never match
+these dot-qualified nouns (entity-type labels never contain `.`).
 """
 
 from __future__ import annotations
@@ -34,21 +31,26 @@ OWNED: dict[str, frozenset[str]] = {
     "gate": frozenset({"grants"}),
     "identity": frozenset({"principals"}),
 }
-"""The nouns that the three pieces own, keyed by each piece's name: the
-nouns that guard the administration, and the knowledge base's marks.  The
-service tells its gate about these nouns, so granting a scope on another
-noun of one of these pieces raises ``UnknownNoun``."""
+"""Owned nouns registered with the service's gate, keyed by piece name.
+
+Covers administrative nouns and knowledge-base marks. Registering them ensures
+that granting an unknown noun under any of these prefixes raises `UnknownNoun`.
+"""
 
 
 def nouns(ontology: Ontology) -> frozenset[str]:
-    """Return the entity types of *ontology*: the nouns that a scope of
-    the service can name, besides the pieces' own nouns."""
+    """Return the entity-type labels defined in `ontology` as a `frozenset`."""
     return frozenset(one.label for one in ontology.entity_types)
 
 
 class Administration:
-    """The operations that an operator performs on a knowledge service.
-    The class does not check the caller."""
+    """Unauthenticated operator API for managing a knowledge service.
+
+    Args:
+        knowledge: Backing `KnowledgeBase`.
+        gate: Service `Gate`.
+        identity: Service `Identity`.
+    """
 
     def __init__(self, knowledge: KnowledgeBase, gate: Gate, identity: Identity) -> None:
         self.knowledge = knowledge
@@ -58,9 +60,11 @@ class Administration:
     # -- the ontology ------------------------------------------------------------------
 
     async def replace_ontology(self, ontology: Ontology) -> None:
-        """Make *ontology* the ontology, when the knowledge base's contents
-        fit it.  The gate's nouns follow the new ontology, so a grant on a
-        type that is gone becomes stale."""
+        """Replace the active ontology if existing knowledge-base data conforms to it.
+
+        Updates `gate.nouns` to the new entity types so grants on removed types
+        become stale.
+        """
         found = nouns(ontology)
         await self.knowledge.replace(ontology)
         self.gate.nouns = found
@@ -68,10 +72,13 @@ class Administration:
     # -- roles and grants --------------------------------------------------------------
 
     async def load(self, document: object) -> str:
-        """Load a protocol from its document, as flint-lang's loader reads
-        it.  The loader refuses the document unless a verdict in it shows
-        that the protocol is safe.  The protocol's roles can then hold
-        grants.  Return the protocol's name."""
+        """Load a protocol document via `flint.document.load` and register its roles.
+
+        `flint.document.load` rejects documents without a passing safety verdict.
+
+        Returns:
+            The loaded protocol's name.
+        """
         protocol = flint.document.load(document)
         await self.gate.load(protocol)
         return protocol.name
@@ -97,8 +104,7 @@ class Administration:
     # -- principals --------------------------------------------------------------------
 
     async def add(self, name: str, key: str | None = None) -> str:
-        """Create a principal and return its key.  This is the only time
-        that the key is returned."""
+        """Create principal `name` and return its key (shown once)."""
         return await self.identity.add(name, key)
 
     async def rekey(self, name: str, key: str | None = None) -> str:
@@ -108,8 +114,7 @@ class Administration:
         await self.identity.remove(name)
 
     async def bind(self, name: str, role: str) -> None:
-        """Let the principal act as *role*, which must be a role that the
-        gate has."""
+        """Bind principal `name` to `role`, verifying via the gate that `role` exists."""
         await self.identity.bind(name, await self.gate.role(role))
 
     async def unbind(self, name: str, role: str) -> None:
@@ -120,18 +125,27 @@ class Administration:
 
 
 class GatedAdministration:
-    """The administration behind some scopes: the same methods, each of
-    which raises ``Refused`` unless a scope allows it."""
+    """Scope-enforced wrapper around `Administration`.
+
+    Exposes the same methods as `Administration`, raising `Refused` unless the
+    caller's `Scopes` permit the corresponding owned-noun operation.
+
+    Args:
+        administration: Underlying `Administration` instance.
+        scopes: Caller's active `Scopes`.
+    """
 
     def __init__(self, administration: Administration, scopes: Scopes) -> None:
         self.administration = administration
         self.scopes = scopes
 
     def need(self, verb: str, noun: str) -> None:
-        """Raise ``Refused`` unless a scope names *noun* and allows *verb*.
-        A ``*`` for the noun covers every entity type and does not reach a
-        piece's own noun.  Otherwise a caller who may write every type
-        could grant itself the rest."""
+        """Require `verb` on owned noun `noun`, raising `Refused` if not permitted.
+
+        Because `*` covers only entity types, administrative operations always
+        require an explicit grant on the owned noun so broad entity write
+        access cannot escalate privileges.
+        """
         self.scopes.need(verb, noun)
 
     async def replace_ontology(self, ontology: Ontology) -> None:

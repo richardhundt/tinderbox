@@ -1,31 +1,26 @@
-"""The runtime's commands: ``compile`` writes a protocol document from
-its charter, and ``parked`` and ``release`` are the operator's commands
-for parked turns.
+"""CLI commands for compiling charters and managing parked turns offline.
 
     python -m tinderbox.runtime compile refund.charter
     python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
     python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
 
-``compile`` writes the file that a deployment names under
-``protocols``: the protocol of a charter as flint-lang compiles it, with
-the verdict of flint-lang's verifier.  flint-lang's loader requires that
-verdict.
+`compile` compiles a flint-lang charter into the JSON protocol document
+referenced under `protocols` in a deployment config, embedding the flint-lang
+verifier verdict required by flint-lang's loader.
 
-``parked`` and ``release`` each open the log and take every role of the
-protocols, as the runtime does.  With ``--state``, the deployment's state
-file, a command reads the parked turns from that file, and ``release``
-writes the release to it as well.  Without ``--state``, a command reads
-the whole log to find the parked turns, and a deployment with a state
-file then brings its state up to date when it next starts.
+`parked` and `release` open the log and register every role of the given
+protocols, mirroring the runtime. If `--state` is provided, parked turns are
+read from the state file and `release` updates it in place. Without `--state`,
+the entire log is scanned, and a deployment with a state file catches up on
+next startup.
 
-**Use those two only for a deployment that does not run.**  A log has one
-host at a time.  A release from this command is a second writer, so a
-runtime that runs on the same log stops at its next message
-(``NotAlone``).  A turn that is released is asked when the deployment
-next starts.  While a deployment runs, an operator releases a turn over
-HTTP: ``POST /parked/release``.
+**Use `parked` and `release` only against a stopped deployment.** A log allows
+only one active host writer at a time; releasing a turn from the CLI while a
+runtime is running introduces a second writer and causes the running runtime to
+stop on its next message (`NotAlone`). Released turns are dispatched when the
+deployment next starts. For a running deployment, use `POST /parked/release`.
 
-The commands are built with Typer.
+Built with Typer.
 """
 
 from __future__ import annotations
@@ -46,7 +41,7 @@ from tinderbox.runtime.runtime import BUDGET, Runtime, document_of, protocol_of
 
 PROGRAM = "python -m tinderbox.runtime"
 ERRORS = (OSError, LookupError, ValueError, RuntimeError, StateDoesNotFit, NotAState, CharterError)
-"""The errors that a command reports in one line, exiting with code 1."""
+"""Exceptions reported as a single line on stderr with exit code 1."""
 
 app = typer.Typer(help="A protocol document from its charter, and the parked turns of a deployment that does not run.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -57,9 +52,7 @@ State = Annotated[Path | None, typer.Option(help="The state file of the deployme
 
 @contextmanager
 def runtime_of(log: Path, protocols: Sequence[Path], state: Path | None) -> Iterator[Runtime]:
-    """Yield the runtime of a deployment that does not run, on the
-    deployment's log, with its protocols, and with its state file when it
-    has one."""
+    """Yield a `Runtime` for a stopped deployment from its log, protocols, and optional state file."""
     store: StateStore = SqliteState.open(state) if state is not None else MemoryState()
     with SqliteLog.open(log) as opened, store:
         yield Runtime(opened, [protocol_of(path) for path in protocols], state=store)
@@ -72,7 +65,7 @@ def compile_charter(
     out: Annotated[Path | None, typer.Option(help="The file to write; without it, beside the charter, as its name with .protocol.json.")] = None,
     budget: Annotated[int, typer.Option(help="How many states each search of the verifier may try.")] = BUDGET,
 ) -> None:
-    """Compile a charter: write its protocol document, with the verifier's verdict."""
+    """Compile a charter into a verified protocol JSON document."""
     made = document_of(charter.read_text(encoding="utf-8"), protocol, budget=budget)
     where = out if out is not None else charter.with_name(charter.stem + ".protocol.json")
     where.write_text(json.dumps(made, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -81,7 +74,7 @@ def compile_charter(
 
 @app.command()
 def parked(log: Log, protocols: Protocols, state: State = None) -> None:
-    """Print each parked turn, one JSON object on a line."""
+    """Print each parked turn as one JSON object per line."""
     with runtime_of(log, protocols, state) as runtime:
         for turn in runtime.parked():
             print(json.dumps({**turn, "role": runtime.name(turn["protocol"], turn["role"])}, ensure_ascii=False))
@@ -95,7 +88,7 @@ def release(
     keys: Annotated[str, typer.Argument(help="The enactment, as a JSON object of its entry keys.")],
     state: State = None,
 ) -> None:
-    """Release a parked turn, to be asked when the deployment next starts."""
+    """Release a parked turn so it is dispatched when the deployment next starts."""
     with runtime_of(log, protocols, state) as runtime:
         given = json.loads(keys)
         if not isinstance(given, dict):
@@ -107,9 +100,12 @@ def release(
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command and return its exit code: 0 on success; 1, with the
-    error in one line on standard error; or 2, with Typer's own message,
-    for a command line that is wrong."""
+    """Run the CLI and return its exit code.
+
+    Returns:
+        0 on success, 1 on a handled error (logged as one line to stderr), or 2
+        on invalid CLI arguments (handled by Typer).
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

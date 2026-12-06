@@ -1,41 +1,42 @@
-"""The host: the records of the roles that it takes, kept in a log.
+"""Log-backed protocol host and reactive actor dispatcher.
 
-flint-lang's engine is pure: it takes a record as an argument and returns
-an answer.  A host keeps the records.  Each message that the engine
-accepts is an entry in the host's log, and a record is rebuilt from the
-entries of its role and its enactment.  A host that stops and starts has
-the same records.
+``flint-lang``'s engine is pure: it takes a record and returns an outcome.
+``Host`` persists every accepted message as a log entry and reconstructs each
+role's per-enactment record from those entries, preserving state across
+restarts.
+
+Example::
 
     host = Host(log, [(protocol, "customer"), (protocol, "support")])
 
-    opening = host.opening(hash, "customer")                 # the turn that begins an enactment
+    opening = host.opening(hash, "customer")                 # turn that begins an enactment
     template = opening["templates"][0]
-    host.submit("customer", Engine.fill(template, {...}))    # the engine decides
-    host.turns(hash, "support")                              # a turn for each enactment: templates, and the role's record
-    host.receive(sent)                                       # a message from another host
-    host.records(hash, "support")                            # one record for each enactment
+    host.submit("customer", Engine.fill(template, {...}))    # engine evaluates and persists
+    host.turns(hash, "support")                              # enabled turns with role records
+    host.receive(sent)                                       # message from another host
+    host.records(hash, "support")                            # one record per enactment
 
-A ``Dispatcher`` asks the actors as the log says: it asks a role when an
-entry changes the role's record and the role has a message enabled.
+``Dispatcher`` drives actors reactively from the log, invoking a role whenever
+a log entry updates its record and leaves at least one message enabled::
 
     dispatcher = Dispatcher(host, log, [(protocol, "support", support), ...], policy=RetryPolicy(...), escalate=tell)
-    async for asked in dispatcher.run(): ...                 # to the end of the log, one ask at a time
-    async for due in dispatcher.due(): ...                   # or each turn that is due, for a caller that asks by itself
+    async for asked in dispatcher.run(): ...                 # sequential, one turn at a time
+    async for due in dispatcher.due(): ...                   # manual scheduling of due turns
 
-The dispatcher does not start an ``asyncio`` task.  ``run`` asks one turn
-at a time.  A caller of ``due`` runs the asks as it likes and calls
-``answered`` for each; the runtime does so, with a task for each ask.
+``Dispatcher`` never spawns ``asyncio`` tasks itself: ``run()`` dispatches one
+turn at a time, while callers of ``due()`` schedule invocations however they
+choose (for example, the runtime runs one task per invocation) and report each
+result via ``answered()`` (or ``ended()`` / ``failed()`` / ``dropped()``).
 
-The dispatcher asks a turn that failed again under the policy, or it
-parks the turn and then tells the operator.  The operator reads the
-parked turns with ``dispatcher.parked()`` and releases one with
-``dispatcher.release(...)``.
+Failed turns are retried according to ``RetryPolicy``, or parked in the log
+and escalated to the operator. Inspect parked turns with ``dispatcher.parked()``
+and re-enable one with ``dispatcher.release(...)``.
 
-What each function returns and refuses, the form of an entry, and what a
-host rests on are in ``docs/host.md``.
+Full API contracts, entry schemas, and invariants are documented in
+``docs/host.md``.
 
-This piece imports flint-lang and the standard library.  It does not import
-the log piece: it takes any log that has ``append`` and ``read``.
+Layer: piece. Imports ``flint-lang`` and the standard library only. Does not
+import ``tinderbox.log``; accepts any log implementing ``append`` and ``read``.
 """
 
 from tinderbox.host.dispatch import Actor, Asked, Dispatcher, Due, Escalate, Failed, Fault, Registration

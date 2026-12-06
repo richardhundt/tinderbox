@@ -1,5 +1,6 @@
-"""The trajectories of the runtime's agents, by turn: the runs of one
-turn, and every event as a stream of server-sent events.
+"""HTTP and SSE routes for agent execution trajectories.
+
+Example requests and stream frame::
 
     GET /trajectories?role=Refund/support&keys={"returnId":"R-1"}
 
@@ -9,16 +10,15 @@ turn, and every event as a stream of server-sent events.
            "keys": {"returnId": "R-1"}}, "event": {"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": "order"}}
     id: 41
 
-A page asks for the runs of the turn that it shows, and then follows the
-stream from the place after the last event that it has.  Each event is an
-AG-UI event.  The ``id`` of an event in the stream is its place.  A browser
-whose connection was cut off sends the last ``id`` back as
-``Last-Event-ID``.
+A browser frontend typically fetches historical runs for a turn via
+``GET /trajectories`` and then subscribes to ``GET /trajectories/events``
+starting after the last sequence number (``place``) it received. Events follow
+the AG-UI format, with each SSE ``id`` set to ``place`` so reconnecting
+clients resume automatically via ``Last-Event-ID``.
 
-Each route requires `trajectory.events:read`, because an event holds what
-a tool returned to the agent, which the tool read through the agent's
-scopes.  The recorder keeps and reads the events
-(``tinderbox.runtime.Recorder``).
+Every route requires ``trajectory.events:read`` because recorded events include
+tool outputs retrieved under an agent's scopes. Storage and streaming are
+backed by ``tinderbox.runtime.Recorder``.
 """
 
 from collections.abc import AsyncIterable
@@ -38,8 +38,7 @@ router = APIRouter(tags=["trajectories"])
 
 
 def reading(held: Held, recorder: Annotated[Recorder, Depends(shared(Recorder))]) -> Recorder:
-    """Return the recorder, for a caller whose role may read the events
-    that the recorder keeps."""
+    """Verify ``trajectory.events:read`` permission and return the shared ``Recorder``."""
     held.need(READ, EVENTS)
     return recorder
 
@@ -48,42 +47,42 @@ Reading = Annotated[Recorder, Depends(reading)]
 
 
 class TurnAnswer(BaseModel):
-    """The fields that name a turn, in the form that a log entry uses."""
+    """Canonical turn identifier matching the structure used in log entries."""
 
     protocol: str
-    """The hash of the protocol."""
+    """Content hash of the protocol."""
     role: str
     keys: dict[str, JsonValue]
 
 
 class EventAnswer(BaseModel):
-    """One event of a run."""
+    """A single recorded AG-UI event within a dispatch."""
 
     place: int
-    """The event's position among all the events that were kept."""
+    """Monotonic sequence number across all recorded trajectory events."""
     at: float
-    """When the event was kept, in seconds since 1970."""
+    """Unix timestamp (seconds since epoch) when the event was recorded."""
     event: dict[str, Any]
-    """The event, an AG-UI event; `type` says which kind."""
+    """AG-UI event payload; ``type`` identifies the event kind."""
 
 
 class RunAnswer(BaseModel):
-    """One ask of a turn."""
+    """A single agent dispatch for a turn."""
 
     run: int
     turn: TurnAnswer
     began: float
     ended: float | None
-    """`null` while the agent is still working."""
+    """Completion timestamp, or ``None`` if the agent is still running."""
     outcome: dict[str, Any] | None
-    """The result of the ask: `cause`, the offset of the entry that caused
-    the ask, and `attempt`; then `offset` and `message` for a message that
-    was sent, or `error` and `why` for an ask that failed."""
+    """Dispatch outcome containing `cause` (triggering log offset) and
+    `attempt`, plus either `offset` and `message` on success or `error` and
+    `why` on failure."""
     events: list[EventAnswer]
 
 
 class StreamedEvent(EventAnswer):
-    """The data of one event of the stream."""
+    """JSON payload for one event in the trajectory SSE stream."""
 
     run: int
     turn: TurnAnswer
@@ -98,8 +97,14 @@ def one_turn(
     role: Annotated[str | None, Query(description="A role, by the name of its protocol: `Refund/support`. With `keys`, only the events of that turn.")] = None,
     keys: Annotated[str | None, Query(description='The enactment: a JSON object of its entry keys, such as `{"returnId": "R-1"}`.')] = None,
 ) -> TurnName | None:
-    """Return the turn that a stream is limited to, when the request names
-    one."""
+    """Resolve the optional turn filter for trajectory streaming.
+
+    Returns ``None`` if neither ``role`` nor ``keys`` is supplied, or the
+    resolved ``TurnName`` if both are provided.
+
+    Raises:
+        ValueError: If only one of ``role`` or ``keys`` is provided.
+    """
     if role is None and keys is None:
         return None
     if role is None or keys is None:
@@ -113,8 +118,9 @@ async def runs(
     role: Annotated[str, Query(description="The role, by the name of its protocol: `Refund/support`.")],
     keys: Annotated[str, Query(description='The enactment: a JSON object of its entry keys, such as `{"returnId": "R-1"}`.')],
 ) -> list[RunAnswer]:
-    """List each ask of one turn, in order, with what the agent did in it.
-    The list is empty for a turn for which no agent was asked."""
+    """List all agent dispatches for a turn in chronological order, along with
+    their recorded events. Returns an empty list if no agent has been
+    dispatched for the turn. Requires `trajectory.events:read`."""
     return [
         RunAnswer(run=one.run, turn=named(one.turn), began=one.began, ended=one.ended, outcome=one.outcome, events=[EventAnswer(place=kept.place, at=kept.at, event=kept.event) for kept in one.events])
         for one in recorder.runs(role, object_of(keys, "the keys of an enactment") or {})
@@ -129,7 +135,7 @@ EVENT = {
         "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": StreamedEvent.model_json_schema()},
     },
 }
-"""The schema of one event of the stream, for the OpenAPI document."""
+"""OpenAPI item schema for one SSE event in the trajectory stream."""
 
 
 def start(
@@ -137,9 +143,11 @@ def start(
     given: Annotated[str, Query(alias="from", description="Where to start: a place, `earliest`, or `latest` for only what comes.")] = "latest",
     last: Annotated[str | None, Header(alias="Last-Event-ID", description="The `id` of the last event that the reader had. The stream goes on after it, whatever `from` says.")] = None,
 ) -> int:
-    """Return the place at which the stream starts.  This dependency
-    settles the place before the stream begins, so that the app answers a
-    place that was never kept with an error."""
+    """Resolve the starting sequence number (``place``) before opening the SSE stream.
+
+    Evaluating the cursor in a dependency ensures unknown sequence numbers
+    return an HTTP error response rather than failing mid-stream.
+    """
     return recorder.after(last) if last is not None else recorder.start(given)
 
 
@@ -149,8 +157,9 @@ def streamed(kept: Kept) -> ServerSentEvent:
 
 @router.get("/trajectories/events", response_class=EventSourceResponse, responses={200: {"description": "The events, each as one event of the stream, until the deployment stops.", "content": {"text/event-stream": {"itemSchema": EVENT}}}})
 async def events(recorder: Reading, place: Annotated[int, Depends(start)], turn: Annotated[TurnName | None, Depends(one_turn)]) -> AsyncIterable[ServerSentEvent]:
-    """Stream what the agents did, from a place on: first the events that
-    are kept, and then each event as it arrives.  With `role` and `keys`,
-    stream only the events of that turn."""
+    """Stream recorded and live agent trajectory events starting from the
+    requested sequence number (`place`). If `role` and `keys` are provided,
+    streams only events belonging to that turn.
+    Requires `trajectory.events:read`."""
     async for kept in recorder.follow(place, turn):
         yield streamed(kept)

@@ -1,19 +1,21 @@
-"""The HTTP surface as plugins.
+"""Firebox plugins exposing the HTTP surface, route groups, and web server.
+
+Example deployment entries::
 
     - id: rest
-      name: rest                    # the app: signing in, and the gate that says what each role holds
+      name: rest                    # provides RestApp with authentication and runtime gate nouns
     - id: turns
-      name: runtime-routes          # the routes over the runtime
+      name: runtime-routes          # turns, message submission, parked turns, and consumers
     - id: knowledge-routes
-      name: knowledge-routes        # the routes over the knowledge service
+      name: knowledge-routes        # knowledge-base and administration endpoints
     - id: events
-      name: event-routes            # the runtime's log as a stream of server-sent events
+      name: event-routes            # runtime log SSE stream
     - id: trajectories
-      name: trajectory-routes       # what the agents did in each turn, and a stream of it
+      name: trajectory-routes       # agent trajectory history and SSE stream
     - id: session
-      name: session                 # signing in to a cookie, for a page in a browser
+      name: session                 # HttpOnly cookie sessions for browser clients
     - id: cors
-      name: cors                    # the pages of other origins that may call the app
+      name: cors                    # allowed cross-origin browser frontends
       config:
         origins: ["http://localhost:5173"]
     - id: webserver
@@ -22,23 +24,22 @@
         host: 127.0.0.1
         port: 8765
     - id: acme
-      name: mount                   # a group of entries, whose own app is served under a path of this one
+      name: mount                   # isolated plugin group mounted under a path prefix
       config:
         path: /acme
         root: tenants/acme
         include: tenant.yml
 
-``Rest`` provides ``RestApp``: the app with its sign-in.  Another plugin
-adds its routes to the ``RestApp`` and shares the service that the routes
-are over.  The plugins that a deployment names decide which routes it has.
-``WebServer`` serves the app with uvicorn, as the app is at each request.
-So a plugin that the kernel mounts or unmounts while the server runs adds
-or removes its routes without a restart of the server.
+``Rest`` provides ``RestApp`` with authentication routes. Route plugins attach
+their routers and share backing services on that ``RestApp``, so the configured
+plugins determine which endpoints are exposed. ``WebServer`` serves
+``RestApp.serving()`` via Uvicorn, picking up mounted or unmounted plugins on
+subsequent requests while the server is running without a restart.
 
-Sign-in needs an ``Identity``, and the scopes of a caller's role come from
-a ``Gate``.  The knowledge server provides both, from its directory.
-``IdentityOf`` and ``GateOf`` each provide one from their own directory,
-for a deployment without a knowledge server.
+Authentication requires an ``Identity`` and scope resolution requires a
+``Gate``. A knowledge service provides both from its directory; ``IdentityOf``
+and ``GateOf`` provide standalone instances for deployments without a
+knowledge service.
 """
 
 from __future__ import annotations
@@ -69,29 +70,39 @@ from tinderbox.service import KnowledgeService
 
 @dataclass(frozen=True)
 class AppClosing(Told):
-    """The app is about to stop being served.  The plugin that serves the
-    app emits this event, with ``emit``, before it stops.  The event is for
-    a route that holds a request open, such as a stream: the route's
-    listener ends the request when the event arrives, so that the server
-    does not wait for it."""
+    """Event emitted before the web server stops serving ``app``.
+
+    Long-lived routes such as SSE streams listen for this event and close open
+    responses immediately so server shutdown does not stall waiting on them.
+
+    Attributes:
+        app: The ``RestApp`` instance being shut down.
+    """
 
     app: RestApp
 
 
 class NotAPath(ValueError):
-    """The path under which an app is to be mounted does not have the form
-    ``/acme`` or ``/clients/acme``."""
+    """Raised when a mount path is not of the form ``/acme`` or ``/clients/acme``."""
 
 
 class PathTaken(ValueError):
-    """An app is already mounted under that path."""
+    """Raised when another sub-application is already mounted at the target path."""
 
 
 def mount_path(text: str) -> str:
-    """Return *text* when it is a path that an app can be mounted under,
-    and raise ``NotAPath`` otherwise.  Such a path begins with a slash,
-    does not end with one, and does not have a part that is empty, ``.``
-    or ``..``."""
+    """Validate a sub-application mount path.
+
+    Args:
+        text: Candidate path prefix. Must start with ``/``, not end with ``/``,
+            and contain no empty, ``.``, or ``..`` segments.
+
+    Returns:
+        The validated path string unchanged.
+
+    Raises:
+        NotAPath: If ``text`` violates any path constraint.
+    """
     parts = text.split("/")[1:]
     if not text.startswith("/") or len(parts) == 0 or any(part in ("", ".", "..") for part in parts):
         raise NotAPath(f"an app is mounted under a path such as /acme, not under {text!r}")
@@ -99,11 +110,16 @@ def mount_path(text: str) -> str:
 
 
 class Served:
-    """The app of a ``RestApp``, as an ASGI app that follows the
-    ``RestApp``.  At each request, it is the app with the routes, services,
-    middleware and mounted apps that the ``RestApp`` has at that moment.
-    It builds the app again after a change, and a request that is already
-    open stays with the app that received it."""
+    """Dynamic ASGI wrapper that tracks live mutations to a ``RestApp``.
+
+    Lazily rebuilds the underlying ``FastAPI`` application whenever
+    ``RestApp.version`` changes so new routes, services, middleware, and
+    mounted sub-apps take effect on subsequent requests. In-flight requests
+    continue running against the application snapshot that accepted them.
+
+    Args:
+        rest: The ``RestApp`` instance to track.
+    """
 
     def __init__(self, rest: RestApp) -> None:
         self.rest = rest
@@ -111,7 +127,7 @@ class Served:
         self._version = -1
 
     def app(self) -> FastAPI:
-        """Return the app as the ``RestApp`` is now."""
+        """Return the current ``FastAPI`` snapshot, rebuilding it if ``RestApp.version`` changed."""
         if self._app is None or self._version != self.rest.version:
             self._version, self._app = self.rest.version, self.rest.build()
         return self._app
@@ -121,18 +137,22 @@ class Served:
 
 
 class RestApp:
-    """The app of a deployment, to which plugins add routes.
+    """Mutable HTTP application registry to which plugins attach routes and services.
 
-    ``build`` returns the app with what the ``RestApp`` holds at that
-    moment.  ``serving`` returns an app that follows this one: a route, a
-    shared service, a middleware or a mounted app that is added or removed
-    later is present, or gone, at the next request.  A server serves the
-    app that ``serving`` returns.
+    :meth:`build` returns a point-in-time ``FastAPI`` snapshot, while
+    :meth:`serving` returns a :class:`Served` ASGI wrapper that rebuilds on
+    change so plugins mounted or unmounted at runtime take effect on the next
+    request.
 
-    Another app can be mounted under a path of this one (``mount``).  Its
-    routes are then served under that path, with its own sign-in and
-    whatever middleware wraps it.  The code that mounts the app chooses the
-    path, and the mounted app does not know the path.
+    Sub-applications can be mounted under path prefixes via :meth:`mount`. Each
+    mounted app keeps its own authentication, services, and middleware without
+    needing to know its external mount path.
+
+    Args:
+        identity: Identity provider for caller authentication.
+        gate: Gate for resolving role scopes.
+        title: OpenAPI document title.
+        summary: OpenAPI document summary.
     """
 
     def __init__(self, identity: Identity, gate: Gate, *, title: str = TITLE, summary: str = SUMMARY) -> None:
@@ -144,19 +164,20 @@ class RestApp:
         self.services: dict[type, object] = {}
         self.middleware: list[Middleware] = []
         self.mounted: dict[str, RestApp] = {}
-        """Each app that is mounted under a path of this one."""
+        """Sub-applications mounted under path prefixes of this app."""
         self.version = 0
-        """Counts the changes to what the app holds.  ``Served`` builds the
-        app again when this count differs from the version that it built."""
+        """Monotonic mutation counter; ``Served`` rebuilds the ASGI app whenever
+        this value changes."""
         self._served = Served(self)
 
     @contextmanager
     def include(self, router: APIRouter) -> Iterator[None]:
-        """Add *router* to the app until the context exits.  A route
-        requires a token when it takes a dependency from
-        ``tinderbox.rest.deps``: ``Caller`` for who is asking, ``Seen`` and
-        ``Admin`` over the knowledge service, and ``AsRole`` and
-        ``AsOperator`` over the runtime."""
+        """Include ``router`` in the application for the duration of the context.
+
+        Routes require authentication if they declare a dependency from
+        ``tinderbox.rest.deps`` (``Caller``, ``Seen``, ``Admin``, ``AsRole``,
+        ``AsOperator``, or ``Watcher``).
+        """
         self.routers.append(router)
         self.version += 1
         try:
@@ -167,9 +188,13 @@ class RestApp:
 
     @contextmanager
     def share[T](self, kind: type[T], service: T) -> Iterator[None]:
-        """Make the app's routes use *service* where they ask for a *kind*,
-        until the context exits.  The app holds only one service of each
-        kind."""
+        """Register ``service`` under ``kind`` for dependency injection until exit.
+
+        At most one service may be registered per ``kind``.
+
+        Raises:
+            ValueError: If a service of type ``kind`` is already registered.
+        """
         if kind in self.services:
             raise ValueError(f"the app has a {kind.__name__} already")
         self.services[kind] = service
@@ -182,10 +207,11 @@ class RestApp:
 
     @contextmanager
     def wrap(self, middleware: Middleware) -> Iterator[None]:
-        """Wrap the app in *middleware* until the context exits.  The
-        middleware sees each request before any route, and each response
-        after the route, including the response to an error.  The first
-        middleware that is added is the outermost."""
+        """Wrap the application in ``middleware`` for the duration of the context.
+
+        Middleware runs around every request and response (including error
+        responses), with the first registered middleware outermost.
+        """
         self.middleware.append(middleware)
         self.version += 1
         try:
@@ -196,12 +222,16 @@ class RestApp:
 
     @contextmanager
     def mount(self, path: str, app: RestApp) -> Iterator[None]:
-        """Serve *app* under *path* of this app until the context exits:
-        ``/turns`` of *app* is then ``/acme/turns`` here.  Raise
-        ``PathTaken`` when another app is mounted under *path*.  When this
-        app has its own route for a path under *path*, a request for that
-        path goes to this app's route, which is found first, and not to
-        *app*."""
+        """Mount ``app`` under ``path`` for the duration of the context.
+
+        For example, mounting at ``/acme`` exposes ``app``'s ``/turns`` route
+        at ``/acme/turns``. If this parent app defines a route colliding with
+        a path under ``path``, the parent's route matches first.
+
+        Raises:
+            NotAPath: If ``path`` is invalid or ``app`` is ``self``.
+            PathTaken: If another sub-application is already mounted at ``path``.
+        """
         path = mount_path(path)
         if path in self.mounted:
             raise PathTaken(f"an app is mounted under {path} already")
@@ -216,34 +246,33 @@ class RestApp:
             self.version += 1
 
     def build(self) -> FastAPI:
-        """Return the app as it is now, with its sign-in, each router that
-        was added, each middleware around it, and each app that is mounted
-        under one of its paths.  A change to this ``RestApp`` after the call
-        does not reach the app that was built, but a mounted app follows
-        its own ``RestApp``."""
+        """Build a point-in-time ``FastAPI`` application from the current state.
+
+        Subsequent mutations to this ``RestApp`` do not affect the returned
+        snapshot, though each mounted sub-application continues to delegate
+        dynamically to its own ``RestApp``.
+        """
         app = app_over(self.identity, self.gate, self.services, self.routers, title=self.title, summary=self.summary, middleware=self.middleware)
         for path, mounted in self.mounted.items():
             app.mount(path, mounted.serving())
         return app
 
     def serving(self) -> Served:
-        """Return the app to pass to a server, which follows this
-        ``RestApp``."""
+        """Return the live :class:`Served` ASGI wrapper tracking this ``RestApp``."""
         return self._served
 
 
 class RestConfig(PluginConfig):
     title: str = TITLE
     summary: str = SUMMARY
-    """What the app calls itself in its OpenAPI document."""
+    """Application summary exposed in the OpenAPI document."""
 
 
 class Rest(Plugin[RestConfig]):
-    """Provides the deployment's app, with sign-in and no other route.
+    """Provides the deployment's ``RestApp`` with authentication routes.
 
-    The app can carry the runtime, so this plugin tells the gate which
-    nouns the runtime owns.  The gate then refuses a grant on any other
-    ``runtime.`` noun.
+    Also registers the runtime's gate nouns so that grants referencing unknown
+    ``runtime.*`` nouns are rejected.
     """
 
     needs = (Identity, Gate)
@@ -256,9 +285,7 @@ class Rest(Plugin[RestConfig]):
 
 
 class KnowledgeRoutes(Plugin):
-    """Adds the routes over the knowledge service to the app: the
-    knowledge base as a role may read and write it, and the
-    administration."""
+    """Mounts knowledge-base and administration routes over ``KnowledgeService``."""
 
     needs = (KnowledgeService, RestApp)
 
@@ -270,9 +297,7 @@ class KnowledgeRoutes(Plugin):
 
 
 class RuntimeRoutes(Plugin):
-    """Adds the routes over the runtime to the app: a role's turns, a
-    message sent as a role, and, for a role that holds the scopes, the
-    parked turns and the consumers of the log."""
+    """Mounts runtime routes for turns, message submission, parked turns, and log consumers."""
 
     needs = (Runtime, RestApp)
 
@@ -284,12 +309,13 @@ class RuntimeRoutes(Plugin):
 
 
 class EventRoutes(Plugin):
-    """Adds the stream of the runtime's log to the app: ``GET /events``,
-    as server-sent events.  The plugin makes the log's feed and runs it as
-    the plugin's task.  When the app is about to stop being served, the
-    plugin stops the feed, and each open stream ends.
+    """Mounts the runtime log SSE stream (``GET /events``) and manages its background ``Feed``.
 
-    A subclass can override a step: ``feed`` makes the feed.
+    Listens for ``AppClosing`` to stop the feed so open SSE streams terminate
+    promptly during shutdown.
+
+    Subclass hooks:
+        * :meth:`feed`: Override to customize ``Feed`` construction.
     """
 
     needs = (Runtime, RestApp)
@@ -303,16 +329,16 @@ class EventRoutes(Plugin):
         ctx.spawn(feed.run)
 
     def feed(self, runtime: Runtime) -> Feed:
-        """Return the feed of this deployment's log."""
+        """Construct the ``Feed`` instance for ``runtime``."""
         return Feed(runtime)
 
 
 class TrajectoryRoutes(Plugin):
-    """Adds the agents' trajectories to the app: ``GET /trajectories``,
-    the runs of one turn, and ``GET /trajectories/events``, every event as
-    server-sent events.  The plugin registers the routes' noun,
-    ``trajectory.events``, with the gate.  When the app is about to stop
-    being served, the plugin ends each open stream."""
+    """Mounts agent trajectory endpoints (``GET /trajectories``, ``GET /trajectories/events``).
+
+    Registers the ``trajectory.events`` gate noun and listens for
+    ``AppClosing`` to terminate open trajectory SSE streams cleanly.
+    """
 
     needs = (Recorder, RestApp)
 
@@ -326,8 +352,7 @@ class TrajectoryRoutes(Plugin):
 
 class MountConfig(GroupConfig):
     path: str
-    """The path of the app above under which the group's app is served,
-    for example ``/acme``."""
+    """Mount path prefix under the parent application (for example, ``/acme``)."""
 
     @field_validator("path")
     @classmethod
@@ -336,19 +361,16 @@ class MountConfig(GroupConfig):
 
 
 class MountedGroup(GroupOf[MountConfig]):
-    """Mounts its entries as a group, as ``group`` does, and serves the
-    group's app under a path of the app above.
+    """Mounts a plugin group as an isolated sub-application under a parent path prefix.
 
-    This entry names the path.  The group's entries name their own
-    ``rest`` and add their routes to it as any deployment does, and they
-    do not know where they are served.  So one file of entries can be
-    mounted under as many paths as there are entries that include it.
+    The parent entry specifies ``path``, while the nested group defines its own
+    ``rest`` and route plugins without knowing where it is mounted. The same
+    group file can therefore be mounted under multiple prefixes.
 
-    The group is an app of its own, so every service that one of its
-    plugins provides belongs to the group.  The group's app, sign-in and
-    runtime are not those of the app above, and two such groups side by
-    side each have their own.  An entry that names its realms itself, with
-    ``isolate``, gets those realms instead of this isolation.
+    Isolation is enabled by default (``isolate = True``), giving each mounted
+    group its own ``RestApp``, ``Identity``, ``Runtime``, and other services
+    separate from the parent and sibling groups unless overridden via explicit
+    ``isolate`` configuration.
     """
 
     isolate = True
@@ -365,18 +387,22 @@ class MountedGroup(GroupOf[MountConfig]):
 
 class SessionConfig(PluginConfig):
     cookie: str = Field(default=COOKIE, min_length=1)
-    """The name of the cookie.  A browser keeps cookies by host and not by
-    port, so two deployments on one host must use two names."""
+    """Session cookie name.
+
+    Browsers scope cookies by host rather than port, so multiple deployments on
+    the same host must configure distinct cookie names.
+    """
 
 
 class SessionRoutes(Plugin[SessionConfig]):
-    """Adds a session for a page in a browser to the app: ``POST /session``
-    signs in to a cookie, ``DELETE /session`` makes the browser drop the
-    cookie, and the cookie signs a request that does not have an
-    ``Authorization`` header.
+    """Enables cookie-based sessions for browser clients.
 
-    A subclass can override a step: ``sessions`` makes the object that
-    reads and writes the cookie.
+    Mounts ``POST /session`` and ``DELETE /session``, and shares ``Sessions`` so
+    requests without an ``Authorization`` header authenticate via the session
+    cookie.
+
+    Subclass hooks:
+        * :meth:`sessions`: Override to customize the ``Sessions`` instance.
     """
 
     needs = (RestApp,)
@@ -387,15 +413,18 @@ class SessionRoutes(Plugin[SessionConfig]):
         await ctx.enter(rest.include(session.router))
 
     def sessions(self) -> Sessions:
-        """Return this deployment's sessions."""
+        """Construct the ``Sessions`` instance for this deployment."""
         return Sessions(self.config.cookie)
 
 
 class CorsConfig(PluginConfig):
     origins: list[str] = Field(min_length=1)
-    """Each origin whose pages may call the app: a scheme, a host and a
-    port, such as ``http://localhost:5173``.  A ``*`` is not allowed,
-    because the app accepts a cookie, and a cookie is not for every site."""
+    """Allowed cross-origin browser frontends (``scheme://host[:port]``, e.g.
+    ``http://localhost:5173``).
+
+    Wildcard ``*`` is disallowed because credentialed cookie requests require
+    explicit origins.
+    """
 
     @field_validator("origins")
     @classmethod
@@ -404,13 +433,14 @@ class CorsConfig(PluginConfig):
 
 
 class Cors(Plugin[CorsConfig]):
-    """Lets the pages of the origins in its settings call the app from a
-    browser.  The middleware answers the browser's preflight request, and
-    each response says that the page may read it, with a session's cookie.
-    The app also accepts a write by cookie from these origins.
+    """Enables CORS and trusted-origin cookie writes for configured browser frontends.
 
-    A subclass can override a step: ``middleware`` makes the middleware
-    that wraps the app.
+    Installs CORS middleware for preflight and credentialed responses, and
+    shares ``Origins`` on app state so cookie-authenticated writes from those
+    origins pass CSRF verification.
+
+    Subclass hooks:
+        * :meth:`middleware`: Override to customize the CORS middleware.
     """
 
     needs = (RestApp,)
@@ -421,23 +451,25 @@ class Cors(Plugin[CorsConfig]):
         await ctx.enter(rest.wrap(self.middleware()))
 
     def middleware(self) -> Middleware:
-        """Return Starlette's own CORS middleware for the origins in the
-        settings: any method, any header, and the cookie."""
+        """Return Starlette's ``CORSMiddleware`` allowing credentials, all methods,
+        and all headers for the configured origins."""
         return Middleware(CORSMiddleware, allow_origins=self.config.origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 
 class IdentityConfig(PluginConfig):
     directory: Path
-    """The identity's directory, which `python -m tinderbox.identity
-    create` made.  A relative path is resolved against the directory of the
-    deployment file."""
+    """Identity directory created by ``python -m tinderbox.identity create``.
+
+    Relative paths are resolved against the deployment file's directory.
+    """
 
 
 class IdentityOf(Plugin[IdentityConfig]):
-    """Provides the identity of a directory: the principals, and the
-    secret that signs their tokens.  It is for a deployment without a
-    knowledge server, because a knowledge server provides its own
-    identity."""
+    """Provides a standalone ``Identity`` opened from a directory.
+
+    Intended for deployments without a knowledge service, since
+    ``KnowledgeService`` provides its own ``Identity``.
+    """
 
     provides = (Identity,)
 
@@ -447,15 +479,18 @@ class IdentityOf(Plugin[IdentityConfig]):
 
 class GateConfig(PluginConfig):
     directory: Path
-    """The gate's directory, which `python -m tinderbox.gate create`
-    made.  A relative path is resolved against the directory of the
-    deployment file."""
+    """Gate directory created by ``python -m tinderbox.gate create``.
+
+    Relative paths are resolved against the deployment file's directory.
+    """
 
 
 class GateOf(Plugin[GateConfig]):
-    """Provides the gate of a directory: the scopes of each role.  It is
-    for a deployment without a knowledge server, because a knowledge server
-    provides its own gate."""
+    """Provides a standalone ``Gate`` opened from a directory.
+
+    Intended for deployments without a knowledge service, since
+    ``KnowledgeService`` provides its own ``Gate``.
+    """
 
     provides = (Gate,)
 
@@ -466,12 +501,12 @@ class GateOf(Plugin[GateConfig]):
 class WebServerConfig(PluginConfig):
     host: str = "127.0.0.1"
     port: int = 8765
-    """Port 0 takes a free port, and ``WebServer.port`` returns the port
-    that it took."""
+    """Port to bind. Port ``0`` selects an ephemeral free port, available via
+    ``WebServer.port`` after startup."""
 
 
 class WebServer(Plugin[WebServerConfig]):
-    """Serves the app over HTTP, with uvicorn."""
+    """Serves ``RestApp`` over HTTP using Uvicorn."""
 
     needs = (RestApp,)
 
@@ -488,18 +523,25 @@ class WebServer(Plugin[WebServerConfig]):
         ctx.spawn(lambda: self.serve(rest, grace), stop=self.stop)
 
     async def serve(self, rest: RestApp, grace: float) -> None:
-        """Serve the app until ``stop``, as the app is at each request.
-        After ``stop``, a request that is still open has *grace* seconds,
-        the grace period that the kernel gives this task, because uvicorn
-        would otherwise wait for the request for ever."""
+        """Run Uvicorn against ``rest.serving()`` until :meth:`stop` is called.
+
+        Args:
+            rest: Application registry whose live ASGI wrapper is served.
+            grace: Graceful shutdown timeout in seconds (passed to Uvicorn as
+                ``timeout_graceful_shutdown`` so open connections cannot block
+                shutdown indefinitely).
+        """
         config = uvicorn.Config(rest.serving(), host=self.config.host, port=self.config.port, timeout_graceful_shutdown=math.ceil(grace))
         self.server = uvicorn.Server(config)
         await self.server.serve()
 
     def stop(self) -> None:
-        """Make the server exit.  This method first emits ``AppClosing``
-        for the app, so that an open stream ends now and the server does not
-        wait for it."""
+        """Initiate server shutdown.
+
+        Emits ``AppClosing`` first so long-lived routes (such as SSE streams)
+        close immediately instead of delaying graceful shutdown, then sets
+        Uvicorn's ``should_exit`` flag.
+        """
         if self.rest is not None and self.events is not None:
             self.events.emit(AppClosing(self.rest))
         if self.server is not None:
@@ -507,7 +549,7 @@ class WebServer(Plugin[WebServerConfig]):
 
     @property
     def port(self) -> int:
-        """The port that the server listens on, once it has started."""
+        """Actual bound listening port, available after the server has started."""
         if self.server is None or not self.server.started:
             raise RuntimeError("the web server has not started")
         return self.server.servers[0].sockets[0].getsockname()[1]

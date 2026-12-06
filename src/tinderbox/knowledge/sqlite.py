@@ -1,14 +1,14 @@
-"""A store in one SQLite file.
+"""Single-file SQLite implementation of ``Store``.
 
-The store has three tables, whatever the ontology says: ``entities``,
-``attributes`` and ``links``.  An attribute holds its value as JSON, and
-beside it the text or the number that it is compared by, so each kind of
-value has a column of its own type.  A fourth table is the search's
-trigram index, and a fifth has one row: the ontology, as a document.
+Uses three fixed core tables regardless of ontology—``entities``,
+``attributes``, and ``links``—where ``attributes`` stores each property's
+canonical JSON alongside dedicated ``text`` and ``number`` comparison columns.
+Additional tables store the FTS5 trigram index (``search``), the single-row
+ontology document (``ontology``), and opaque consumer marks (``marks``).
 
-The file belongs to this store alone.  ``create`` marks the file as a
-knowledge store, and ``open`` raises ``NotAStore`` for a file that is not
-marked.
+The SQLite file is owned exclusively by this store. ``SqliteStore.create``
+stamps ``PRAGMA application_id`` (``APPLICATION_ID``) and ``PRAGMA user_version``
+(``FORM``); ``SqliteStore.open`` raises ``NotAStore`` if either does not match.
 """
 
 from __future__ import annotations
@@ -28,12 +28,10 @@ from tinderbox.knowledge.selection import Condition, Group, Selection
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Write
 
 APPLICATION_ID = 0x544B4E57
-"""The SQLite ``application_id`` that marks a file as a Tinderbox
-knowledge store ("TKNW")."""
+"""SQLite ``application_id`` magic number marking a Tinderbox knowledge store (``"TKNW"``)."""
 
 FORM = 3
-"""The form of the tables.  ``open`` raises ``NotAStore`` for a file of
-another form."""
+"""Database schema version stored in ``PRAGMA user_version``; ``open`` raises ``NotAStore`` on mismatch."""
 
 _TABLES = (
     "CREATE TABLE entities (type TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (type, id)) WITHOUT ROWID",
@@ -57,13 +55,15 @@ _SQL = {"=": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
 
 class NotAStore(Exception):
-    """Raised when the file is not a Tinderbox knowledge store, or when it
-    has another form."""
+    """Raised when a file is not a Tinderbox knowledge store or has an incompatible schema version."""
 
 
 class SqliteStore:
-    """A store in the SQLite file at a path.  ``create`` creates the file,
-    and ``open`` opens a file that ``create`` created."""
+    """Single-file SQLite ``Store`` implementation.
+
+    Use ``create`` to initialize a new database file and ``open`` to open an
+    existing one.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -71,6 +71,11 @@ class SqliteStore:
 
     @classmethod
     def create(cls, path: str | Path) -> Self:
+        """Create and initialize a new SQLite knowledge store at *path*.
+
+        Raises:
+            FileExistsError: If *path* already exists.
+        """
         where = Path(path)
         if where.exists():
             raise FileExistsError(f"{where} is there already")
@@ -85,6 +90,13 @@ class SqliteStore:
 
     @classmethod
     def open(cls, path: str | Path) -> Self:
+        """Open an existing SQLite knowledge store at *path*.
+
+        Raises:
+            FileNotFoundError: If *path* does not exist.
+            NotAStore: If *path* is not a valid SQLite store matching
+                ``APPLICATION_ID`` and ``FORM``.
+        """
         where = Path(path)
         if not where.is_file():
             raise FileNotFoundError(f"{where} is not there")
@@ -213,9 +225,10 @@ class SqliteStore:
 
     @staticmethod
     def _cell(column: str) -> str:
-        """Return the SQL that selects the cell of one property of the
-        entity ``e``: its text or its number.  The property's name is a
-        query parameter."""
+        """Return a scalar subquery selecting ``a.<column>`` (``text`` or ``number``) for entity ``e``.
+
+        Expects the property name as a single bound SQL parameter.
+        """
         return f"SELECT a.{column} FROM attributes a WHERE a.type = e.type AND a.id = e.id AND a.name = ?"
 
     def _where(self, node: Condition | Group, arguments: list[Any]) -> str:

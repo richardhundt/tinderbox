@@ -1,10 +1,12 @@
-"""Serve the knowledge service of a directory over HTTP.
+"""CLI entry point for serving a knowledge-service directory over HTTP.
+
+Usage::
 
     python -m tinderbox.rest DIR --port 8765
 
-This command is the short way to run a knowledge server, without a
-deployment file.  With a deployment file, ``python -m firebox run`` serves
-whatever the file names.  The command is a Typer command.
+Provides a Typer shortcut for running a standalone knowledge server without a
+deployment file. For multi-plugin deployments defined in a configuration file,
+use ``python -m firebox run``.
 """
 
 import sys
@@ -29,12 +31,19 @@ def serve(
     host: Annotated[str, typer.Option(help="The address to listen on.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="The port to listen on.")] = 8765,
 ) -> None:
-    """Serve the knowledge service of a directory over HTTP, until it is stopped."""
+    """Serve a deployment directory's knowledge service over HTTP until interrupted."""
     uvicorn.run(create_app(lambda: KnowledgeService.open(directory)), host=host, port=port)
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run the command, and return its exit code for the shell."""
+    """Run the Typer CLI and return its process exit code.
+
+    Args:
+        arguments: Command-line arguments, or None to read from ``sys.argv``.
+
+    Returns:
+        Integer exit status suitable for ``sys.exit``.
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

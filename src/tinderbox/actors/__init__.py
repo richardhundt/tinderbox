@@ -1,36 +1,34 @@
-"""Actors: what a role needs when a person, a language model or a decision
-model acts as it.
+"""Actors for human-, LLM-, and decision-model-driven protocol roles.
 
-The dispatcher calls an actor with a **turn**: the message templates
-that its role can send now in one enactment, and the record of the role.
-The actor returns a transaction, or nothing, and the engine decides
-whether to accept the transaction.
+A dispatcher invokes an actor with a ``Turn`` containing the message templates
+its role can currently send in an enactment together with the role's record.
+The actor returns a transaction (or nothing), and the engine decides whether
+to accept it. Plain function-backed roles need nothing from this package
+because the function itself is the actor.
 
-A role that a **person** acts as:
+Human-driven roles (HTML forms)::
 
-    html = form(protocol, turn, action="/send")       # one form for each message
-    transaction(protocol, turn, posted_fields)        # what the person posted, as a transaction
+    html = form(protocol, turn, action="/send")       # one form per available message
+    transaction(protocol, turn, posted_fields)        # convert posted fields to a transaction
 
-A role that a **language model** acts as, the agent harness, on Pydantic AI:
+LLM-backed roles (Pydantic AI agent harness)::
 
     support = AgentActor(protocol, model, tools=[...], prompts=Prompts(...))
-    await support(turn)                               # a transaction, or ``NoMessage``
+    await support(turn)                               # returns a Transaction or raises NoMessage
 
-A role that a **decision model** acts as, which can only choose:
+Decision-model-backed roles (discrete choice only)::
 
     triage = DecisionActor(protocol, model, "triage", ontology={...}, threshold=0.6)
-    await triage(turn)                                # a transaction, or ``Undecided``
+    await triage(turn)                                # returns a Transaction or raises Undecided
 
-``TRANSIENT`` and ``PERMANENT`` sort the errors of those actors by kind,
-for a dispatcher's retry policy.
+``TRANSIENT`` and ``PERMANENT`` classify model-actor exception types for
+dispatcher retry policies.
 
-A role that a function acts as does not need anything from this package,
-because the function is the actor.
+Layer boundary:
+    Standalone piece. Imports ``flint-lang``, Pydantic AI, Jinja2, and AG-UI
+    events. Does not import the host because a ``Turn`` is plain data.
 
-``docs/actors.md`` has the form of a turn, the rules and the limits.
-
-This piece imports flint-lang, Pydantic AI, Jinja and AG-UI's events.
-It does not import the host, because a turn is data.
+See ``docs/actors.md`` for the ``Turn`` schema, rules, and limits.
 """
 
 from tinderbox.actors.agent import AgentActor, ClosedToolset

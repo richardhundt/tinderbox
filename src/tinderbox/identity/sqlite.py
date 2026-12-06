@@ -1,11 +1,10 @@
-"""A principal store in one SQLite file.
+"""SQLite implementation of `PrincipalStore` backed by a single database file.
 
-Two tables: ``principals`` and ``bindings``.  The file holds only the hash
-of each key, and it does not hold any token.
-
-The file belongs to this store alone.  ``create`` marks the file as a
-principal store, and ``open`` raises ``NotAPrincipalStore`` for a file
-without that mark.
+Uses two `WITHOUT ROWID` tables: `principals(name, key)` (storing only key
+hashes, never tokens) and `bindings(name, role)`. The file belongs exclusively
+to this store; `create` stamps `PRAGMA application_id` and
+`PRAGMA user_version`, and `open` raises `NotAPrincipalStore` if either does
+not match.
 """
 
 from __future__ import annotations
@@ -17,12 +16,10 @@ from types import TracebackType
 from typing import Self
 
 APPLICATION_ID = 0x544B4944
-"""The ``application_id`` that marks a file as a principal store of
-Tinderbox ("TKID")."""
+"""SQLite `application_id` identifying a Tinderbox principal store (ASCII `TKID`)."""
 
 FORM = 1
-"""The format version of the tables.  ``open`` refuses a file with
-another format version."""
+"""Schema version stored in SQLite `user_version`; `open` rejects mismatches."""
 
 _TABLES = (
     "CREATE TABLE principals (name TEXT PRIMARY KEY, key TEXT NOT NULL) WITHOUT ROWID",
@@ -31,13 +28,15 @@ _TABLES = (
 
 
 class NotAPrincipalStore(Exception):
-    """Raised when a file is not a principal store of Tinderbox, or when it
-    has a different format version."""
+    """Raised when a file is not a valid Tinderbox principal store or has an incompatible schema version."""
 
 
 class SqlitePrincipalStore:
-    """A principal store in the SQLite file at a path.  ``create`` creates
-    the file, and ``open`` opens a file that ``create`` created."""
+    """Thread-safe SQLite-backed `PrincipalStore`.
+
+    Use `create` to initialize a new WAL-mode database file and `open` to load
+    an existing one.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection

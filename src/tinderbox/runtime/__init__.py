@@ -1,57 +1,52 @@
-"""The runtime, which runs the protocols of a deployment.
+"""Protocol runtime service for executing a deployment's protocols.
 
     runtime = Runtime(log, [refund])
     with runtime.assign("Refund/support", support):
-        await runtime.run()                       # asks as the log says, until ``stop``
+        await runtime.run()  # dispatches due turns from the log until stop()
 
-This package is a service.  It combines three pieces, the log, the host
-and the actors, and does not change any of them.  The runtime makes the
-host on the log, assigns each role its actor, and the dispatcher asks the
-actors.  The runtime does not keep a store of its own and does not know
-HTTP.
+This package sits at the service layer. It composes three underlying pieces—the
+log, the host, and the actors—without modifying any of them. It mounts the host
+on the log, binds roles to actors, and drives actor dispatch. It owns no
+private store and has no HTTP dependency.
 
-As plugins (``tinderbox.yml``):
+Plugins (configured in `tinderbox.yml`):
+    - `sqlite-log`: provides the durable log.
+    - `sqlite-state`: persists per-role enactment records in a SQLite file.
+    - `memory-state`: holds per-role enactment records in memory.
+    - `runtime`: constructs the host and dispatcher; provides `Runtime` and `Toolsets`.
+    - `function`: binds a Python callable to act as a role.
+    - `agent`: binds an LLM agent (with tools offered to the role) to act as a role.
+    - `decision`: binds a decision model to act as a role.
+    - `trajectory`: records per-turn agent activity alongside the log; provides `Recorder`.
 
-    sqlite-log     provides the log
-    sqlite-state   provides the state: the record of each role in each enactment, in a file
-    memory-state   provides the state, kept in the process
-    runtime        the host and the dispatcher; provides ``Runtime`` and ``Toolsets``
-    function       the deployment's own function acts as a role
-    agent          a language model acts as a role, with the tools that are offered to the role
-    decision       a decision model acts as a role
-    trajectory     keeps what the agents did in each turn, beside the log; provides ``Recorder``
+`Runtime.run` runs each actor dispatch in its own task, allowing concurrent
+invocations across enactments and roles. `Runtime` imposes no concurrency cap;
+`Runtime.open` lists active dispatches, and the `ask-limits` plugin
+(`tinderbox.limits`) throttles dispatches until a slot is free.
 
-``Runtime.run`` runs each ask in a task of its own, so the asks of two
-enactments are open at the same time.  The runtime does not limit how
-many asks are open.  ``Runtime.open`` lists the open asks, and the plugin
-``ask-limits`` (``tinderbox.limits``) holds an ask until a slot is free.
+`Runtime.attach` registers named log consumers (such as the bridge) so operators
+can inspect consumer progress via `Operating.consumers`.
 
-``Runtime.attach`` registers a consumer of the log, such as the bridge,
-under a name.  An operator then sees how far that consumer has come
-(``Operating.consumers``).
+`Feed` fans out appended log entries to multiple concurrent readers, each from
+its own offset. `Runtime.watching` determines which entries a reader may see.
 
-``Feed`` passes the entries of the log, as they are added, to many
-readers at once, each reader from its own offset.  ``Runtime.watching``
-decides which entries a reader sees.
+The runtime emits `firebox.Events`: notifications (`TurnParked`, `AgentEvent`,
+`AskEnded`) and three waterfalls (`Asking` around each actor dispatch,
+`ModelRequesting` around each LLM request, and `ToolCalling` around each agent
+tool execution). Under the kernel, plugins subscribe via `ctx.on`. `Recorder`
+persists agent activity per turn as AG-UI events and supports multiple
+concurrent followers (`docs/trajectory.md`).
 
-The runtime fires events (``firebox.Events``): ``TurnParked``,
-``AgentEvent``, ``AskEnded``, and three waterfalls: ``Asking`` around each
-ask of an actor, ``ModelRequesting`` around each request of an agent to
-its model, and ``ToolCalling`` around each tool that an agent calls.
-Under the kernel a plugin listens with ``ctx.on``.  The ``Recorder``
-listens to what the agents do and keeps it by turn, as AG-UI events, and
-many readers can follow the ``Recorder`` (``docs/trajectory.md``).
+Plugins offer tools to roles through `Toolsets`. Each agent is constructed with
+the toolsets offered to its role; `tinderbox.tools` registers knowledge tools
+this way.
 
-Plugins offer tools to roles through ``Toolsets``.  An agent is made with
-what was offered to its role; ``tinderbox.tools`` offers the knowledge
-tools that way.
-
-From a shell, for a deployment that does not run:
+CLI commands for stopped deployments:
 
     python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
     python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
 
-``docs/runtime.md`` has the rules, the choices and the limits.
+See `docs/runtime.md` for runtime rules, design choices, and limits.
 """
 
 from tinderbox.runtime.plugin import (

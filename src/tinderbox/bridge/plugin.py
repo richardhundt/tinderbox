@@ -1,9 +1,11 @@
-"""The bridge as a plugin.
+"""Firebox plugin that runs the bridge inside a deployment.
+
+Example plugin configuration::
 
     - id: bridge
       name: bridge
       config:
-        as: bridge                       # the role that it writes as
+        as: bridge                       # role identity used to write through the gate
         facts:
           Refund:
             RequestReturn:
@@ -11,18 +13,16 @@
                 id: returnId
                 set: {order: orderId, item: item, reason: reason}
 
-The plugin needs the log, the runtime, whose protocols it reads, and the
-knowledge service.  The plugin attaches the bridge to the runtime as a
-consumer of the log, under the id of its entry.  An operator can then see
-the bridge's position, and can make the bridge retry and rewind
+Requires ``Log``, ``Runtime`` (for protocol definitions), and ``KnowledgeService``.
+Attaches the bridge to the runtime as a log consumer under the plugin entry's id
+so operators can inspect its position and trigger retry or rewind
 (``Operating.consumers``, ``GET /consumers``).
 
-The bridge writes through the gate, as the role that its entry names.  The
-operator must grant that role the scopes that its facts need, and
-``knowledge.marks:read`` and ``knowledge.marks:write``.  When the role
-lacks one of these scopes, the service refuses while the plugin is
-mounted, and nothing starts.  The same happens when the facts do not fit
-the protocols or the ontology.
+Writes go through the knowledge service gate under the configured role. The
+operator must grant that role the scopes required by its facts along with
+``knowledge.marks:read`` and ``knowledge.marks:write``. If any required scope is
+missing, or if the declared facts do not match the protocols or ontology, mounting
+fails before startup completes.
 """
 
 from __future__ import annotations
@@ -43,9 +43,11 @@ from tinderbox.service import MARKS, GatedKnowledge, KnowledgeService
 
 
 class GatedBridge(Bridge):
-    """A bridge that writes through the gate of a knowledge service, as a
-    role.  The bridge reads the role's scopes for each batch, so a revoked
-    grant no longer applies from the next batch on."""
+    """``Bridge`` that writes through a ``KnowledgeService`` gate as a configured role.
+
+    Re-fetches the role's active scopes on each batch so revoked grants take
+    effect starting with the next batch.
+    """
 
     def __init__(self, log: Log, service: KnowledgeService, role: str, protocols: list[Protocol], facts: Facts, **more: Any) -> None:
         super().__init__(log, service.knowledge, protocols, facts, **more)
@@ -56,9 +58,15 @@ class GatedBridge(Bridge):
         return await self.service.seen(self.role)
 
     async def check(self) -> None:
-        """Check that the facts fit, and that the role may write each fact
-        and keep the bridge's mark.  Raise the service's ``Refused``
-        otherwise."""
+        """Validate facts against protocols/ontology and verify all required role scopes.
+
+        Checks ``knowledge.marks:read``, ``knowledge.marks:write``, write access on
+        every mutated entity type, and read access on link target types.
+
+        Raises:
+            BadFacts: If the facts do not match the protocols or ontology.
+            Refused: If the role lacks any required scope.
+        """
         await super().check()
         view = GatedKnowledge(self.service.knowledge, await self.service.scopes(self.role))
         view.need(READ, MARKS)
@@ -75,24 +83,25 @@ class GatedBridge(Bridge):
 
 
 class BridgeConfig(PluginConfig):
+    """Configuration for ``BridgePlugin``."""
+
     role: str = Field("bridge", alias="as")
-    """The role that the bridge writes as.  It does not need to be a role of
-    a protocol.  The operator grants the role its scopes."""
+    """Role identity used to write through the gate (YAML alias ``as``; need not be a protocol role; operator grants its scopes)."""
     facts: dict[str, dict[str, list[dict[str, Any]]]]
-    """The facts that each message makes, by protocol name and by message
-    name (``tinderbox.bridge.Facts``)."""
+    """Message-to-fact declarations keyed by protocol name and message name (``tinderbox.bridge.Facts``)."""
     mark: str = MARK
-    """The name of the bridge's mark in the knowledge base."""
+    """Mark name storing the bridge's log position in the knowledge base."""
 
 
 class BridgePlugin(Plugin[BridgeConfig]):
-    """Follows the deployment's log and writes the facts of its messages to
-    the knowledge base.  The plugin provides the ``Bridge``, and attaches
-    it to the runtime as a consumer of the log, so that an operator can ask
-    for the bridge's position.
+    """Tails the deployment log and projects message facts into the knowledge base.
 
-    A subclass can override a step: ``bridge`` creates the bridge, which
-    can be a subclass of ``Bridge`` that overrides ``changes``.
+    Provides ``Bridge`` and registers it on ``Runtime`` as a log consumer so
+    operators can inspect and control its position.
+
+    Subclass hooks:
+        bridge: Construct the ``Bridge`` instance (e.g., to substitute a ``Bridge``
+            subclass overriding ``changes``).
     """
 
     needs = (Log, Runtime, KnowledgeService)
@@ -108,5 +117,5 @@ class BridgePlugin(Plugin[BridgeConfig]):
         ctx.spawn(bridge.run, stop=bridge.stop)
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
-        """Create the bridge of this deployment."""
+        """Construct the ``Bridge`` instance for this deployment."""
         return GatedBridge(log, service, self.config.role, protocols, Facts.of(self.config.facts), name=self.config.mark)

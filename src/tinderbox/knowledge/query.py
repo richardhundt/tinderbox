@@ -1,14 +1,15 @@
-"""The query of a list of entities, in PostgREST's syntax.
+"""PostgREST-syntax query parameter parser for listing and filtering entities.
+
+Example query string::
 
     price=gt.100&status=in.(open,held)&order=placed_on.desc&limit=10
 
-This is the platform's parser (``flint.graph.query``, its lines 62 to 388
-on 2026-12-02), copied as it was: it takes query parameters and returns a
-``ParsedQuery``.  The half of that module that wrote SurrealQL was not
-copied.  ``selection.py`` says what a parsed query means for an ontology.
+Ported from ``flint.graph.query`` (lines 62–388, 2026-12-02), retaining only
+parsing into ``ParsedQuery`` (without SurrealQL generation). ``selection.py``
+validates and compiles a ``ParsedQuery`` against an ``Ontology``.
 
-One thing is added: ``select=*``, for every property, which a PostgREST
-client sends when its caller does not name any properties.
+Extends the original parser with ``select=*`` (select all properties), which
+PostgREST clients send when no explicit projection is requested.
 
 Reference: https://docs.postgrest.org/en/stable/references/api.html
 """
@@ -27,7 +28,7 @@ RESERVED_PARAMS = frozenset({
 })
 
 MAX_LIMIT = 100
-"""The largest ``limit`` that a list accepts."""
+"""Maximum allowed ``limit`` for a paged query."""
 
 _FIELD_RE = re.compile(r"[a-z][a-z0-9_]*")
 _MAX_RECURSION = 4
@@ -102,9 +103,11 @@ class QueryValidationError(ValueError):
 
 
 def check_page(parsed: ParsedQuery) -> None:
-    """Check a query's page against its bounds: ``limit`` from 1 to
-    ``MAX_LIMIT``, and ``offset`` not negative.  Raises
-    ``QueryValidationError`` otherwise."""
+    """Validate that ``parsed.limit`` is within ``1..MAX_LIMIT`` and ``parsed.offset >= 0``.
+
+    Raises:
+        QueryValidationError: If either pagination bound is violated.
+    """
     if not 1 <= parsed.limit <= MAX_LIMIT:
         raise QueryValidationError(f"limit must be between 1 and {MAX_LIMIT}")
     if parsed.offset < 0:
@@ -135,11 +138,18 @@ def parse_filter_value(raw: str) -> tuple[bool, Operator, str]:
 
 
 def parse_quoted(raw: str, at: int = 0) -> tuple[str, int]:
-    """Return the value in double quotes that begins at ``raw[at]``, and
-    the index after its closing quote.  The function reads the value as
-    PostgREST does.  The text between the quotes is the value as it is
-    written, including any comma or parenthesis.  Inside it, ``\\"`` is a
-    quote and ``\\\\`` a backslash."""
+    """Parse a PostgREST double-quoted value starting at ``raw[at]``.
+
+    Characters inside quotes are preserved verbatim (including commas and
+    parentheses), with ``\\"`` unescaped to ``"`` and ``\\\\`` to ``\\``.
+
+    Returns:
+        ``(value, next_index)`` where ``next_index`` points immediately past the
+        closing quote.
+
+    Raises:
+        QueryParseError: If the quoted string is unterminated.
+    """
     value: list[str] = []
     i = at + 1
     while i < len(raw):
@@ -357,13 +367,13 @@ def _validate_field_name(name: str) -> None:
 
 
 def _validate_alias(alias: str) -> None:
-    """An alias is formatted into SELECT, GROUP BY and ORDER BY, so it
-    must match the field grammar: a bare identifier without dots."""
+    """Validate that *alias* is a bare identifier without dots (safe for SELECT/GROUP BY/ORDER BY)."""
     if not _FIELD_RE.fullmatch(alias):
         raise QueryParseError(f"Invalid alias: {alias!r}")
 
 
 def parse_query_params(params: Mapping[str, str]) -> ParsedQuery:
+    """Parse PostgREST-style URL query *params* into a ``ParsedQuery``."""
     parsed = ParsedQuery()
 
     if "limit" in params:

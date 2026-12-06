@@ -1,26 +1,29 @@
-"""The knowledge base: given an ontology, read and write entities and their
-relationships.
+"""Ontology-validated entity and relationship knowledge base.
 
-    ontology = Ontology.model_validate({...})                 # the platform's shape
+Reads and writes typed entities, relationships, filtered queries, and trigram
+full-text searches against a persisted ``Ontology``::
+
+    ontology = Ontology.model_validate({...})                 # platform ontology shape
     knowledge = KnowledgeBase.create(SqliteStore.create("knowledge.sqlite"), ontology)
-    knowledge = KnowledgeBase(SqliteStore.open("knowledge.sqlite"))     # later: the store has its ontology
+    knowledge = KnowledgeBase(SqliteStore.open("knowledge.sqlite"))     # later: loads stored ontology
 
     await knowledge.put("Order", {"order_id": "O-1", "price": "89.90"})
     await knowledge.link(Ref(type="Order", id="O-1"), "placed_by", Ref(type="Customer", id="C-7"))
     await knowledge.get("Order", "O-1")
     await knowledge.find("Order", parse_query_params({"price": "gt.50", "order": "price.desc"}))
     await knowledge.neighbours(Ref(type="Order", id="O-1"), "placed_by")
-    await knowledge.search("mueler")                          # by trigrams: a typo still finds
+    await knowledge.search("mueler")                          # trigram search tolerates typos
 
-The store has three tables, whatever the ontology says.  It does not have
-a table for each type, and it does not derive DDL from the ontology.  It
-keeps the ontology beside the tables, as a document.  ``Store`` is the
-store's port, and ``SqliteStore`` is the first store.
+Storage uses three fixed core tables regardless of the ontology—no per-type
+tables and no ontology-derived DDL—and persists the ontology alongside the data
+as a JSON document. ``Store`` defines the persistence port and ``SqliteStore`` is
+the built-in SQLite implementation.
 
-The knowledge base does not know a log, a principal, a protocol or HTTP.
-``docs/knowledge.md`` has the rules, the choices and the limits.
+Architecture:
+    Standalone piece; depends only on Pydantic and imports no other Tinderbox
+    piece. Has no knowledge of logs, principals, protocols, or HTTP.
 
-This piece imports Pydantic.  It does not import any other piece.
+See ``docs/knowledge.md`` for rules, design decisions, and limits.
 """
 
 from tinderbox.knowledge.base import DoesNotFit, Knowledge, KnowledgeBase, NoOntology, fold, trigrams

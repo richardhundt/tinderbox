@@ -1,32 +1,27 @@
-"""Dispatch by the log: the dispatcher asks a role when an entry changes
-the role's record and the role has a message enabled.
+"""Log-driven reactive actor dispatch.
 
-    an entry in the log -> the record of a role changes -> the role has a
-    message enabled -> its actor is asked -> what it sends is an entry
+Dispatch is driven strictly by log entries::
 
-Nothing polls.  The chain continues while entries arrive.  The chain
-ends by itself in two cases: an entry changes a record and the role then
-does not have a message enabled, or an actor returns ``None`` (Richard,
-2026-12-02: "everything still runs by the log").
+    log entry -> role record changes -> role has enabled message -> actor invoked -> submitted transaction becomes a log entry
 
-An **actor** acts as one role of one protocol.  It is a function from a
-turn to a transaction, or to ``None`` for no move.  It is preferably a
-coroutine function, and a plain function is accepted too.  A turn is for
-one enactment: the message templates that the role can send now, and the
-record of the role.
+Nothing polls for protocol state; dispatch propagates as entries arrive and
+terminates naturally when a record change leaves no message enabled or an actor
+returns ``None``.
 
-Dispatch decides when a role is asked.  It never decides whether a role
-sends: a role that can send again after its own message is asked again,
-for as long as the protocol lets it.  Dispatch does not begin an
-enactment: a caller that begins one passes the opening transaction to
-``Host.submit``.
+An **actor** implements one role of one protocol: a callable mapping a ``Turn``
+(the role's currently enabled templates and record for one enactment) to a
+transaction, or ``None`` for no move. Coroutine functions are preferred; plain
+functions are also accepted.
 
-A turn that **failed** is still owed an ask.  The dispatcher asks a turn
-with a transient failure again under the policy.  It parks a turn with a
-permanent failure, or with a transient failure that the policy gave up,
-and tells the operator (``retries.py``).  The host writes an entry to the
-log when a turn is parked, so a new dispatcher on the same log does not
-ask that turn.
+Dispatch controls *when* a role is invoked, never whether it chooses to send: a
+role that remains enabled after its own message is invoked again for as long as
+the protocol permits. Dispatch does not initiate enactments; callers start an
+enactment by passing the opening transaction to ``Host.submit``.
+
+Failed turns remain owed: transient failures are retried under ``RetryPolicy``,
+while permanent or exhausted failures are parked in the log and escalated to
+the operator (``retries.py``), preventing a restarted dispatcher from
+re-invoking parked turns.
 """
 
 from __future__ import annotations
@@ -48,25 +43,24 @@ from tinderbox.host.host import Host, Kept, Submitted, Turn
 from tinderbox.host.retries import RetryPolicy
 
 Actor = Callable[[Turn], Awaitable[Any] | Any]
-"""A function that takes a turn and returns a transaction, or ``None``.
-The dispatcher awaits a coroutine function, and calls a plain function
-directly on the event loop, so a plain function must not block for long.
-The engine checks the transaction that an actor returns, and accepts or
-refuses it."""
+"""Callable mapping a ``Turn`` to a transaction or ``None`` (sync or async).
+
+Coroutine results are awaited; plain functions execute inline on the event loop
+and must not block. Returned transactions are validated by the engine.
+"""
 
 Registration = tuple[Protocol, str, Actor]
-"""An actor as the caller passes it to ``Dispatcher``: the protocol, the
-role, the function."""
+"""Actor registration tuple ``(protocol, role, actor)`` passed to ``Dispatcher``."""
 
 Fault = Callable[[Exception], None]
-"""A function that the dispatcher calls with a fault: an error that an
-actor raised and that the policy does not name.  The caller that assigned
-the actor passes this function, and learns of the fault through it.  The
-dispatcher withdraws the actor before it calls this function."""
+"""Callback invoked with an unclassified actor exception (a program fault).
+
+The dispatcher unassigns the actor before invoking this callback.
+"""
 
 
 class Followed(Port):
-    """What a dispatcher needs of the log that its host writes."""
+    """Minimal read/wait log protocol required by ``Dispatcher``."""
 
     def read(self, start: int, limit: int) -> Sequence[Kept]: ...
 
@@ -76,13 +70,17 @@ class Followed(Port):
 
 
 class Failed(TypedDict):
-    """A turn that failed: the name of the class of the actor's error, the
-    text of the error, and its kind.  ``again`` is the number of seconds
-    until the actor is asked again.  ``again`` is ``None`` when the turn
-    is parked, and for the kind ``fault``.  A fault means that the actor
-    raised an error that the policy does not name; the dispatcher
-    withdraws the actor, and asks the turn again when the role has an
-    actor."""
+    """Failure details recorded on an ``Asked`` result.
+
+    Attributes:
+        error: Exception class name.
+        why: Exception message string.
+        kind: ``"transient"``, ``"permanent"``, or ``"fault"`` (unclassified
+            exception; the actor is unassigned and the turn remains owed until
+            a new actor is assigned).
+        again: Seconds until the next retry attempt, or ``None`` if parked or
+            ``kind == "fault"``.
+    """
 
     error: str
     why: str
@@ -91,14 +89,19 @@ class Failed(TypedDict):
 
 
 class Asked(TypedDict):
-    """One ask of an actor.  ``cause`` is the offset of the entry that
-    changed the record of the role.  ``cause`` is ``None`` for a role that
-    had a message enabled when the dispatcher began, and for a turn that
-    the operator released.  ``keys`` names the enactment by the value of
-    each entry key.  ``attempt`` is 1, or more for a turn that failed
-    before.  ``submitted`` is what ``Host.submit`` returned for the actor's
-    transaction, or ``None`` when the actor returned ``None``.  ``failed``
-    is ``None`` unless the turn failed."""
+    """Outcome of a single actor invocation.
+
+    Attributes:
+        cause: Offset of the triggering log entry, or ``None`` for turns
+            already enabled at startup or released by an operator.
+        protocol: Protocol content hash.
+        role: Role name.
+        keys: Entry-key values identifying the enactment.
+        attempt: 1-based attempt count for this record state.
+        submitted: ``Host.submit`` result, or ``None`` if the actor returned
+            ``None`` or failed.
+        failed: ``Failed`` details if the actor raised an exception, else ``None``.
+    """
 
     cause: int | None
     protocol: str
@@ -110,11 +113,17 @@ class Asked(TypedDict):
 
 
 class Due(TypedDict):
-    """A turn that is due: the turn with which the actor of its lane is
-    asked, the offset of the entry that caused it (``None`` as for
-    ``Asked``), and the number of this ask of the turn.  A **lane** is one
-    role in one enactment.  A turn that ``due`` yields holds its lane
-    until ``ended``, ``failed`` or ``dropped`` is called with it."""
+    """A turn ready for actor invocation, holding an exclusive lock on its lane.
+
+    A **lane** is one ``(protocol, role, enactment)`` triple. Once yielded by
+    ``due()``, the turn holds its lane until ``ended()``, ``failed()``, or
+    ``dropped()`` is called.
+
+    Attributes:
+        turn: ``Turn`` payload to pass to the actor.
+        cause: Offset of the triggering log entry, or ``None`` (as in ``Asked``).
+        attempt: 1-based attempt number for this turn.
+    """
 
     turn: Turn
     cause: int | None
@@ -122,20 +131,19 @@ class Due(TypedDict):
 
 
 Escalate = Callable[[Parked], Awaitable[None] | None]
-"""A function, given by the deployment, with which the dispatcher tells
-the operator of a parked turn.  The dispatcher calls it when the turn is
-parked, and a dispatcher that starts on a log in which the turn is parked
-calls it again."""
+"""Deployment callback notified when a turn is parked (sync or async).
+
+Called upon parking and again on startup if a new dispatcher encounters an
+unreleased parked turn in the log.
+"""
 
 _Key = tuple[str, str, bytes]
-"""A role in an enactment: the protocol, the role, and the canonical JSON
-of the entry keys."""
+"""Lane identifier: ``(protocol_hash, role, canonical_entry_keys_json)``."""
 
 
 @dataclass
 class _Retry:
-    """A turn that failed and waits to be asked again.  The field
-    ``due`` is the time of the next ask, on the monotonic clock."""
+    """Scheduled retry for a failed turn; ``due`` is the monotonic-clock timestamp for the next attempt."""
 
     due: float
     protocol: str
@@ -146,44 +154,44 @@ class _Retry:
 
 
 class Dispatcher:
-    """Asks the actors of one host as its log says.
+    """Drives actors for a single ``Host`` reactively from its log.
 
-    It decides which turn is due, and it records the result of each ask.
-    It does not start an ``asyncio`` task: ``due`` yields the turns, and
-    the caller that drives the dispatcher asks the actors.  ``run`` is the
-    driver that asks one turn at a time; a runtime drives the dispatcher
-    with a task for each ask (``docs/host.md``, "Lanes").
+    Determines which turns are due and records invocation outcomes without
+    spawning ``asyncio`` tasks. Callers pull turns from ``due()`` and execute
+    them with any concurrency strategy (for example, a runtime spawning one
+    task per invocation; see ``docs/host.md``, "Lanes"), or iterate ``run()``
+    for sequential single-turn dispatch.
 
-    A dispatcher begins when it is made: it notes the end of the log, and
-    each role that has a message enabled then.  When it runs, it first asks
-    those roles, once for each enactment.  After that it reads the log from
-    where it began.  For each entry, it asks the role of the entry, for the
-    enactment of the entry, when the role has a message enabled.  It keeps
-    nothing that the log does not give again: a new dispatcher on the same
-    log goes on.
+    On construction, captures the current log end and queues every currently
+    enabled non-parked turn for each registered role. Once those initial turns
+    are drained, tails the log from that cursor and dispatches each role whose
+    record changes and still has an enabled message. All durable state lives in
+    the log, so a fresh dispatcher resumes cleanly on restart.
 
-    The dispatcher does not ask a role that has no actor here.  A
-    transaction that somebody else submits for that role, for example a
-    person at a form, is an entry like any other.
+    Roles without an assigned actor are skipped; external submissions for them
+    (such as human form inputs) appear as ordinary log entries. ``assign()``
+    and ``unassign()`` attach or detach actors dynamically while the dispatcher
+    is running; a newly assigned actor immediately receives all currently owed
+    non-parked turns, making registration order irrelevant.
 
-    ``assign`` gives a role its actor, and ``unassign`` takes the actor
-    away, at any time.  An actor that is assigned while the dispatcher
-    runs is asked each turn that its role is owed at that moment, so the
-    order in which actors are assigned does not matter.
+    Exceptions not classified by *policy* are treated as actor program faults
+    and propagate out of ``run()`` unless a ``Fault`` callback is registered
+    for that role, in which case the actor is unassigned and the callback is
+    invoked. Parked turns and releases are recorded in the log; inspect them
+    with ``parked()`` and re-enable one with ``release()``. A restarted
+    dispatcher skips parked turns and re-escalates them via *escalate*.
 
-    *policy* says which errors of an actor count as a failed turn, of
-    which kind, and how the dispatcher asks such a turn again.  An error
-    that the policy does not name is a fault of the actor's program.  It
-    propagates out of ``run``, unless the actor was given with a *fault*
-    function to call.  The dispatcher calls *escalate* for each turn that
-    is parked.  *actors* is the list of registrations that the dispatcher
-    begins with.  *faults* maps the name of a protocol and a role to the
-    function that the dispatcher calls for a fault of that role's actor in
-    *actors*, like the *fault* argument of ``assign``.  ``parked`` lists the parked
-    turns, and ``release`` has one of them asked again.  The log has both
-    the parking and the release, so a dispatcher that starts on a log with
-    a parked turn does not ask that turn, and tells the operator of it
-    again.
+    Args:
+        host: Host owning the protocol records.
+        log: Log followed for new entries.
+        actors: Initial ``(protocol, role, actor)`` registrations.
+        policy: Retry and parking policy for actor exceptions; defaults to
+            ``RetryPolicy()``.
+        escalate: Optional callback notified whenever a turn is parked (and on
+            startup for existing unreleased parked turns).
+        faults: Optional mapping of ``(protocol_name, role)`` to a ``Fault``
+            callback for actors in *actors*, equivalent to the *fault* argument
+            of ``assign()``.
     """
 
     def __init__(
@@ -227,17 +235,24 @@ class Dispatcher:
     # -- who acts as a role --------------------------------------------------------------
 
     def assign(self, protocol: Protocol, role: str, actor: Actor, *, fault: Fault | None = None) -> None:
-        """Give *role* of *protocol* its actor, also while the dispatcher
-        runs.  The actor is asked each turn that the role is owed now,
-        once for each enactment, and from then on as the log says.  The
-        dispatcher does not ask a turn that is parked, and tells the
-        operator of it again.  A second actor for a role raises
-        ``ValueError``.
+        """Assign *actor* to *role* of *protocol* (safe while the dispatcher is running).
 
-        With *fault*, an error of the actor that the policy does not
-        name does not propagate out of ``run``.  Instead the dispatcher
-        withdraws the actor and calls *fault* with the error.  The turn
-        stays owed."""
+        Immediately queues every non-parked turn currently owed to *role* (once
+        per enactment), re-escalates any parked turns for *role*, and dispatches
+        subsequent turns from the log.
+
+        Args:
+            protocol: Protocol definition.
+            role: Role name within *protocol*.
+            actor: Callable implementing the role.
+            fault: Optional callback for unclassified exceptions. If provided,
+                an unclassified error unassigns the actor and invokes *fault*
+                (leaving the turn owed) instead of propagating out of ``run()``.
+
+        Raises:
+            ValueError: If *protocol* is not a ``Protocol``, *actor* is not
+                callable, or *role* already has an actor assigned.
+        """
         self._give(protocol, role, actor, fault, self._parked_now())
 
     def _parked_now(self) -> set[_Key]:
@@ -262,11 +277,12 @@ class Dispatcher:
         self._woken.set()
 
     def unassign(self, protocol: Protocol, role: str) -> None:
-        """Take the actor of *role* of *protocol* away.  The dispatcher
-        does not ask the role from now on.  A turn of the role that
-        waited to be asked, including a turn that failed, is owed until
-        the role has an actor again.  An ask that is under way runs to
-        its end.  For a role with no actor, this method does nothing."""
+        """Detach the actor from *role* of *protocol* (no-op if none is assigned).
+
+        Stops future dispatches for *role*. Queued turns (including pending
+        retries) remain owed until a new actor is assigned; any in-flight
+        invocation runs to completion.
+        """
         self._withdraw((protocol.content_hash, role))
 
     def _withdraw(self, key: tuple[str, str]) -> None:
@@ -280,14 +296,15 @@ class Dispatcher:
     # -- the operator ------------------------------------------------------------------
 
     def parked(self) -> list[Parked]:
-        """The turns that are parked now, as the log has them."""
+        """Return all currently parked turns from the log."""
         return self._host.parked()
 
     def release(self, protocol: str, role: str, keys: Mapping[str, Any]) -> bool:
-        """Release the parked turn of *role* in the enactment that *keys*
-        names, so that it is asked again as a turn that did not fail
-        before.  The host writes an entry for the release.  Return
-        ``False`` when no such turn is parked."""
+        """Release a parked turn so it is dispatched again as attempt 1.
+
+        Appends a release entry via the host. Returns ``False`` if no matching
+        turn is currently parked.
+        """
         if self._host.release(protocol, role, keys) is None:
             return False
         self._first.append((protocol, role, dict(keys), None))
@@ -296,16 +313,20 @@ class Dispatcher:
     # -- which turn is due ---------------------------------------------------------------
 
     async def due(self, *, idle: float | None = 0.0) -> AsyncGenerator[Due]:
-        """Yield each turn that is due, once, when its lane is free, in the
-        order in which turns become due.  The caller asks the actor and
-        then reports the result; ``answered`` does both.
+        """Yield due turns in order, holding each turn's lane until reported.
 
-        With *idle* of 0, the generator ends at the end of the log.  With a
-        number of seconds, it ends when no entry arrives for that long.
-        With ``None``, it does not end.  It does not end while a turn that
-        failed waits to be asked again, or while a lane has an ask open.
-        A caller that stops reading can call ``due`` again, and the new
-        generator continues from where the old one stopped."""
+        The caller invokes the actor and reports completion via ``ended()``,
+        ``failed()``, or ``dropped()``—or delegates both to ``answered()``.
+        Stopping iteration and calling ``due()`` again resumes from the same
+        position.
+
+        Args:
+            idle: Controls when the generator exits once caught up. If ``0``,
+                exits immediately at log end; if positive, exits after *idle*
+                seconds with no new entries; if ``None``, runs indefinitely.
+                Never exits while retries are pending or any lane has an
+                in-flight invocation.
+        """
         while True:
             if len(self._untold) > 0:
                 # The operator is told again of what the log has parked, and nobody has released, for each role that got an actor.
@@ -353,10 +374,11 @@ class Dispatcher:
                 return
 
     async def run(self, *, idle: float | None = 0.0) -> AsyncGenerator[Asked]:
-        """Ask one turn at a time, in the order in which turns become due,
-        and yield each ask as it is made.  It calls ``answered`` for each
-        turn that ``due`` yields.  It is the driver for a host that has no
-        runtime.  *idle* is as for ``due``."""
+        """Sequentially invoke actors for each due turn via ``answered()`` and yield ``Asked`` results.
+
+        Built-in driver for hosts running without a separate runtime. *idle*
+        behaves as in ``due()``.
+        """
         async with aclosing(self.due(idle=idle)) as turns:
             async for due in turns:
                 asked = await self.answered(due)
@@ -364,11 +386,10 @@ class Dispatcher:
                     yield asked
 
     async def _wait(self, seconds: float) -> bool:
-        """Wait for an entry after the offset that the dispatcher has
-        read up to, for *seconds* at most, and return whether there is
-        something to do.  An actor that is
-        assigned meanwhile ends the wait, because its role may be owed a
-        turn."""
+        """Wait up to *seconds* for a new log entry past ``_cursor`` or an actor-assignment wakeup.
+
+        Returns ``True`` if new work may be ready, or ``False`` on timeout.
+        """
         self._woken.clear()
         if len(self._first) > 0 or len(self._untold) > 0:
             return True
@@ -383,18 +404,17 @@ class Dispatcher:
             entry.cancel()
 
     def _due(self) -> _Retry | None:
-        """A turn that failed and whose time has come, taken from those
-        that wait; the one that waited longest first."""
+        """Pop and return the oldest failed turn whose retry backoff has elapsed, or ``None``."""
         now = time.monotonic()
         due = [(retry.due, key) for key, retry in self._retries.items() if retry.due <= now]
         return self._retries.pop(min(due)[1]) if len(due) > 0 else None
 
     def _after(self, kept: Kept) -> Due | None:
-        """Return the turn that the log entry *kept* makes due, as a
-        ``Due``: the turn of the entry's role in the entry's enactment.
-        Return ``None`` when the role does not have an actor, when it does
-        not have a message enabled, or when it was asked after the entry
-        was written."""
+        """Return a ``Due`` turn triggered by log entry *kept*, or ``None`` if not dispatchable.
+
+        Returns ``None`` for non-message entries, unassigned roles, roles with
+        no enabled message, or lanes already dispatched after ``kept.offset``.
+        """
         entry = kept.value
         if entry["form"] != FORM:
             return None  # an entry of a turn, parked or released, is not a message
@@ -410,10 +430,12 @@ class Dispatcher:
         return self._given(kept.offset, turn, 1)
 
     def _given(self, cause: int | None, turn: Turn, attempt: int) -> Due | None:
-        """Take the lane of *turn* and return the turn as a ``Due``.  When
-        the lane already has an ask open, return ``None`` and remember the
-        turn: ``due`` yields it once more after the open ask has ended,
-        with the record as it is then."""
+        """Claim the lane for *turn* and return a ``Due``, or queue a follow-up if the lane is busy.
+
+        If the lane already has an in-flight invocation, returns ``None`` and
+        records a pending follow-up so ``due()`` yields the lane once more
+        after the active invocation finishes, using the updated record.
+        """
         found, role, keys = turn["protocol"], turn["role"], self._keys(turn)
         key = (found, role, canonical_json(keys))
         if key in self._taken:
@@ -429,11 +451,12 @@ class Dispatcher:
     # -- what came of an ask -----------------------------------------------------------
 
     async def answered(self, due: Due) -> Asked | None:
-        """Ask the actor of the lane of *due*, and record the result: call
-        ``ended`` with the actor's return value, or ``failed`` with the
-        error that it raised.  Return ``None`` when the role no longer has
-        an actor; the turn is then owed, and is asked when an actor is
-        assigned.  When the ask is cancelled, call ``dropped``."""
+        """Invoke the actor for *due* and record the outcome via ``ended()``, ``failed()``, or ``dropped()``.
+
+        Returns ``None`` if the role was unassigned before execution (leaving
+        the turn owed for future reassignment). On ``asyncio.CancelledError``,
+        calls ``dropped(due)`` and re-raises.
+        """
         turn = due["turn"]
         actor = self._actors.get((turn["protocol"], turn["role"]))
         if actor is None:
@@ -452,10 +475,11 @@ class Dispatcher:
         return self.ended(due, transaction)
 
     def ended(self, due: Due, transaction: Any) -> Asked:
-        """The actor returned *transaction*, or ``None`` for no move.  The
-        dispatcher submits the transaction with its cause in the envelope,
-        and with the number of the ask when it is not the first.  The lane
-        is free afterwards."""
+        """Record an actor's return value (*transaction* or ``None``) and release the lane.
+
+        Submits non-``None`` transactions to the host with ``cause`` (if set)
+        and ``attempt`` (if > 1) in the envelope.
+        """
         asked = self._asked(due)
         try:
             if transaction is not None:
@@ -468,13 +492,13 @@ class Dispatcher:
         return asked
 
     async def failed(self, due: Due, error: Exception) -> Asked:
-        """The actor raised *error*.  Under the policy, the turn waits to
-        be asked again, or the host parks it and the dispatcher tells the
-        operator.  An error that the policy does not name is a fault of
-        the actor's program.  When the actor was given with a *fault*
-        function, the dispatcher withdraws the actor and calls that
-        function with the error; otherwise it raises the error again.
-        The lane is free afterwards."""
+        """Handle an exception raised by an actor and release the lane.
+
+        Applies ``RetryPolicy`` to schedule a retry or park and escalate the
+        turn. Unclassified exceptions are treated as program faults: if a
+        ``Fault`` callback is registered for the role, unassigns the actor and
+        invokes it; otherwise re-raises *error*.
+        """
         asked = self._asked(due)
         found, role = asked["protocol"], asked["role"]
         try:
@@ -493,10 +517,7 @@ class Dispatcher:
             self._free(due)
 
     def dropped(self, due: Due) -> None:
-        """The ask of *due* was cut before its actor answered.  Nothing
-        was written for the ask, the lane is free, and the turn is owed as
-        it was: ``due`` yields it again, with the same number of its
-        ask."""
+        """Abort an in-flight turn without writing to the log, release its lane, and re-queue it at the same attempt count."""
         key = self._lane(due)
         found, role, _ = key
         keys = self._keys(due["turn"])
@@ -519,8 +540,7 @@ class Dispatcher:
         return {"cause": due["cause"], "protocol": turn["protocol"], "role": turn["role"], "keys": self._keys(turn), "attempt": due["attempt"], "submitted": None, "failed": None}
 
     def _free(self, due: Due) -> None:
-        """Mark the lane of *due* as having no ask open.  A turn that
-        became due for the lane meanwhile is owed now."""
+        """Release the lane for *due* and promote any queued follow-up turn to ``_first``."""
         key = self._lane(due)
         self._taken.discard(key)
         owed = self._again.pop(key, None)
@@ -531,9 +551,7 @@ class Dispatcher:
         self._woken.set()
 
     async def _failed(self, asked: Asked, error: Exception) -> Failed:
-        """Handle the turn of *asked*, whose actor raised *error*: the turn
-        waits to be asked again, or the host parks it and the dispatcher
-        tells the operator."""
+        """Schedule a retry or park and escalate the failed turn in *asked* under ``_policy``."""
         policy, attempt = self._policy, asked["attempt"]
         kind = policy.kind(error)
         failed: Failed = {"error": type(error).__name__, "why": str(error), "kind": kind, "again": None}
@@ -566,9 +584,7 @@ class Dispatcher:
                 await told
 
     def _keys(self, turn: Turn) -> dict[str, Any]:
-        """Return the values that name the enactment of *turn*: one for
-        each entry key.  The turn's record holds an external key under
-        ``seed`` and each other entry key under ``entry``."""
+        """Extract the enactment's entry-key values from *turn*'s record (external keys from ``seed``, others from ``entry``)."""
         record = turn["record"]
         held = {**record["seed"], **record["entry"]}
         return {key: held[key] for key in self._entry_keys[turn["protocol"]]}

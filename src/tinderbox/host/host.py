@@ -1,9 +1,8 @@
-"""The host: the records of the roles that it takes, kept in a log.
+"""Protocol host maintaining per-role enactment records backed by a log and ``StateStore``.
 
-The log is the source of truth.  The host keeps the record of each role
-in each enactment beside the log, in a state store, and reads a record by
-its key (``state.py``).  A caller asks a host about one enactment at a
-time, and the host does not hold a record in memory between two calls.
+The log is the source of truth. Beside the log, the host maintains keyed
+enactment rows in a ``StateStore`` (``state.py``) so callers can query one
+enactment at a time without caching records in memory between calls.
 """
 
 from __future__ import annotations
@@ -27,12 +26,11 @@ from tinderbox.host.entries import PARKED, RECEIVED, SENT, TURN_FORM, LogDoesNot
 from tinderbox.host.state import Mark, MemoryState, Row, StateDoesNotFit, StateStore
 
 BATCH = 500
-"""How many entries a host reads from its log at a time when it starts.
-The rows that they change are written to the state once for each batch."""
+"""Number of log entries read per startup batch; modified state rows are flushed once per batch."""
 
 
 class Kept(Port):
-    """An entry as a log returns it: the value, and its offset."""
+    """Minimal view of a log entry returned by ``Log.read``: its ``offset`` and ``value``."""
 
     @property
     def offset(self) -> int: ...
@@ -42,8 +40,10 @@ class Kept(Port):
 
 
 class Log(Port):
-    """What a host needs of a log.  The log piece of this project
-    implements this port, and the host does not import that piece."""
+    """Minimal log protocol required by ``Host``.
+
+    Implemented by ``tinderbox.log`` without requiring a direct import.
+    """
 
     def append(self, value: Any) -> int: ...
 
@@ -51,17 +51,24 @@ class Log(Port):
 
 
 class NotAlone(Exception):
-    """Another writer appended to the log of this host.  A log has one host
-    at a time, because an agent sends from one copy of its record
-    (flint-lang's principle 3).  The host takes no further call."""
+    """Raised when another writer has appended to this host's log.
+
+    A log may have only one active host writer at a time so each agent sends
+    from a single copy of its record (``flint-lang`` principle 3). Once raised,
+    the host refuses all subsequent mutating calls.
+    """
 
 
 class Submitted(TypedDict):
-    """What ``submit`` returns.  ``outcome`` is the engine's outcome.  When
-    it is ``accepted``, ``offset`` is the offset of the entry of the send
-    in the log; otherwise ``offset`` is ``None``.  ``delivery`` is the
-    engine's outcome for the receiver, when the receiver is a role of this
-    host; otherwise ``delivery`` is ``None``."""
+    """Result of ``Host.submit``.
+
+    Attributes:
+        outcome: Engine decision outcome.
+        offset: Log offset of the sent entry if ``outcome`` is ``"accepted"``,
+            otherwise ``None``.
+        delivery: Engine receive outcome if the receiver is also hosted here
+            and the send was accepted, otherwise ``None``.
+    """
 
     outcome: Outcome
     offset: int | None
@@ -69,18 +76,27 @@ class Submitted(TypedDict):
 
 
 class Received(TypedDict):
-    """What ``receive`` returns: the engine's outcome, and the offset of the
-    entry in the log when the outcome is ``accepted``."""
+    """Result of ``Host.receive``.
+
+    Attributes:
+        outcome: Engine receive outcome.
+        offset: Log offset of the received entry if ``outcome`` is
+            ``"accepted"``, otherwise ``None``.
+    """
 
     outcome: Outcome
     offset: int | None
 
 
 class Turn(TypedDict):
-    """The argument with which an actor is called for one enactment
-    (``docs/actors.md``): the hash of the protocol, the role, the message
-    templates that the role can send now, and the record of the role.  The
-    record has only the messages that the role sent or received."""
+    """Input passed to an actor for one enactment (``docs/actors.md``).
+
+    Attributes:
+        protocol: Protocol content hash.
+        role: Role name.
+        templates: Message templates currently enabled for the role.
+        record: Role's record containing only messages it has sent or received.
+    """
 
     protocol: str
     role: str
@@ -89,40 +105,45 @@ class Turn(TypedDict):
 
 
 class Undelivered(TypedDict):
-    """A message that a role of this host sent, and that the record of its
-    receiver, also a role of this host, does not accept."""
+    """Local-to-local message rejected by its receiver's record on this host.
+
+    Attributes:
+        offset: Log offset of the sent entry.
+        outcome: Engine outcome explaining why the receiver rejected it.
+    """
 
     offset: int
     outcome: Outcome
 
 
 class Host:
-    """The records of some roles, each the fold of this host's log.
+    """Manages per-role enactment records as a fold over an append-only log.
 
-    A host is made from a log, the roles that it takes (each a protocol
-    and the name of a role), and a state store.  It keeps one record for
-    each role and each enactment, as flint-lang's peers do.  This holds
-    also for two roles that the host takes itself: a message from one to
-    the other is sent from the sender's record and received in the
-    receiver's record.  So a role can send the same messages here as on a
-    host of its own.
+    Maintains an isolated record per ``(protocol, role, enactment)`` matching
+    ``flint-lang``'s peer model. Even when both sender and receiver are roles
+    on the same ``Host``, a message is sent from the sender's record and
+    delivered into the receiver's record, ensuring identical behavior to
+    separate hosts.
 
-    The records are rows of the state store.  The host reads a row by its
-    key, and writes the rows once for each call, after the entries of the
-    call are in the log.  With no store, the host keeps the rows in the
-    process (``MemoryState``).
+    Materialized rows are stored in *state* (defaulting to in-memory
+    ``MemoryState``) and flushed once per call after the corresponding log
+    entries are appended. On startup, the host validates *state* against *log*
+    and *roles* (raising ``StateDoesNotFit`` on mismatch), replays any entries
+    past the stored mark, and delivers any local-to-local sends that have not
+    yet reached their receiver (appending a delivery entry for each).
 
-    When it is made, a host reads its log from where its state is, which
-    for a new state is the start.  It then delivers each message that one
-    of its roles sent to another of its roles and that the receiver does
-    not have, and it writes an entry for each delivery.  A state that does
-    not belong to this log and these roles raises ``StateDoesNotFit``.
+    Args:
+        log: Append-only log serving as the source of truth.
+        roles: Iterable of ``(protocol, role_name)`` pairs hosted here.
+        state: Optional ``StateStore`` for materialized records; defaults to
+            ``MemoryState``.
     """
 
     undelivered: list[Undelivered]
-    """The messages that could not be delivered between two roles of this
-    host since this host was made.  For a protocol that is shown safe, the
-    list is empty."""
+    """Local-to-local messages rejected by their receiver since this host started.
+
+    Always empty for protocols verified as safe.
+    """
 
     def __init__(self, log: Log, roles: Iterable[tuple[Protocol, str]], state: StateStore | None = None) -> None:
         self._log = log
@@ -150,11 +171,11 @@ class Host:
         self._stopped: NotAlone | None = None
         self._next = 0
         self._last: object = None
-        """The entry before ``_next``."""
+        """Log entry value immediately preceding ``_next``."""
         self._changed: dict[tuple[str, str, bytes], Row] = {}
-        """The rows that the call under way changed, not written yet."""
+        """Rows modified during the current operation, pending flush to state."""
         self._owed: int | None = None
-        """The offset of the first send that was not offered to its receiver yet; ``None`` when every send was offered."""
+        """Offset of the earliest sent entry not yet offered to its local receiver, or ``None`` if all are delivered."""
         self._written_at: tuple[int, int] | None = None
         self.undelivered = []
         self._start()
@@ -162,25 +183,24 @@ class Host:
     # -- what a caller asks ------------------------------------------------------------
 
     def must_take(self, protocol: str, role: str) -> None:
-        """Raise ``ValueError`` unless this host takes *role* of the
-        protocol with the hash *protocol*."""
+        """Validate that this host takes *role* of protocol hash *protocol*, raising ``ValueError`` if not."""
         if (protocol, role) not in self._takes:
             if protocol not in self._engines:
                 self._unknown(protocol)
             raise ValueError(f"this host does not take the role {role!r} of protocol '{self._engines[protocol].protocol.name}'")
 
     def records(self, protocol: str, role: str) -> list[Record]:
-        """The records of *role*, one for each enactment in which it sent
-        or received a message, in the order in which the enactments began
-        here.  A caller reads them and does not change them.  This method
-        reads every record of the role; ``record`` reads one."""
+        """Return all records for *role* across enactments in creation order.
+
+        Callers must treat returned records as read-only. Reads every row for
+        the role; use ``record()`` to fetch a single enactment.
+        """
         with self._lock:
             self.must_take(protocol, role)
             return [row.record for row in self._state.rows(protocol, role)]
 
     def record(self, protocol: str, role: str, keys: Mapping[str, Any]) -> Record | None:
-        """The record of *role* in the enactment that *keys* names, or
-        ``None`` when the role does not have a record of it."""
+        """Return the record of *role* in the enactment identified by *keys*, or ``None`` if absent."""
         with self._lock:
             self.must_take(protocol, role)
             enactment = self._enactment(self._engines[protocol], keys)
@@ -188,18 +208,22 @@ class Host:
             return None if row is None else row.record
 
     def turns(self, protocol: str, role: str) -> list[Turn]:
-        """What *role* can send now: a turn for each enactment that it has
-        a record of and can send in.  It reads only those records."""
+        """Return a ``Turn`` for every enactment where *role* has a record and can currently send.
+
+        Scans only open rows in the state store.
+        """
         with self._lock:
             self.must_take(protocol, role)
             engine = self._engines[protocol]
             return [{"protocol": protocol, "role": role, "templates": engine.enabled(row.record, role), "record": row.record} for row in self._state.open_rows(protocol, role)]
 
     def turn(self, protocol: str, role: str, keys: Mapping[str, Any]) -> Turn | None:
-        """The turn of *role* in the enactment that *keys* names: the keys
-        of one of its messages, or the value of each entry key.  ``None``
-        when the role does not have a record of that enactment, or cannot
-        send anything in it now."""
+        """Return the current ``Turn`` for *role* in the enactment identified by *keys*, or ``None``.
+
+        *keys* may be a message's keys mapping or entry-key values. Returns
+        ``None`` if *role* has no record for that enactment or has no enabled
+        message.
+        """
         with self._lock:
             self.must_take(protocol, role)
             engine = self._engines[protocol]
@@ -210,11 +234,12 @@ class Host:
             return {"protocol": protocol, "role": role, "templates": engine.enabled(row.record, role), "record": row.record}
 
     def opening(self, protocol: str, role: str, seed: Mapping[str, Any] | None = None) -> Turn | None:
-        """The turn by which *role* can begin an enactment that it does not
-        have a record of, or ``None`` when it cannot begin one.  A protocol
-        with external parameters needs the *seed* of that enactment.  When
-        the role already has a record of that enactment, the result is
-        ``None``."""
+        """Return the opening ``Turn`` allowing *role* to start a new enactment, or ``None``.
+
+        Protocols with external parameters require *seed*. Returns ``None`` if
+        *role* cannot initiate an enactment or already has a record for the
+        enactment identified by *seed*.
+        """
         with self._lock:
             self.must_take(protocol, role)
             engine = self._engines[protocol]
@@ -230,15 +255,24 @@ class Host:
     def submit(
         self, role: str, transaction: object, *, seed: Mapping[str, Any] | None = None, envelope: Mapping[str, Any] | None = None
     ) -> Submitted:
-        """Pass *transaction* to the engine for the record of *role*.  When
-        the engine accepts it, the host writes the message to the log and
-        to the record, and delivers it when its receiver is a role of this
-        host.
+        """Evaluate *transaction* against *role*'s record and append accepted sends to the log.
 
-        *seed* begins an enactment of a protocol with external parameters.
-        For an enactment that the role has a record of, the caller leaves
-        *seed* out or passes a seed equal to the seed of the record.  The
-        host keeps *envelope* with the entry and does not read it."""
+        If the engine accepts *transaction*, persists the sent entry, updates
+        the sender's record, and delivers the message locally if the receiver
+        is also hosted here.
+
+        Args:
+            role: Sending role name.
+            transaction: Transaction payload to pass to ``Engine.decide``.
+            seed: Enactment seed required to start a protocol with external
+                parameters. For existing enactments, omit or pass an equal seed.
+            envelope: Optional caller-owned metadata persisted with the log
+                entry; never inspected by the host.
+
+        Returns:
+            A ``Submitted`` dict containing the engine outcome, log offset, and
+            optional local delivery outcome.
+        """
         with self._lock:
             self._check_running()
             engine, given = self._engine_of(transaction, "a transaction")
@@ -270,17 +304,20 @@ class Host:
                 self._write()
 
     def parked(self) -> list[Parked]:
-        """The turns that are parked now, in the order in which they were
-        parked.  A turn is parked from its ``parked`` entry until it is
-        released, or until the record of its role in that enactment takes a
-        message."""
+        """Return currently parked turns in the order they were parked.
+
+        A turn remains parked from its ``parked`` entry until it is released
+        or a message updates that role's record in the enactment.
+        """
         with self._lock:
             return [row.parked for row in self._state.parked() if row.parked is not None]
 
     def park(self, parked: Parked) -> int:
-        """Write an entry that parks a turn, and return the offset of the
-        entry.  The role must have a record of that enactment; otherwise
-        the host raises ``ValueError``."""
+        """Append a parking entry for *parked* and return its log offset.
+
+        Raises:
+            ValueError: If the role has no record for the referenced enactment.
+        """
         with self._lock:
             self._check_running()
             given = checked_turn(parked_entry(parked), self._next)
@@ -293,9 +330,7 @@ class Host:
                 self._write()
 
     def release(self, protocol: str, role: str, keys: Mapping[str, Any]) -> int | None:
-        """Write an entry that releases the parked turn of *role* in the
-        enactment that *keys* names, and return the offset of the entry.
-        Return ``None`` when no such turn is parked."""
+        """Append a release entry for a parked turn and return its log offset, or ``None`` if not parked."""
         with self._lock:
             self._check_running()
             if (protocol, role) not in self._takes:
@@ -312,10 +347,11 @@ class Host:
                 self._write()
 
     def receive(self, sent: object, *, seed: Mapping[str, Any] | None = None, envelope: Mapping[str, Any] | None = None) -> Received:
-        """Receive *sent*, a sent message from another host, into the
-        record of its receiver, which is a role of this host.  The message
-        can arrive late, in any order, and more than once.  *seed* and
-        *envelope* are as for ``submit``."""
+        """Deliver a sent message from another host into its local receiver's record.
+
+        Tolerates late, out-of-order, and duplicate delivery. *seed* and
+        *envelope* behave as in ``submit()``.
+        """
         with self._lock:
             self._check_running()
             engine, given = self._engine_of(sent, "a sent message")
@@ -333,9 +369,7 @@ class Host:
     # -- the log -----------------------------------------------------------------------
 
     def _start(self) -> None:
-        """Read the log from where the state is, and then deliver each
-        message that a role of this host sent to a role of this host and
-        that the receiver does not have."""
+        """Replay log entries past the state mark, then deliver any unoffered local-to-local sends."""
         owed = self._from_mark()
         # 1. What the log has got since: each entry in the record of its role.
         while True:
@@ -368,10 +402,12 @@ class Host:
         self._write()
 
     def _from_mark(self) -> int:
-        """Move to the offset of the log that the state is as of, after
-        checking that the state belongs to this log and these roles.
-        Return the offset from which a send may not have been offered to
-        its receiver."""
+        """Validate the stored mark against the log and roles, advance ``_next``, and return the delivery cursor.
+
+        Returns:
+            The log offset from which local sends may not yet have been offered
+            to their receivers.
+        """
         mark = self._state.mark()
         if mark is None:
             return 0
@@ -389,9 +425,10 @@ class Host:
         return mark.delivered
 
     def _write(self) -> None:
-        """Write the rows that changed since the last write, with the
-        mark that they are as of.  It is called once for each call of the
-        host, after the entries of the call are in the log."""
+        """Flush pending row updates and the current ``Mark`` to the state store.
+
+        Called once per host operation after its log entries have been appended.
+        """
         delivered = self._next if self._owed is None else self._owed
         if len(self._changed) == 0 and self._written_at == (self._next, delivered):
             return
@@ -400,10 +437,12 @@ class Host:
         self._written_at = (self._next, delivered)
 
     def _fold(self, offset: int, value: object) -> None:
-        """Put the entry at *offset* in the record of its role.  The record
-        receives it as a message that arrives, so the engine repeats the
-        test of a second value and does not repeat the test of what the
-        sender knew.  An entry of a turn parks the turn or releases it."""
+        """Replay the log entry at *offset* into the appropriate role record or parked state.
+
+        Message entries are replayed through ``engine.receive`` (re-checking
+        conflicting values without re-checking sender knowledge); turn entries
+        park or release the corresponding row.
+        """
         where = f"the entry at offset {offset}"
         if isinstance(value, Mapping) and value.get("form") == TURN_FORM:
             given = checked_turn(value, offset)
@@ -440,9 +479,13 @@ class Host:
             raise LogDoesNotFit(f"{where}: the record of '{role}' does not take it: {outcome}")
 
     def _append(self, value: Mapping[str, Any]) -> int:
-        """Append *value* to the log.  When the offset is not the one that
-        this host expects, another writer has the log too, and the host
-        raises ``NotAlone``."""
+        """Append *value* to the log and verify contiguous offset progression.
+
+        Raises:
+            NotAlone: If the returned offset does not match ``_next``,
+                indicating another writer appended first. Permanently halts
+                this host instance.
+        """
         offset = self._log.append(value)
         if offset != self._next:
             self._stopped = NotAlone(
@@ -460,24 +503,19 @@ class Host:
     # -- the records -------------------------------------------------------------------
 
     def _row(self, protocol: str, role: str, enactment: bytes) -> Row | None:
-        """The row of *role* in *enactment*: as the call under way changed
-        it, or as the state has it."""
+        """Return the current ``Row`` for *role* in *enactment* from pending writes or the state store."""
         key = (protocol, role, enactment)
         return self._changed[key] if key in self._changed else self._state.get(protocol, role, enactment)
 
     def _put(self, protocol: str, role: str, enactment: bytes, record: Record) -> None:
-        """Make *record* the record of *role* in *enactment*.  The record
-        changed, so a turn that was parked is a new turn.  The engine
-        decides whether the role can send in the enactment now."""
+        """Stage an updated *record* for *role* in *enactment*, recomputing ``open`` and clearing any parked turn."""
         can_send = len(self._engines[protocol].enabled(record, role)) > 0
         self._changed[(protocol, role, enactment)] = Row(protocol, role, enactment, record, can_send)
 
     def _take(
         self, engine: Engine, role: str, seed: Mapping[str, Any] | None, message: Mapping[str, Any], envelope: Mapping[str, Any], *, write: bool
     ) -> tuple[Outcome, int | None]:
-        """Receive *message* in the record of *role*.  When the engine
-        accepts it, the record has it; with *write*, the log has an entry
-        for it first."""
+        """Apply *message* to *role*'s record via ``engine.receive``, optionally appending a ``received`` entry first."""
         found = engine.protocol.content_hash
         self.must_take(found, role)
         keys = message.get("keys")
@@ -493,10 +531,11 @@ class Host:
         return outcome, offset
 
     def _deliver(self, offset: int, seed: Mapping[str, Any], message: Mapping[str, Any]) -> Outcome | None:
-        """Deliver *message*, which the entry at *offset* sent, to its
-        receiver when the receiver is a role of this host.  When the
-        receiver already has the message, the engine returns
-        ``duplicate`` and the host does not write anything."""
+        """Deliver the sent *message* at *offset* to its receiver if hosted here.
+
+        Already-delivered messages return ``"duplicate"`` without writing;
+        other non-accepted outcomes are appended to ``self.undelivered``.
+        """
         found = message["protocol"]
         definition = self._messages[found][message["message"]]
         if (found, definition.receiver) not in self._takes:
@@ -507,11 +546,15 @@ class Host:
         return outcome
 
     def _record_for(self, engine: Engine, role: str, carried: Mapping[str, Any], seed: Mapping[str, Any] | None) -> tuple[bytes | None, Record]:
-        """The record of *role* in the enactment that *carried*, the keys
-        of a message, names: the record that the role has, or a new record
-        from *seed*.  It is returned with the name of the enactment, which
-        is ``None`` when *carried* does not give one; the engine then
-        reports what is wrong with the message."""
+        """Look up *role*'s existing record for *carried* keys, or create an initial record from *seed*.
+
+        Returns ``(enactment, record)``, where *enactment* is ``None`` if
+        *carried* does not form a valid enactment key (allowing the engine to
+        report the message error).
+
+        Raises:
+            ValueError: If *seed* conflicts with the existing record's seed.
+        """
         enactment = self._enactment(engine, carried)
         row = self._row(engine.protocol.content_hash, role, enactment) if enactment is not None else None
         if row is None:
@@ -521,10 +564,11 @@ class Host:
         return enactment, row.record
 
     def _enactment(self, engine: Engine, carried: Mapping[str, Any]) -> bytes | None:
-        """The name of an enactment here: the canonical JSON of the value of
-        each entry key, each in its normal form.  Each message has each
-        entry key (flint-lang's ``MSG-9``).  ``None`` when *carried* lacks
-        an entry key or has a value that is not of the key's type."""
+        """Encode *carried*'s entry-key values into normalized canonical JSON bytes, or return ``None``.
+
+        Every valid message carries all entry keys (``flint-lang`` ``MSG-9``).
+        Returns ``None`` if any entry key is missing or fails type checking.
+        """
         types = self._types[engine.protocol.content_hash]
         values: dict[str, Any] = {}
         for key in self._entry_keys[engine.protocol.content_hash]:
@@ -534,10 +578,12 @@ class Host:
         return canonical_json(values)
 
     def _turn_row(self, given: Mapping[str, Any], what: str) -> tuple[tuple[str, str, bytes], Row]:
-        """The key of the turn of the entry *given* (the protocol, the role
-        and the name of the enactment), and the row of that key.  The role
-        must have a record of that enactment; otherwise this method raises
-        ``ValueError``."""
+        """Resolve the state key and ``Row`` referenced by turn entry *given*.
+
+        Raises:
+            ValueError: If the protocol is unknown or the role has no record
+                for that enactment.
+        """
         found, role = given["protocol"], given["role"]
         if found not in self._engines:
             raise ValueError(f"{what} is of the protocol {found}, which this host was not given")
@@ -557,8 +603,7 @@ class Host:
         return enactment
 
     def _engine_of(self, given: object, what: str) -> tuple[Engine, Mapping[str, Any]]:
-        """The engine of the protocol that *given* names, and *given* as the
-        object that it is."""
+        """Validate that *given* names a hosted protocol and message, returning ``(engine, given)``."""
         if not isinstance(given, Mapping) or not isinstance(given.get("protocol"), str) or "message" not in given:
             raise ValueError(f"{what}: an object that names its 'protocol' and its 'message' is expected")
         if given["protocol"] not in self._engines:
@@ -578,8 +623,7 @@ class Host:
 
 
 def _digest(value: object) -> str:
-    """A digest of an entry, with which a host checks that a state belongs
-    to its log."""
+    """Return the SHA-256 hex digest of a canonicalized entry value for state-to-log verification."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

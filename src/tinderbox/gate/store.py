@@ -1,13 +1,10 @@
-"""The port of a grant store: the calls that a gate makes on the database
-under it.
+"""Storage protocol (`GrantStore`) for `Gate`.
 
-A store keeps grants, each a role and a scope, both as text.  It also
-keeps the roles of the protocols that the gate has loaded, each under the
-name of its protocol.  The store does not read any of it: the gate decides
-what a role is and what a scope means.
-
-A store's methods are not coroutines; the gate calls each one in a thread.
-Each store has its own database, and no other piece opens that database.
+Persists `(role, scope)` grant pairs and `(protocol, role)` declarations as
+opaque strings; role and scope semantics belong to `Gate`. All methods are
+synchronous and invoked by `Gate` off the event loop in a worker thread
+(`asyncio.to_thread`). Each store owns an exclusive database file that no other
+piece opens.
 """
 
 from __future__ import annotations
@@ -17,41 +14,38 @@ from typing import Protocol
 
 
 class GrantStore(Protocol):
-    """The methods that every grant store implements.
-    ``tests/gate/grant_rules.py`` has the rules that each implementation
-    must pass."""
+    """Persistence protocol for a gate's grants and loaded protocol roles.
+
+    Implementations must satisfy the contract suite in
+    `tests/gate/grant_rules.py`.
+    """
 
     def grant(self, role: str, scope: str) -> None:
-        """Keep the grant.  Keeping a grant that is kept already does not
-        change it."""
+        """Persist a grant for `role` and `scope` (idempotent)."""
         ...
 
     def revoke(self, role: str, scope: str) -> None:
-        """Remove the grant.  Removing a grant that is not kept is not an
-        error."""
+        """Delete the grant for `role` and `scope`; a no-op if absent."""
         ...
 
     def scopes(self, role: str) -> list[str]:
-        """Return the scopes granted to *role*, sorted by their text."""
+        """Return all scope strings granted to `role`, sorted lexicographically."""
         ...
 
     def grants(self) -> list[tuple[str, str]]:
-        """Return each grant, as a role and a scope, in order."""
+        """Return all `(role, scope)` pairs, sorted by role then scope."""
         ...
 
     def learn(self, protocol: str, roles: Sequence[str]) -> None:
-        """Keep *roles* as roles of *protocol*, in addition to the roles
-        that the store keeps for it already."""
+        """Add `roles` to the known roles for `protocol` (additive)."""
         ...
 
     def forget(self, protocol: str) -> None:
-        """Remove each role of *protocol*.  The grants to those roles
-        stay."""
+        """Delete all known roles for `protocol`; existing grants remain untouched."""
         ...
 
     def roles(self) -> list[tuple[str, str]]:
-        """Return each role that is kept, as a protocol and a role, in
-        order."""
+        """Return all `(protocol, role)` pairs, sorted by protocol then role."""
         ...
 
     def close(self) -> None: ...

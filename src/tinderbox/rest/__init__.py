@@ -1,33 +1,39 @@
-"""Tinderbox over HTTP, on FastAPI: the knowledge service, and the runtime.
+"""FastAPI HTTP surface for the Tinderbox knowledge service and runtime.
 
-    app = create_app(lambda: KnowledgeService.open("deployment"))     # a knowledge server from a directory
-    python -m tinderbox.rest deployment --port 8765
+Quickstart::
 
-When the app is built from plugins, it has sign-in and the routes of
-whichever of the two services a deployment names: ``knowledge-routes`` over
-the knowledge service, ``runtime-routes`` over the runtime, and
-``event-routes`` for the runtime's log as a stream of server-sent events.
-For a page in a browser, ``session`` signs in to a cookie, and ``cors``
-names the origins that may call the app (module ``browser``).
+    app = create_app(lambda: KnowledgeService.open("deployment"))
+    # Or from the command line:
+    # python -m tinderbox.rest deployment --port 8765
 
-This package is a surface.  It passes what a request sent to the service
-and returns the service's result as the response.  Requests and responses
-are Pydantic models, so the OpenAPI document describes every route.  The
-surface does not decide anything.  The service refuses what is refused, and
-the module ``errors`` maps each refusal to its HTTP status.
+When assembled from plugins, the application includes authentication and the
+route groups configured by the deployment: ``knowledge-routes`` for the
+knowledge service, ``runtime-routes`` for the runtime, ``event-routes`` for
+streaming the runtime log over Server-Sent Events (SSE), and
+``trajectory-routes`` for agent trajectories. For browser clients, ``session``
+provides cookie-based sign-in and ``cors`` configures allowed cross-origin
+callers (see ``tinderbox.rest.browser``).
 
-Sign-in is what FastAPI's guide to security builds: OAuth2's password form
-at ``POST /token``, and a bearer token on every other route
-(``OAuth2PasswordBearer``).  ``docs/server.md`` has the routes and the
-rules.
+Architecture and boundaries:
+    This package is a thin HTTP transport surface. It forwards request payloads
+    to the underlying services and serializes results via Pydantic models so
+    that every endpoint is described in the OpenAPI schema. It performs no
+    domain or authorization decisions of its own (other than CSRF origin checks
+    for session cookies); services raise domain errors and ``errors`` maps each
+    exception to its HTTP status code.
 
-A plugin adds its own routes through ``RestApp`` (``plugin.py``).  ``Rest``
-provides the ``RestApp``, and ``WebServer`` serves the app with every
-plugin's routes.  Identity owns sign-in, whichever service the routes are
-over.
+    Authentication follows FastAPI's OAuth2 password flow: ``POST /token``
+    issues a bearer token, and all other routes require it via
+    ``OAuth2PasswordBearer``. See ``docs/server.md`` for route contracts and
+    rules.
 
-This package imports the two services, the kernel, and the pieces' data and
-errors.  No other package imports it.
+    Plugins register routes through ``RestApp`` (``plugin.py``). ``Rest``
+    provides the ``RestApp`` instance, ``WebServer`` serves it, and
+    ``Identity`` owns authentication regardless of which services are mounted.
+
+    This package imports the knowledge and runtime services, the firebox
+    kernel, and their domain models and exceptions. No other package imports
+    ``tinderbox.rest``.
 """
 
 from tinderbox.rest.app import app_over, create_app

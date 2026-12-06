@@ -1,17 +1,14 @@
-"""The gate: the scopes of each role.
+"""Core `Gate` implementation for protocol roles, nouns, and scope grants.
 
-A role here is a role of a protocol, named with the name of its protocol:
-``Refund/support`` (Richard, 2026-12-02: "Why can't they just mean the
-same thing?").  The gate loads protocols and keeps their roles and the
-grants in its store.  It does not know a principal: an outer layer decides
-who plays a role before the gate is involved.  The gate does not know what
-its scopes guard either: whoever creates the gate passes it the nouns that
-a scope can name.
+Protocol roles are qualified as `Protocol/role`; unqualified names (without `/`)
+are deployment-defined roles left unchecked by the gate. `Gate` loads protocols
+and persists their roles and grants in a `GrantStore`. It has no knowledge of
+principals (an outer layer determines who plays each role) or protected
+resources (the caller provides the valid nouns).
 
-A noun is either an entity type, ``Order``, or an owned noun, with its
-owner's name before a dot: ``runtime.parked``, ``knowledge.ontology``.  An
-owner tells the gate which nouns it has (``own``).  The gate does not
-check the nouns of an owner that has not told it.
+A noun is either an entity type (e.g. `Order`) or a dot-qualified owned noun
+(e.g. `runtime.parked`, `knowledge.ontology`). Subsystems declare their owned
+nouns via `own`; nouns under an unregistered owner prefix are not validated.
 """
 
 from __future__ import annotations
@@ -30,27 +27,34 @@ from tinderbox.gate.sqlite import SqliteGrantStore
 from tinderbox.gate.store import GrantStore
 
 GRANTS = "grants.sqlite"
-"""The name of the grants file in a gate's directory."""
+"""Default SQLite filename for a directory-backed gate."""
 
 
 class UnknownRole(LookupError):
-    """Raised when no protocol that the gate has loaded has this role."""
+    """Raised when a `Protocol/role` name does not match any loaded protocol role."""
 
 
 class UnknownNoun(ValueError):
-    """Raised when the noun of the scope is not one that the gate was
-    given."""
+    """Raised when a scope's noun is not a registered entity type or owned noun."""
 
 
 class Gate:
-    """The roles of the protocols that the gate has loaded, and the scopes
-    granted to each role.
+    """Registry of loaded protocol roles and their granted scopes.
 
-    ``nouns`` are the entity types that a scope can name.  It is a plain
-    attribute: whoever created the gate sets it again when the types
-    change.  ``owned`` maps each owner's name to the nouns that it owns
-    (see ``own``).  Each check is a method, ``check`` and ``scope``, so a
-    subclass can override what counts as a role or a scope.
+    Args:
+        store: Backing `GrantStore` for roles and grants.
+        nouns: Initial entity-type nouns allowed in scopes.
+        closing: Optional teardown callback invoked by `close`.
+
+    Attributes:
+        store: Backing `GrantStore`.
+        nouns: `frozenset` of valid entity-type nouns; reassign when the
+            ontology changes.
+        owned: Mapping of owner prefix to its registered `frozenset` of noun
+            names (managed via `own`).
+
+    Subclass hooks:
+        Override `check` or `scope` to customize role or scope validation.
     """
 
     def __init__(self, store: GrantStore, *, nouns: Iterable[str] = (), closing: Callable[[], None] | None = None) -> None:
@@ -63,11 +67,14 @@ class Gate:
 
     @classmethod
     def create(cls, directory: str | Path) -> Self:
-        """Create a gate, with a store for the grants, in *directory*.
-        The method creates *directory* when it does not exist, and
-        otherwise the directory must be empty.  Use it for a deployment
-        that does not have a knowledge service: the directory of such a
-        deployment has a gate of its own."""
+        """Create a directory-backed gate and its SQLite grant store.
+
+        Creates `directory` if it does not exist; otherwise it must be empty.
+        Intended for standalone deployments without a knowledge service.
+
+        Raises:
+            FileExistsError: If `directory` is non-empty.
+        """
         where = Path(directory)
         where.mkdir(parents=True, exist_ok=True)
         if any(where.iterdir()):
@@ -77,12 +84,12 @@ class Gate:
 
     @classmethod
     def open(cls, directory: str | Path) -> Self:
-        """Open the gate in *directory*, which ``create`` created."""
+        """Open an existing directory-backed gate created by `create`."""
         store = SqliteGrantStore.open(Path(directory) / GRANTS)
         return cls(store, closing=store.close)
 
     def close(self) -> None:
-        """Close the store, when this gate opened it."""
+        """Close the backing store if this gate opened it."""
         if self._closing is not None:
             self._closing()
 
@@ -96,12 +103,16 @@ class Gate:
 
     @contextmanager
     def own(self, owner: str, names: Iterable[str]) -> Iterator[None]:
-        """A context manager.  Register the nouns ``owner.name``, for each
-        of *names*, as the nouns of *owner* until the block exits.  Inside
-        the block, a scope on another noun of that owner raises
-        ``UnknownNoun``.  Calling ``own`` again with the same names is not
-        an error.  Calling it with other names for an owner that has nouns
-        raises ``ValueError``."""
+        """Context manager registering `owner.name` nouns for the block's duration.
+
+        While active, scopes targeting any other noun under `owner` raise
+        `UnknownNoun`. Re-entering with the identical `names` set is a no-op.
+
+        Raises:
+            ValueError: If `owner` or any name is empty, contains `.`, or
+                conflicts with a different noun set already registered for
+                `owner`.
+        """
         given = frozenset(names)
         if OWN in owner or owner == "" or any(OWN in name or name == "" for name in given):
             raise ValueError(f"'{owner}' with {sorted(given)} does not name nouns: an owner and a name have no dot")
@@ -119,26 +130,28 @@ class Gate:
     # -- roles -------------------------------------------------------------------------
 
     async def load(self, protocol: Protocol) -> None:
-        """Keep the roles of *protocol*.  The gate knows a protocol by its
-        name, so two versions of a protocol share a role's grants, and the
-        roles under a name are the roles of every version that was
-        loaded."""
+        """Register the roles declared by `protocol`.
+
+        Protocols are keyed by name, so multiple versions share role grants and
+        the known role set is the union across all loaded versions.
+
+        Raises:
+            ValueError: If `protocol` is not a `Protocol` instance.
+        """
         if not isinstance(protocol, Protocol):
             raise ValueError(f"a gate loads a protocol, not {protocol!r}")
         await asyncio.to_thread(self.store.learn, protocol.name, sorted(declared.name for declared in protocol.roles))
 
     async def forget(self, protocol: str) -> None:
-        """Forget the roles of the protocol named *protocol*.  Their
-        grants stay in the store and become stale."""
+        """Unregister all roles for `protocol`; existing grants remain in the store as stale."""
         await asyncio.to_thread(self.store.forget, protocol)
 
     async def roles(self) -> list[str]:
-        """Return each role of the loaded protocols, as
-        ``Protocol/role``."""
+        """Return all loaded protocol roles formatted as `Protocol/role`."""
         return [f"{protocol}/{role}" for protocol, role in await asyncio.to_thread(self.store.roles)]
 
     async def role(self, name: str) -> str:
-        """Return *name* when it can hold grants; see ``check``."""
+        """Validate `name` via `check` against loaded protocols and return it."""
         return self.check(name, await self._known())
 
     async def _known(self) -> dict[str, set[str]]:
@@ -148,11 +161,15 @@ class Gate:
         return known
 
     def check(self, name: str, known: Mapping[str, Set[str]]) -> str:
-        """Return *name* when it can hold grants, and raise
-        ``UnknownRole`` otherwise.  ``Protocol/role`` must be a role of a
-        protocol in *known*.  A name without a ``/`` is outside any
-        protocol, and the gate does not check it: the name means whatever
-        the deployment says it means."""
+        """Validate that `name` can hold grants and return it.
+
+        A `Protocol/role` name must exist in `known`. Unqualified names (no `/`)
+        are treated as deployment-defined roles and accepted without lookup.
+
+        Raises:
+            ValueError: If `name` is empty or has leading/trailing whitespace.
+            UnknownRole: If `name` references an unloaded protocol or unknown role.
+        """
         if name == "" or name != name.strip():
             raise ValueError(f"'{name}' is not the name of a role")
         protocol, slash, role = name.partition("/")
@@ -165,10 +182,17 @@ class Gate:
         return name
 
     def scope(self, text: str | Scope) -> Scope:
-        """Return the scope when its noun is ``*`` (any noun), one of the
-        gate's entity types, or one of its owner's nouns.  The gate does not check
-        a noun of an owner that has not told the gate its nouns: such a
-        noun means whatever its owner says it means."""
+        """Parse and validate `text` as a `Scope`.
+
+        Accepts `*`, any entity type in `self.nouns`, any registered noun under
+        an owner in `self.owned`, or any noun whose owner has not registered
+        with this gate.
+
+        Raises:
+            NotAScope: If `text` is not a valid `noun:verb` string.
+            UnknownNoun: If the noun is an unknown entity type or an
+                unregistered name under a known owner.
+        """
         scope = text if isinstance(text, Scope) else Scope.parse(text)
         if scope.noun == ANY:
             return scope
@@ -183,45 +207,46 @@ class Gate:
     # -- grants ------------------------------------------------------------------------
 
     async def grant(self, role: str, scope: str | Scope) -> None:
-        """Give *role* a scope.  Granting the same scope again does not
-        add a second grant."""
+        """Grant `scope` to `role` after validating both (idempotent)."""
         role, scope = await self.role(role), self.scope(scope)
         await asyncio.to_thread(self.store.grant, role, str(scope))
 
     async def revoke(self, role: str, scope: str | Scope) -> None:
-        """Take a scope from *role*.  The gate checks neither the role nor
-        the scope, so a grant that has gone stale can be removed.  Revoking
-        a grant that does not exist is not an error."""
+        """Revoke `scope` from `role` without validating either.
+
+        Validation is skipped so stale grants can still be removed; revoking an
+        absent grant is a no-op.
+        """
         await asyncio.to_thread(self.store.revoke, role, str(scope))
 
     async def scopes(self, role: str) -> Scopes:
-        """Return the scopes of *role*, which are empty when nothing was
-        granted to it."""
+        """Return the `Scopes` granted to `role` (empty if none), raising `UnknownRole` if invalid."""
         return Scopes(await asyncio.to_thread(self.store.scopes, await self.role(role)))
 
     async def held(self, role: str) -> Scopes:
-        """Return what *role* holds now: its scopes, or no scopes for a
-        role that the gate does not have.  Use this method in code that
-        asks what a principal may do, and that is not the place to decide
-        whether the role exists."""
+        """Return the `Scopes` currently held by `role`, or empty `Scopes` if unknown.
+
+        Use at authorization checkpoints where an unknown role should simply
+        hold no permissions rather than raise `UnknownRole`.
+        """
         try:
             return await self.scopes(role)
         except UnknownRole:
             return Scopes()
 
     async def grants(self) -> dict[str, Scopes]:
-        """Return each role that has a grant, with its scopes."""
+        """Return a mapping of every role with at least one grant to its `Scopes`."""
         found: dict[str, list[str]] = {}
         for role, scope in await asyncio.to_thread(self.store.grants):
             found.setdefault(role, []).append(scope)
         return {role: Scopes(scopes) for role, scopes in found.items()}
 
     async def stale(self) -> list[tuple[str, str]]:
-        """Return the grants that the protocols and the nouns no longer
-        support: a grant to a role that no loaded protocol has, or on a
-        noun that does not exist.  The result is a report only: the gate
-        does not refuse anything because of it, and such a grant does not
-        allow anything that exists."""
+        """Return `(role, scope)` grants no longer backed by loaded protocols or valid nouns.
+
+        Diagnostic report only: stale grants do not block operations and cannot
+        authorize any active entity type or role.
+        """
         known = await self._known()
         found = []
         for role, scope in await asyncio.to_thread(self.store.grants):

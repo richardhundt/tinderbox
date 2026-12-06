@@ -1,13 +1,13 @@
-"""The operator's commands for a knowledge service, from a shell.
+"""Operator CLI for managing a directory-backed `KnowledgeService`.
 
     python -m tinderbox.service create DIR --ontology ontology.json
     python -m tinderbox.service load DIR refund.protocol.json
     python -m tinderbox.service grant DIR Refund/support Order:read
-    python -m tinderbox.service add DIR desk-agent            # prints the key, this once
+    python -m tinderbox.service add DIR desk-agent            # prints the key once
     python -m tinderbox.service bind DIR desk-agent Refund/support
 
-Whoever can write a deployment's files is its operator, so none of these
-commands asks for a token.  The commands are Typer commands.
+These Typer commands require no token because filesystem write access to the
+deployment directory implies operator authority.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tinderbox.service.service import KnowledgeService
 
 PROGRAM = "python -m tinderbox.service"
 ERRORS = (OSError, LookupError, ValueError, PermissionError)
-"""The errors that a command reports in one line, exiting with code 1."""
+"""Exception types formatted as single-line stderr messages with exit code 1."""
 
 app = typer.Typer(help="A knowledge base for agents: its operator's commands.", no_args_is_help=True, add_completion=False, pretty_exceptions_show_locals=False)
 
@@ -42,8 +42,7 @@ def _read(file: Path) -> Any:
 
 
 def done[T](directory: Path, action: Callable[[Administration], Awaitable[T]]) -> T:
-    """Open the deployment of *directory*, do *action* as its operator,
-    and close it."""
+    """Open the deployment in `directory`, await `action` via `administration`, and close it."""
     with KnowledgeService.open(directory) as service:
         return asyncio.run(_awaited(action(service.administration)))
 
@@ -60,51 +59,51 @@ def create(directory: Directory, ontology: Annotated[Path, typer.Option(help="Th
 
 @app.command("ontology")
 def show_ontology(directory: Directory) -> None:
-    """Print the ontology."""
+    """Print the active ontology as JSON."""
     with KnowledgeService.open(directory) as service:
         print(service.knowledge.ontology.model_dump_json(indent=2))
 
 
 @app.command()
 def replace(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the new ontology, as JSON.")]) -> None:
-    """Replace the ontology with the one in a file, when the knowledge base's contents fit it."""
+    """Replace the ontology from a JSON file if existing data conforms to it."""
     done(directory, lambda admin: admin.replace_ontology(Ontology.model_validate(_read(file))))
 
 
 @app.command()
 def load(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the protocol's document.")]) -> None:
-    """Load a protocol from the file of its document, so that its roles can hold grants."""
+    """Load a protocol document so its roles can hold grants."""
     print(done(directory, lambda admin: admin.load(_read(file))))
 
 
 @app.command()
 def forget(directory: Directory, protocol: Annotated[str, typer.Argument(help="The name of the protocol.")]) -> None:
-    """Forget the roles of a protocol."""
+    """Unregister all roles of a protocol."""
     done(directory, lambda admin: admin.forget(protocol))
 
 
 @app.command()
 def roles(directory: Directory) -> None:
-    """Print each role of the protocols that are loaded."""
+    """List all loaded protocol roles."""
     for role in done(directory, lambda admin: admin.roles()):
         print(role)
 
 
 @app.command()
 def grant(directory: Directory, role: Role, scope: Scope) -> None:
-    """Give a role a scope, noun:verb."""
+    """Grant a noun:verb scope to a role."""
     done(directory, lambda admin: admin.grant(role, scope))
 
 
 @app.command()
 def revoke(directory: Directory, role: Role, scope: Scope) -> None:
-    """Take a scope from a role."""
+    """Revoke a scope from a role."""
     done(directory, lambda admin: admin.revoke(role, scope))
 
 
 @app.command()
 def grants(directory: Directory) -> None:
-    """Print each grant."""
+    """List all role grants."""
     for role, scopes in done(directory, lambda admin: admin.grants()).items():
         for scope in scopes:
             print(f"{role} {scope}")
@@ -112,52 +111,55 @@ def grants(directory: Directory) -> None:
 
 @app.command()
 def stale(directory: Directory) -> None:
-    """Print the grants that the protocols and the ontology no longer support."""
+    """List grants no longer backed by loaded protocols or the ontology."""
     for role, scope in done(directory, lambda admin: admin.stale()):
         print(f"{role} {scope}")
 
 
 @app.command()
 def add(directory: Directory, name: Name) -> None:
-    """Create a principal and print its key, which is shown only this once."""
+    """Add a principal and print its key (shown once)."""
     print(done(directory, lambda admin: admin.add(name)))
 
 
 @app.command()
 def rekey(directory: Directory, name: Name) -> None:
-    """Give a principal a new key and print the key, which is shown only this once."""
+    """Rotate a principal's key and print the new key (shown once)."""
     print(done(directory, lambda admin: admin.rekey(name)))
 
 
 @app.command()
 def remove(directory: Directory, name: Name) -> None:
-    """Remove a principal."""
+    """Remove a principal and its role bindings."""
     done(directory, lambda admin: admin.remove(name))
 
 
 @app.command()
 def bind(directory: Directory, name: Name, role: Role) -> None:
-    """Let a principal act as a role."""
+    """Bind a principal to a role."""
     done(directory, lambda admin: admin.bind(name, role))
 
 
 @app.command()
 def unbind(directory: Directory, name: Name, role: Role) -> None:
-    """Take a role from a principal."""
+    """Unbind a role from a principal."""
     done(directory, lambda admin: admin.unbind(name, role))
 
 
 @app.command()
 def principals(directory: Directory) -> None:
-    """Print each principal and its roles."""
+    """List all principals and their bound roles."""
     for one in done(directory, lambda admin: admin.principals()):
         print(" ".join([one.name, *one.roles]))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run a command and return its exit code: 0 on success; 1, with the
-    error in one line on standard error; or 2, with Typer's own message,
-    for a command line that is not valid."""
+    """Run the CLI and return the process exit code.
+
+    Returns:
+        0 on success, 1 on expected operational errors (printed as a single
+        line to stderr), or 2 on invalid CLI arguments (handled by Typer).
+    """
     try:
         app(args=None if arguments is None else list(arguments), prog_name=PROGRAM)
     except SystemExit as ended:

@@ -1,16 +1,14 @@
-"""The ontology: which entity types there are, what properties each has,
-and which relationships join them.
+"""Ontology schema: entity types, properties, enumerations, and relationships.
 
-It is the schema of a knowledge base.  The store does not have a table
-for each type, so the knowledge base checks each write against the
-ontology when it makes the write.
+Serves as the runtime schema of a knowledge base. Because the underlying store
+uses fixed tables rather than per-type DDL, every write is validated against the
+ontology at write time.
 
-The shape is the platform's (its ``docs/ontology-shape.md``): an entity
-type is a ``label`` and ``properties``, a property's type is ``type``, a
-relationship is ``type``, ``source`` and ``target``, and ``enumerations``
-is an object from a name to a list of ``{"value", "description"}``.
-Validation rejects a member that this module does not declare; it does not
-drop the member.
+Matches the platform ontology shape (``docs/ontology-shape.md``): entity types
+define ``label`` and ``properties``, properties define ``type``, relationships
+define ``type``, ``source``, and ``target``, and ``enumerations`` maps names to
+lists of ``{"value", "description"}``. Unknown fields are rejected
+(``extra="forbid"``) rather than silently dropped.
 """
 
 from __future__ import annotations
@@ -24,25 +22,29 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 SCALARS = ("string", "integer", "float", "decimal", "boolean", "date", "datetime", "json")
-"""The types of a property that are not enumerations."""
+"""Built-in scalar property types (all property types other than enumerations)."""
 
 Column = Literal["text", "number"]
-"""How a value is compared: as text, or as a number."""
+"""Store index column used for comparisons: ``"text"`` or ``"number"``."""
 
 _DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
 class Unfit(ValueError):
-    """Raised when a write does not fit the ontology, or when a value is
-    not of its property's type."""
+    """Raised when a write violates the ontology or a value does not match its property type."""
 
 
 class Cell(BaseModel):
-    """A value as a store keeps it: the value in its normal form, and the
-    text or the number that it is compared by.  ``text`` is set for a
-    string, an enumeration, a date and a datetime.  ``number`` is set for
-    an integer, a float, a decimal and a Boolean.  A ``json`` value has
-    neither, because it is not compared."""
+    """Normalized property value paired with its typed comparison key.
+
+    Attributes:
+        value: Canonical JSON-serializable representation of the value.
+        text: Comparison key for ``string``, enumeration, ``date``, and ``datetime``
+            values.
+        number: Numeric comparison key for ``integer``, ``float``, ``decimal``, and
+            ``boolean`` values. Both ``text`` and ``number`` are ``None`` for
+            ``json`` values, which are not comparable.
+    """
 
     value: JsonValue
     text: str | None = None
@@ -50,6 +52,8 @@ class Cell(BaseModel):
 
 
 class EnumValue(BaseModel):
+    """Single allowed value within an ontology enumeration."""
+
     model_config = ConfigDict(extra="forbid")
 
     value: str
@@ -57,9 +61,15 @@ class EnumValue(BaseModel):
 
 
 class Property(BaseModel):
-    """A property of an entity type.  ``type`` is one of ``SCALARS`` or
-    the name of an enumeration.  ``identity`` marks the property whose
-    value names an entity of the type."""
+    """Property definition on an ``EntityType``.
+
+    Attributes:
+        name: Lowercase snake_case property name.
+        type: One of ``SCALARS`` or the name of a declared enumeration.
+        required: Whether the property must be present on every entity of this type.
+        identity: Whether this property serves as the entity's unique identity.
+        description: Optional human-readable description.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -71,6 +81,8 @@ class Property(BaseModel):
 
 
 class EntityType(BaseModel):
+    """Schema definition of an entity type and its properties."""
+
     model_config = ConfigDict(extra="forbid")
 
     label: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -78,17 +90,17 @@ class EntityType(BaseModel):
     properties: list[Property]
 
     def named(self, name: str) -> Property | None:
-        """Return the property called *name*, or ``None``."""
+        """Return the property named *name*, or ``None`` if undefined."""
         return next((one for one in self.properties if one.name == name), None)
 
     @property
     def identity(self) -> Property:
-        """The property whose value names an entity of this type."""
+        """Identity property of this entity type."""
         return next(one for one in self.properties if one.identity)
 
 
 class Relationship(BaseModel):
-    """A relationship from entities of ``source`` to entities of ``target``."""
+    """Allowed directed relationship from ``source`` entities to ``target`` entities."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -99,7 +111,7 @@ class Relationship(BaseModel):
 
 
 class Ontology(BaseModel):
-    """The schema of a knowledge base."""
+    """Schema defining entity types, relationships, and enumerations for a knowledge base."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -135,27 +147,31 @@ class Ontology(BaseModel):
     # -- what a write is held to -------------------------------------------------------
 
     def entity_type(self, label: str) -> EntityType:
-        """Return the entity type *label*, or raise ``Unfit``."""
+        """Return the ``EntityType`` for *label*, or raise ``Unfit`` if undefined."""
         found = next((one for one in self.entity_types if one.label == label), None)
         if found is None:
             raise Unfit(f"'{label}' is not an entity type of the ontology")
         return found
 
     def joins(self, source: str, type: str, target: str) -> bool:
-        """Return whether a relationship *type* joins an entity of
-        *source* to an entity of *target*."""
+        """Return ``True`` if the ontology permits a *type* link from *source* to *target*."""
         return any(one.type == type and one.source == source and one.target == target for one in self.relationships)
 
     def column(self, described: Property) -> Column | None:
-        """Return the column that a value of *described* is compared by,
-        or ``None`` when such a value is not compared."""
+        """Return the comparison column for *described*, or ``None`` if not comparable."""
         if described.type in ("integer", "float", "decimal", "boolean"):
             return "number"
         return None if described.type == "json" else "text"
 
     def cell(self, label: str, described: Property, value: Any) -> Cell:
-        """Return *value* as a cell of *described*, in its normal form, or
-        raise ``Unfit``."""
+        """Validate and normalize *value* for property *described* on *label*.
+
+        Returns:
+            ``Cell`` containing the canonical value and its comparison key.
+
+        Raises:
+            Unfit: If *value* is invalid for *described*'s scalar type or enumeration.
+        """
         where, kind = f"'{label}.{described.name}'", described.type
         if kind in self.enumerations:
             values = [one.value for one in self.enumerations[kind]]
@@ -187,8 +203,7 @@ def _float(value: Any) -> Cell:
 
 
 def _decimal(value: Any) -> Cell:
-    """A decimal is kept as text with all its digits, so that no digit is
-    lost.  It is compared as a number."""
+    """Store a decimal as an exact decimal string (preserving full precision) with a float comparison key."""
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
     if not isinstance(value, str) or _DECIMAL.fullmatch(value) is None:
@@ -209,9 +224,12 @@ def _date(value: Any) -> Cell:
 
 
 def _datetime(value: Any) -> Cell:
-    """A datetime names an instant, so it must have an offset.  Its normal
-    form is in UTC with six digits of a second, so that comparing two
-    texts orders them by time."""
+    """Normalize a timezone-aware ISO-8601 datetime to UTC with microsecond precision.
+
+    Datetimes represent instants and must include a UTC offset. Formatting as
+    fixed-width UTC with microsecond precision ensures lexicographic string
+    comparison orders instants chronologically.
+    """
     if not isinstance(value, str):
         raise TypeError("text such as '2026-12-02T09:00:00Z' is expected")
     at = datetime.fromisoformat(value)

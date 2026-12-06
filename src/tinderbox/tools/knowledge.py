@@ -1,22 +1,19 @@
-"""The knowledge service as tools of an agent.
+"""Read-only Pydantic AI toolset over ``KnowledgeService``.
 
     support = AgentActor(refund, model, toolsets=[KnowledgeTools(service)])
 
-Five tools, and each one only reads.  Each call is answered through the
-scopes of the role whose turn it is, as the gate has those scopes at the
-moment of the call.  So an agent reads what its role may read, and no
-more.
+Exposes five read-only tools evaluated against the current turn role's gate
+scopes at call time:
 
-    knowledge_types        which types the role may read, with their properties
-    knowledge_get          one entity
-    knowledge_find         the entities of a type, by conditions in PostgREST's syntax
-    knowledge_search       entities by a text, also a part of one or one with a mistake
-    knowledge_neighbours   the entities one link away
+    knowledge_types        readable entity types, properties, and relationships
+    knowledge_get          single entity lookup by type and ID
+    knowledge_find         filtered entity listing using PostgREST query syntax
+    knowledge_search       fuzzy/substring text search across readable types
+    knowledge_neighbours   adjacent entities one relationship hop away
 
-When the role may not read something, or the thing does not exist, the
-model sees a failed call that it need not try again (Pydantic AI's
-``ToolFailed``).  When the model wrote a query wrong, the tool returns what
-is wrong and asks the model to try again (``ModelRetry``).
+Permission denials and missing entities raise Pydantic AI's ``ToolFailed``
+(non-retryable failure). Malformed queries raise ``ModelRetry`` so the model
+can correct and retry its query.
 """
 
 from __future__ import annotations
@@ -45,20 +42,30 @@ DESCRIPTIONS: dict[str, str] = {
     "search": "Find entities by a text in one of their text properties. A part of the text is enough, and a spelling mistake is tolerated. Give three characters or more. Each result has a score from 0 to 1.",
     "neighbours": "Read the entities that one entity is linked to by a relationship: its targets, or with `incoming` the entities that link to it.",
 }
-"""The description of each tool that the model is shown.  A deployment
-replaces a description with ``descriptions=``."""
+"""Default tool descriptions shown to the model; override via ``descriptions=``."""
 
 
 class KnowledgeTools(FunctionToolset[TurnContext]):
-    """The tools with which an agent reads the knowledge base.
+    """Pydantic AI ``FunctionToolset`` giving agents scoped read access to the knowledge base.
 
-    One instance serves every turn.  A call is made as the role of the turn
-    that the call belongs to, ``Protocol/role``, and the service asks the
-    gate for that role's scopes at each call.
+    A single instance can be shared across all turns. Each tool invocation runs
+    as the active turn's ``Protocol/role``, and ``KnowledgeService`` resolves
+    that role's current gate scopes on every call.
 
-    A subclass can override one step: ``role`` returns the role that a
-    call is made as, ``seen`` returns the knowledge base for a call, and
-    ``answer`` decides what the model is told when a read is refused.
+    Args:
+        service: Backing ``KnowledgeService`` instance.
+        prefix: Prefix prepended to registered tool names (default: ``"knowledge_"``).
+        descriptions: Optional mapping overriding entries in ``DESCRIPTIONS``.
+        limit: Default maximum number of entities returned by ``find`` when
+            the model omits a limit.
+
+    Raises:
+        ValueError: If ``descriptions`` contains an unknown tool key.
+
+    Subclass hooks:
+        Override ``role`` to customize the caller identity, ``seen`` to
+        customize the scoped ``Knowledge`` view, or ``answer`` to customize
+        error translation.
     """
 
     def __init__(self, service: KnowledgeService, *, prefix: str = "knowledge_", descriptions: Mapping[str, str] | None = None, limit: int = 20) -> None:
@@ -68,8 +75,7 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             raise ValueError(f"there is no tool {', '.join(unknown)}: the tools are {', '.join(DESCRIPTIONS)}")
         self.service = service
         self.limit = limit
-        """How many entities a list returns when the model does not give a
-        limit."""
+        """Default maximum number of entities returned when the model omits a limit."""
         texts = {**DESCRIPTIONS, **(descriptions or {})}
         self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
         self.add_function(self.get, takes_ctx=True, name=f"{prefix}get", description=texts["get"])
@@ -80,19 +86,20 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
     # -- whose call it is --------------------------------------------------------------
 
     def role(self, ctx: RunContext[TurnContext]) -> str:
-        """The role that a call is made as: the role of the turn,
-        qualified by the name of its protocol."""
+        """Return the protocol-qualified role identity (``Protocol/role``) for the active turn."""
         return f"{ctx.deps.protocol.name}/{ctx.deps.turn['role']}"
 
     async def seen(self, ctx: RunContext[TurnContext]) -> Knowledge:
-        """The knowledge base, as the role of the turn may read it now."""
+        """Return the ``Knowledge`` view scoped to the active turn's role."""
         return await self.service.seen(self.role(ctx))
 
     async def answer(self, reading: Awaitable[Any]) -> Any:
-        """Await *reading* and return its result.  A read that is refused,
-        or of something that does not exist, raises ``ToolFailed``, which
-        the model sees as a failed call.  A query that does not fit raises
-        ``ModelRetry``, so the model tries again."""
+        """Await ``reading`` and translate service errors into Pydantic AI tool exceptions.
+
+        Raises:
+            ToolFailed: On ``PermissionError`` or ``NotFound`` (non-retryable).
+            ModelRetry: On ``ValueError`` (malformed or invalid query).
+        """
         try:
             return await reading
         except (PermissionError, NotFound) as error:

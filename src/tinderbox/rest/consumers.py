@@ -1,12 +1,9 @@
-"""The routes over the consumers of the runtime's log, for the operator of
-the deployment: how far each consumer has come, a retry of the entries that
-a consumer set aside, and a rewind.
+"""Operator HTTP routes for runtime log consumers: progress, retries, and rewinds.
 
-A consumer reads the log and builds something from it.  The bridge, which
-writes the facts of each message to the knowledge base, is one consumer.
-This module does not decide anything.  The runtime says which scope each
-route requires (``Runtime.operating``), and the consumer performs the retry
-and the rewind.
+Consumers tail the runtime log to maintain downstream state (for example, the
+bridge projecting message facts into the knowledge base). Authorization is
+enforced by ``Runtime.operating``, and retry/rewind operations are delegated
+directly to each consumer.
 """
 
 from fastapi import APIRouter
@@ -18,65 +15,61 @@ router = APIRouter(tags=["consumers"])
 
 
 class SetAsideAnswer(BaseModel):
-    """An entry of the log that a consumer could not apply."""
+    """A log entry that a consumer failed to apply and set aside."""
 
     offset: int
-    """The entry's offset in the log."""
+    """Log offset of the set-aside entry."""
     error: str
-    """The name of the error's class."""
+    """Exception class name."""
     why: str
-    """The error's message."""
+    """Exception message."""
 
 
 class ConsumerAnswer(BaseModel):
-    """A consumer of the log, and how far it has come."""
+    """Status and progress snapshot for a runtime log consumer."""
 
     name: str
     offset: int
-    """The offset of the entry that the consumer applies next."""
+    """Offset of the next log entry the consumer will process."""
     end: int
-    """The end of the log.  The consumer has applied everything when its
-    offset equals this value."""
+    """Current end offset of the log; the consumer is caught up if ``offset == end``."""
     set_aside: list[SetAsideAnswer]
-    """Each entry before the consumer's offset that is not applied."""
+    """Entries prior to ``offset`` that were skipped due to errors."""
 
 
 class RetriedAnswer(BaseModel):
-    """The result of a retry."""
+    """Outcome of retrying a consumer's set-aside entries."""
 
     applied: list[int]
-    """The offsets of the entries that the retry applied."""
+    """Offsets of entries successfully applied during the retry."""
     set_aside: list[SetAsideAnswer]
-    """The entries that stay set aside, each with the error that this
-    retry raised."""
+    """Entries that remain set aside, with the error raised by this retry."""
 
 
 class Rewind(BaseModel):
-    """The offset at which a consumer is to start again."""
+    """Target log offset from which to rewind a consumer."""
 
     offset: int
-    """An offset of the log.  The consumer applies each entry from this
-    offset on again, and 0 means the whole log.  The consumer, not this
-    route, checks whether the log has the offset."""
+    """Log offset to replay from (``0`` replays the entire log). Validated by the consumer."""
 
 
 @router.get("/consumers")
 async def consumers(operator: AsOperator) -> list[ConsumerAnswer]:
-    """List each consumer of the log, and how far it has come.  Requires
-    `runtime.consumers:read`."""
+    """List all runtime log consumers and their current progress.
+    Requires `runtime.consumers:read`."""
     return [ConsumerAnswer.model_validate(one) for one in await operator.consumers()]
 
 
 @router.post("/consumers/{name}/retry")
 async def retry(name: str, operator: AsOperator) -> RetriedAnswer:
-    """Make a consumer retry the entries that it set aside, at once.
+    """Immediately retry all entries set aside by a consumer.
     Requires `runtime.consumers:write`."""
     return RetriedAnswer.model_validate(await operator.retry(name))
 
 
 @router.post("/consumers/{name}/rewind", status_code=204)
 async def rewind(name: str, given: Rewind, operator: AsOperator) -> None:
-    """Make a consumer apply the log again from an offset.  The rewind
-    does not remove anything that the consumer made.  Requires
-    `runtime.consumers:write`."""
+    """Rewind a consumer so it replays log entries starting from the given
+    offset. Does not roll back side effects previously produced by the
+    consumer. Requires `runtime.consumers:write`."""
     await operator.rewind(name, given.offset)

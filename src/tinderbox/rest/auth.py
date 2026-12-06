@@ -1,10 +1,9 @@
-"""Sign-in: a token for a name, a key and a role.
+"""Authentication routes: OAuth2 password-grant token issuance and caller lookup.
 
-The request is OAuth2's password form, as FastAPI's ``OAuth2PasswordBearer``
-expects it, so the "Authorize" button of the documentation page works:
-``username`` is the name of the principal, ``password`` is its key, and
-``scope`` names the one role that the token is for.  A principal with only
-one role does not have to name it.
+Uses FastAPI's ``OAuth2PasswordRequestForm`` so the interactive OpenAPI UI's
+Authorize flow works out of the box: ``username`` is the principal name,
+``password`` is its key, and ``scope`` specifies the single role for the token
+(optional if the principal is bound to only one role).
 """
 
 import time
@@ -21,19 +20,18 @@ router = APIRouter(tags=["signing in"])
 
 
 class TokenAnswer(BaseModel):
-    """A token, in the form of OAuth2's token response."""
+    """OAuth2 bearer token response."""
 
     access_token: str
     token_type: str = "bearer"
     expires_in: int
-    """The number of seconds until the token expires."""
+    """Seconds remaining until the token expires."""
     role: str
-    """The role that the token is for."""
+    """Role bound to this token."""
 
 
 class Me(BaseModel):
-    """The principal that a token names, its role, and when the token
-    expires."""
+    """Authenticated principal, active role, and token expiration timestamp."""
 
     principal: str
     role: str
@@ -42,8 +40,8 @@ class Me(BaseModel):
 
 @router.post("/token")
 async def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], identity: Signed) -> TokenAnswer:
-    """Return a token for the principal `username` with the key
-    `password`, in the role that `scope` names."""
+    """Issue a bearer token for principal `username` and key `password`,
+    scoped to the role in `scope` (optional if the principal has only one role)."""
     if len(form.scopes) > 1:
         raise RoleNeeded(f"a token is for one role, and 'scope' names {len(form.scopes)}")
     made = await identity.token(form.username, form.password, form.scopes[0] if form.scopes else None)
@@ -53,8 +51,8 @@ async def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], identity:
 
 @router.get("/me")
 async def me(caller: Caller) -> Me:
-    """Return who is asking, and in which role.
+    """Return the authenticated principal, active role, and token expiry.
 
-    To learn what that role may do, ask the service that the role acts on:
-    `GET /scopes` for the knowledge base."""
+    To inspect what the role is permitted to do, query the relevant service
+    (for example, `GET /scopes` for the knowledge base)."""
     return Me(principal=caller.principal, role=caller.role, expires=caller.expires)

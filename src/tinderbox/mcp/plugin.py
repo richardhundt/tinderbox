@@ -1,5 +1,4 @@
-"""The plugin ``mcp``: one entry is one MCP server, and the plugin offers
-the server's tools to the roles that the entry names."""
+"""Firebox plugin ``mcp`` exposing one MCP server's tools to configured roles."""
 
 from __future__ import annotations
 
@@ -19,27 +18,22 @@ from tinderbox.runtime import Toolsets
 
 
 class McpConfig(PluginConfig):
+    """Configuration for a single ``mcp`` plugin entry."""
+
     roles: list[str]
-    """The roles that get the server's tools, each qualified by the name
-    of its protocol: ``Work/worker``."""
+    """Protocol-qualified roles receiving the server's tools (e.g., ``Work/worker``)."""
     url: str | None = None
-    """The server, over HTTP."""
+    """HTTP URL of a remote MCP server."""
     module: str | None = None
-    """Or a Python module that is the server.  The plugin runs it with the
-    deployment's own interpreter, as ``python -m``, and talks to it over
-    its standard input and output."""
+    """Python module to run as a stdio MCP server via ``python -m`` using the deployment's interpreter."""
     command: list[str] | None = None
-    """Or the server as any program: the program and its arguments."""
+    """Command and arguments to spawn as a stdio MCP server."""
     env: dict[str, str] = {}
-    """Variables that are added to the environment of a server that the
-    plugin starts.  Such a server does not inherit the deployment's
-    environment."""
+    """Environment variables for a spawned stdio server (does not inherit the deployment's environment)."""
     prefix: str | None = None
-    """What the name of each tool begins with, for the model: ``shell``
-    gives ``shell_read_file``."""
+    """Optional prefix prepended to tool names exposed to the model (e.g., ``shell`` -> ``shell_read_file``)."""
     timeout: float = 60.0
-    """The seconds that the server has to answer, when it starts and for
-    each call."""
+    """Timeout in seconds for server initialization and each tool call."""
 
     @model_validator(mode="after")
     def one_server(self) -> Self:
@@ -52,10 +46,11 @@ class McpConfig(PluginConfig):
 
 
 class McpTools(Plugin[McpConfig]):
-    """Offers the tools of one MCP server to some roles.
+    """Firebox plugin that exposes one MCP server's tools to configured roles.
 
-    A subclass can override one step: ``toolset`` makes the toolset, and
-    ``meta`` returns what a call tells the server about its turn.
+    Subclass hooks:
+        Override ``toolset`` to customize MCP toolset creation or ``meta`` to
+        customize the per-call MCP ``_meta`` payload.
     """
 
     needs = (Toolsets,)
@@ -68,8 +63,7 @@ class McpTools(Plugin[McpConfig]):
         await ctx.enter(toolset)
 
     def toolset(self, root: Path) -> AbstractToolset[TurnContext]:
-        """The toolset of the server.  A server that the plugin starts
-        runs in *root*, the directory of the deployment."""
+        """Build the ``MCPToolset`` for this entry, spawning stdio servers with ``root`` as working directory."""
         if self.config.url is not None:
             client: Any = self.config.url
         else:
@@ -80,10 +74,9 @@ class McpTools(Plugin[McpConfig]):
         return made if self.config.prefix is None else made.prefixed(self.config.prefix)
 
     async def call(self, ctx: RunContext[TurnContext], call_tool: CallToolFunc, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Call the tool, and tell the server which turn calls it."""
+        """Invoke ``call_tool`` with turn metadata attached in MCP ``_meta``."""
         return await call_tool(name, arguments, metadata=self.meta(ctx.deps))
 
     def meta(self, turn: TurnContext) -> dict[str, Any]:
-        """What a call carries in MCP's ``_meta``: under ``tinderbox``,
-        the protocol's name, the role, and the keys of the enactment."""
+        """Build the MCP ``_meta`` payload containing protocol name, role, and enactment keys under ``tinderbox``."""
         return {"tinderbox": {"protocol": turn.protocol.name, "role": turn.turn["role"], "keys": dict(turn.turn["record"]["entry"])}}

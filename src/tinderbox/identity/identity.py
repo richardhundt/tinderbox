@@ -1,15 +1,11 @@
-"""Identity: who is asking, and in which role.
+"""Core `Identity` and `Tokens` implementation for principals and JWT auth.
 
-A principal is an agent, a service or a person, with a key.  A principal
-is bound to the roles that it may act in.  With its name and its key, the
-principal requests a token for one of those roles.  Until the token
-expires, the token states who is asking and in which role.
-
-The module uses the building blocks that FastAPI's guide to security
-names.  ``pwdlib`` hashes a key with Argon2, and PyJWT signs and decodes a
-token, which is a JWT.  The module is small on purpose: it does not have a
-sign-up, or a token that renews another token.  A deployment that has its
-own system for these things uses that system.
+Authenticates principals (agents, services, or people) by secret key, manages
+role bindings, and issues/verifies short-lived JWTs scoped to a single role.
+Uses `pwdlib` (Argon2) for key hashing and PyJWT for HMAC-signed JWTs,
+following FastAPI's security guide. Intentionally minimal—no self-service
+sign-up or refresh tokens; deployments requiring those integrate an external
+identity provider.
 """
 
 from __future__ import annotations
@@ -34,50 +30,51 @@ from tinderbox.identity.store import PrincipalStore
 
 PRINCIPALS = "principals.sqlite"
 SECRET = "token.secret"
-"""The names of the two files of an identity in a directory: ``PRINCIPALS``
-for the principal store, and ``SECRET`` for the secret that signs
-tokens."""
+"""Filenames within a directory-backed identity: `PRINCIPALS` for the SQLite
+principal store and `SECRET` for the token-signing secret."""
 
 LIFETIME = 1800.0
-"""How long a token is valid, in seconds: half an hour."""
+"""Default token lifetime in seconds (30 minutes)."""
 
 ALGORITHM = "HS256"
 
 
 class NotSignedIn(Exception):
-    """Raised when a caller has not proved who it is, because it did not
-    give a valid key or a valid token."""
+    """Base exception raised when authentication fails due to an invalid key or token."""
 
 
 class BadCredentials(NotSignedIn):
-    """The name or the key is wrong.  The error does not say which of the
-    two is wrong."""
+    """Raised when a principal name or key is invalid (intentionally indistinguishable)."""
 
 
 class BadToken(NotSignedIn):
-    """The text is not a token signed with this identity's secret, or the
-    token is no longer valid."""
+    """Raised when a string is not a valid, active token signed by this identity."""
 
 
 class NotBound(PermissionError):
-    """The principal may not act in this role."""
+    """Raised when a principal is not bound to the requested role."""
 
 
 class RoleNeeded(ValueError):
-    """The principal may act in more than one role, and none was named."""
+    """Raised when a principal has multiple bound roles and none was specified."""
 
 
 class UnknownPrincipal(LookupError):
-    """There is no such principal."""
+    """Raised when no principal exists with the given name."""
 
 
 class NameTaken(ValueError):
-    """A principal with this name already exists."""
+    """Raised when attempting to add a principal whose name already exists."""
 
 
 @dataclass(frozen=True)
 class Principal:
-    """A principal, and the roles that it may act in."""
+    """A principal and its bound roles.
+
+    Attributes:
+        name: Principal identifier.
+        roles: Sorted tuple of roles the principal may act in.
+    """
 
     name: str
     roles: tuple[str, ...]
@@ -85,8 +82,12 @@ class Principal:
 
 @dataclass(frozen=True)
 class Token:
-    """A token and its expiry time, in seconds since 1970.  The text is
-    secret, so the ``repr`` does not show it."""
+    """An issued bearer token and its expiration time.
+
+    Attributes:
+        text: Encoded JWT string (omitted from `repr` to avoid leaking secrets).
+        expires: Expiration as a Unix timestamp (seconds).
+    """
 
     text: str = field(repr=False)
     expires: float
@@ -94,8 +95,13 @@ class Token:
 
 @dataclass(frozen=True)
 class Claims:
-    """The claims of a valid token: who is asking, in which role, and until
-    when."""
+    """Verified claims extracted from an active token.
+
+    Attributes:
+        principal: Authenticated principal name.
+        role: Role authorized by this token.
+        expires: Expiration as a Unix timestamp (seconds).
+    """
 
     principal: str
     role: str
@@ -103,11 +109,18 @@ class Claims:
 
 
 class Tokens:
-    """Tokens as JWTs, signed with one secret.
+    """JWT encoder/decoder backed by a single HMAC signing secret.
 
-    Whoever has the secret can make a token for any principal, so the
-    deployment must keep the secret.  The deployment passes the secret to
-    the constructor, and no store keeps it.
+    Anyone holding the signing secret can forge tokens for any principal, so
+    the deployment must safeguard it; no store persists the secret.
+
+    Args:
+        secret: Signing secret of at least 32 characters (e.g. from
+            `new_secret`).
+        algorithm: JWT signing algorithm (default `HS256`).
+
+    Raises:
+        ValueError: If `secret` is shorter than 32 characters.
     """
 
     def __init__(self, secret: str, *, algorithm: str = ALGORITHM) -> None:
@@ -118,20 +131,32 @@ class Tokens:
 
     @staticmethod
     def new_secret() -> str:
-        """Return a new secret to sign tokens with."""
+        """Generate a new 64-character hex signing secret (32 random bytes)."""
         return secrets.token_hex(32)
 
     def encode(self, principal: str, role: str, stamp: str, expires: float) -> str:
-        """Return a token stating that *principal* acts as *role* until
-        *expires*.  *stamp* ties the token to the key that the principal
-        had when the token was made."""
+        """Encode a signed JWT for `principal` acting as `role` until `expires`.
+
+        Args:
+            principal: Principal name (`sub` claim).
+            role: Active role (`role` claim).
+            stamp: Key-hash fingerprint binding the token to the principal's
+                current key (`key` claim).
+            expires: Expiration Unix timestamp in seconds (`exp` claim,
+                truncated to integer seconds).
+        """
         return jwt.encode({"sub": principal, "role": role, "key": stamp, "exp": int(expires)}, self._secret, algorithm=self.algorithm)
 
     def decode(self, text: str) -> tuple[str, str, str, float]:
-        """Return the principal, the role, the stamp and the expiry time in
-        a token signed with this secret.  Raise ``BadToken`` when *text* is
-        not such a token.  This method does not check whether the token has
-        expired, because ``Identity`` checks that against its own clock."""
+        """Verify signature and decode `(principal, role, stamp, expires)` from `text`.
+
+        Expiration is intentionally not verified here; `Identity` checks `exp`
+        against its own injectable clock.
+
+        Raises:
+            BadToken: If `text` is malformed, not signed with this secret, or
+                missing required claims.
+        """
         try:
             said = jwt.decode(text, self._secret, algorithms=[self.algorithm], options={"verify_exp": False, "require": ["sub", "role", "key", "exp"]})
             return str(said["sub"]), str(said["role"]), str(said["key"]), float(said["exp"])
@@ -140,16 +165,24 @@ class Tokens:
 
 
 class Identity:
-    """The principals of a deployment, the roles of each, and their tokens.
+    """Manages principals, role bindings, and JWT authentication for a deployment.
 
-    The store keeps the hash of each key and does not keep any token.  A
-    role is plain text here.  The piece that keeps the roles checks whether
-    such a role exists.
+    The backing store persists only Argon2 key hashes and role bindings—never
+    plaintext keys or tokens. Role names are treated as opaque strings here;
+    the gate layer validates whether a role exists.
 
-    A token expires at its expiry time.  It also stops being valid when its
-    principal is removed, when the principal gets another key, or when the
-    principal may no longer act in the token's role.  ``claims`` checks
-    each of these against the store when it reads the token.
+    Tokens are stateless but verified live against the store in `claims`: a
+    token becomes invalid when it expires or when its principal is removed,
+    rekeyed, or unbound from the token's role.
+
+    Args:
+        store: Backing `PrincipalStore`.
+        tokens: `Tokens` instance for signing and verifying JWTs.
+        hasher: Optional `pwdlib.PasswordHash` (defaults to
+            `PasswordHash.recommended()`).
+        lifetime: Token validity period in seconds (default `LIFETIME`).
+        clock: Callable returning the current Unix timestamp (seconds).
+        closing: Optional teardown callback invoked by `close`.
     """
 
     def __init__(
@@ -175,10 +208,14 @@ class Identity:
 
     @classmethod
     def create(cls, directory: str | Path) -> Self:
-        """Create a new identity in *directory*, and create the directory
-        if it does not exist.  The directory must be empty.  The identity
-        is a principal store and a new secret in a file that only the
-        file's owner can read."""
+        """Create a directory-backed identity with a new store and signing secret.
+
+        Creates `directory` if it does not exist; otherwise it must be empty.
+        Writes a newly generated signing secret to an owner-only file (`0600`).
+
+        Raises:
+            FileExistsError: If `directory` is non-empty.
+        """
         where = Path(directory)
         where.mkdir(parents=True, exist_ok=True)
         if any(where.iterdir()):
@@ -191,8 +228,11 @@ class Identity:
 
     @classmethod
     def open(cls, directory: str | Path) -> Self:
-        """Open the identity in *directory*, which ``create`` made.  The
-        directory of a knowledge service also holds an identity."""
+        """Open an existing identity in `directory` (created by `create` or `KnowledgeService.create`).
+
+        Raises:
+            FileNotFoundError: If `directory` lacks the secret or store file.
+        """
         where = Path(directory)
         if not (where / SECRET).is_file():
             raise FileNotFoundError(f"{where} has no identity: it has no {SECRET}")
@@ -200,7 +240,7 @@ class Identity:
         return cls(store, Tokens((where / SECRET).read_text().strip()), closing=store.close)
 
     def close(self) -> None:
-        """Close the store if this identity opened it."""
+        """Close the backing store if this identity opened it."""
         if self._closing is not None:
             self._closing()
 
@@ -211,21 +251,25 @@ class Identity:
         self.close()
 
     def new_key(self) -> str:
-        """Return a new key, for a principal that is added without one: 32
-        random bytes, as text."""
+        """Generate a URL-safe random key string (32 random bytes) for a new principal."""
         return secrets.token_urlsafe(32)
 
     def stamp(self, kept: str) -> str:
-        """Return the stamp of a principal's key that a token carries: a
-        part of a SHA-256 hash of the key's hash that the store keeps."""
+        """Return a 16-hex-character SHA-256 fingerprint of a stored key hash for embedding in tokens."""
         return hashlib.sha256(kept.encode()).hexdigest()[:16]
 
     # -- principals --------------------------------------------------------------------
 
     async def add(self, name: str, key: str | None = None) -> str:
-        """Add the principal *name* with *key*, or with a new key when *key*
-        is ``None``, and return the key.  This is the only time the key is
-        shown: the store does not keep it, so it cannot be shown again."""
+        """Add principal `name` with `key` (or a generated key if `None`) and return the key.
+
+        The plaintext key is returned once and never stored; only its Argon2
+        hash is persisted.
+
+        Raises:
+            ValueError: If `name` is empty or padded with whitespace, or `key` is empty.
+            NameTaken: If `name` already exists.
+        """
         if name == "" or name != name.strip():
             raise ValueError(f"'{name}' is not the name of a principal")
         return await asyncio.to_thread(self._add, name, key)
@@ -236,9 +280,15 @@ class Identity:
         return self._keyed(name, key)
 
     async def rekey(self, name: str, key: str | None = None) -> str:
-        """Give *name* a new key, and return the key.  This is the only
-        time the key is shown.  The old key stops working, and each token
-        that was made with the old key is no longer valid."""
+        """Replace `name`'s key with `key` (or a generated key if `None`) and return it.
+
+        The new key is returned once. The previous key stops working
+        immediately, and all tokens issued under it become invalid.
+
+        Raises:
+            UnknownPrincipal: If `name` does not exist.
+            ValueError: If `key` is empty.
+        """
         return await asyncio.to_thread(lambda: (self._there(name), self._keyed(name, key))[1])
 
     def _keyed(self, name: str, key: str | None) -> str:
@@ -249,8 +299,11 @@ class Identity:
         return key
 
     async def remove(self, name: str) -> None:
-        """Remove the principal and its roles.  The principal's tokens are
-        no longer valid."""
+        """Remove principal `name` and its role bindings, invalidating its tokens.
+
+        Raises:
+            UnknownPrincipal: If `name` does not exist.
+        """
         await asyncio.to_thread(lambda: (self._there(name), self.store.remove(name)))
 
     async def principal(self, name: str) -> Principal:
@@ -266,22 +319,29 @@ class Identity:
     # -- roles -------------------------------------------------------------------------
 
     async def bind(self, name: str, role: str) -> None:
-        """Allow *name* to act as *role*."""
+        """Bind `name` to `role`, raising `UnknownPrincipal` if `name` does not exist."""
         await asyncio.to_thread(lambda: (self._there(name), self.store.bind(name, role)))
 
     async def unbind(self, name: str, role: str) -> None:
-        """Stop *name* from acting as *role*.  A token of *name* for *role*
-        is no longer valid."""
+        """Unbind `role` from `name`, invalidating any tokens for that role.
+
+        Raises:
+            UnknownPrincipal: If `name` does not exist.
+        """
         await asyncio.to_thread(lambda: (self._there(name), self.store.unbind(name, role)))
 
     # -- tokens ------------------------------------------------------------------------
 
     async def token(self, name: str, key: str, role: str | None = None) -> Token:
-        """Return a token for *name* in *role*.  When *role* is ``None``, the
-        token is for the one role that *name* may act in.  Raise
-        ``BadCredentials`` when the name or the key is wrong, ``NotBound``
-        when *name* may not act as *role*, and ``RoleNeeded`` when *name*
-        has several roles and the caller does not name one."""
+        """Authenticate `name` with `key` and issue a `Token` for `role`.
+
+        If `role` is `None`, the principal's sole bound role is selected.
+
+        Raises:
+            BadCredentials: If `name` does not exist or `key` does not match.
+            NotBound: If `name` has no roles or is not bound to `role`.
+            RoleNeeded: If `role` is `None` and `name` is bound to multiple roles.
+        """
         return await asyncio.to_thread(self._token, name, key, role)
 
     def _token(self, name: str, key: str, role: str | None) -> Token:
@@ -304,10 +364,14 @@ class Identity:
         return Token(self.tokens.encode(name, role, self.stamp(kept), expires), expires)
 
     async def claims(self, token: str) -> Claims:
-        """Return the claims of *token*.  Raise ``BadToken`` when the text
-        is not a token signed with this identity's secret, when the token
-        has expired, or when its principal is gone, has another key, or may
-        no longer act in the token's role."""
+        """Validate `token` and return its `Claims`.
+
+        Verifies the JWT signature, expiration against `self.clock`, principal
+        existence, key stamp match, and current role binding.
+
+        Raises:
+            BadToken: If any check fails.
+        """
         return await asyncio.to_thread(self._claims, token)
 
     def _claims(self, token: str) -> Claims:

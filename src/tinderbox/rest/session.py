@@ -1,12 +1,13 @@
-"""A session for a page in a browser: sign-in to a cookie.
+"""Cookie-based session routes for browser frontends.
 
-    POST /session       the form of POST /token; the token goes into a cookie
-    DELETE /session     the browser drops the cookie
+Endpoints::
 
-The response says who signed in and does not contain the token.  The page
-cannot read the token, so a script that got into the page cannot steal it.
-``browser.Sessions`` decides which requests the cookie signs, and from which
-pages.
+    POST /session       OAuth2 password form; stores the issued token in an HttpOnly cookie
+    DELETE /session     clears the session cookie
+
+Responses return caller metadata without exposing the raw token to page
+scripts, mitigating token theft via XSS. Cookie handling and CSRF checks are
+delegated to ``browser.Sessions``.
 """
 
 import time
@@ -27,9 +28,10 @@ TheSessions = Annotated[Sessions, Depends(shared(Sessions))]
 
 @router.post("/session")
 async def begin(request: Request, response: Response, form: Annotated[OAuth2PasswordRequestForm, Depends()], identity: Signed, sessions: TheSessions) -> Me:
-    """Sign the browser in as the principal `username` with the key
-    `password`, in the role that `scope` names.  The route puts the token
-    in a cookie, which the browser sends with each later request."""
+    """Sign a browser client in as principal `username` with key `password` in
+    the role named by `scope` (optional if the principal has only one role).
+    Stores the issued token in an HttpOnly cookie sent automatically on
+    subsequent requests."""
     sessions.check(request)
     if len(form.scopes) > 1:
         raise RoleNeeded(f"a session is for one role, and 'scope' names {len(form.scopes)}")
@@ -41,8 +43,8 @@ async def begin(request: Request, response: Response, form: Annotated[OAuth2Pass
 
 @router.delete("/session", status_code=204)
 async def end(request: Request, response: Response, sessions: TheSessions) -> None:
-    """Sign the browser out by making it drop the cookie.  The token stays
-    valid until it expires, for anyone who has it, but the browser was the
-    only holder of the token."""
+    """Sign the browser client out by clearing the session cookie. The token
+    itself remains valid until expiry if held elsewhere, though only the
+    browser held it via the HttpOnly cookie."""
     sessions.check(request)
     sessions.forget(response, request)

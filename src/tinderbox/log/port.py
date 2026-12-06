@@ -1,5 +1,7 @@
-"""The port of a log: the functions that every log provides, whatever
-stores it.  The rules are in ``docs/log.md``."""
+"""Log storage port, entry record, validation helpers, and generic ``follow`` iterator.
+
+Contract rules for ``Log`` implementations are specified in ``docs/log.md``.
+"""
 
 from __future__ import annotations
 
@@ -11,48 +13,64 @@ from typing import Any, Protocol
 
 @dataclass(frozen=True)
 class Entry:
-    """One entry of a log: a JSON value and its offset."""
+    """A single log entry pairing an offset with its JSON value.
+
+    Attributes:
+        offset: 0-based position of the entry in the log.
+        value: Decoded JSON payload.
+    """
 
     offset: int
     value: Any
 
     def as_json(self) -> dict[str, Any]:
-        """Return the entry as one JSON object with the keys ``offset``
-        and ``entry``, to print as a line of text."""
+        """Return the entry as a dict with ``offset`` and ``entry`` keys for JSON line output."""
         return {"offset": self.offset, "entry": self.value}
 
 
 class Log(Protocol):
-    """A durable list of JSON values.  A new entry is added at the end.  An
-    entry never changes and is never removed."""
+    """Storage protocol for a durable, append-only log of JSON values.
+
+    Entries are appended sequentially at the end and are never modified or deleted.
+    """
 
     def append(self, value: Any) -> int:
-        """Add *value* at the end and return its offset.  When this returns,
-        the entry is durable and every reader can read it (LOG-1 to LOG-4)."""
+        """Append *value* at the end of the log and return its offset.
+
+        When this returns, the entry is durable and visible to all readers
+        (LOG-1 to LOG-4).
+        """
         ...
 
     def read(self, start: int, limit: int) -> list[Entry]:
-        """Return the entries from the offset *start*, in order, at most
-        *limit* of them.  Return an empty list when *start* is the end or
-        past it (LOG-5)."""
+        """Return up to *limit* entries starting at *start*, in offset order.
+
+        Returns an empty list if *start* is at or past the end of the log (LOG-5).
+        """
         ...
 
     def end(self) -> int:
-        """Return the offset that the next entry gets, which is the count of
-        the entries (LOG-6)."""
+        """Return the next offset to be assigned, equal to the total entry count (LOG-6)."""
         ...
 
     def wait(self, offset: int, timeout: float) -> bool:
-        """Return ``True`` as soon as the log has an entry at *offset*.
-        Return ``False`` when the log still does not have one after
-        *timeout* seconds (LOG-7)."""
+        """Block until an entry exists at *offset* or *timeout* seconds elapse (LOG-7).
+
+        Returns:
+            ``True`` as soon as an entry is available at *offset*, or ``False``
+            if the timeout expires first.
+        """
         ...
 
 
 def text_of(value: Any) -> str:
-    """Return the JSON text that a log stores for *value*.  Raise
-    ``ValueError`` when *value* is not a JSON value.  The test is that the
-    text, parsed back, must be equal to *value* (LOG-1)."""
+    """Serialize *value* to a compact UTF-8 JSON string (LOG-1).
+
+    Raises:
+        ValueError: If *value* is not JSON-serializable or does not compare
+            equal after round-tripping through ``json.loads`` (for example,
+            tuples or dicts with non-string keys).
+    """
     try:
         text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         text.encode("utf-8")
@@ -67,18 +85,23 @@ def text_of(value: Any) -> str:
 
 
 def whole(name: str, value: object, least: int) -> int:
-    """Return *value* after checking that it is an integer and at least
-    *least*.  Raise ``ValueError`` when it is not."""
+    """Validate that *value* is a non-boolean integer >= *least* and return it.
+
+    Raises:
+        ValueError: If *value* is a ``bool``, not an ``int``, or less than *least*.
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise ValueError(f"{name}: a whole number of {least} or more is expected, not {value!r}")
     return value
 
 
 def follow(log: Log, start: int = 0, *, timeout: float | None = None, batch: int = 100) -> Iterator[Entry]:
-    """Yield each entry of *log* from the offset *start*, once and in
-    order, and then each entry that is added later, by this process or by
-    another (LOG-8).  The iterator ends when no entry arrives for *timeout*
-    seconds.  When *timeout* is ``None``, the iterator does not end."""
+    """Yield entries from *log* starting at *start*, then stream newly appended entries (LOG-8).
+
+    Yields each entry once in offset order, including entries appended later by
+    this process or another. Stops if no new entry arrives for *timeout*
+    seconds; if *timeout* is ``None``, runs indefinitely.
+    """
     offset = whole("start", start, 0)
     whole("batch", batch, 1)
     while True:

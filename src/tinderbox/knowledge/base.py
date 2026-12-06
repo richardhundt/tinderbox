@@ -1,18 +1,15 @@
-"""The knowledge base: given an ontology, read and write entities and their
-relationships.
+"""Core ``KnowledgeBase`` implementation and ``Knowledge`` protocol.
 
-That is all it knows (Richard, 2026-12-02: "given an ontology, let me read
-and write entities and their relationships without having to project the
-ontology into DDL statements and a fixed table-per-type schema").  It does
-not have a log or a history, and it does not know a principal or a
-protocol.  It does not decide where the truth of a deployment lives.  A
-piece that stands in front of it, such as a gate, has the same methods,
-which ``Knowledge`` declares.
+Reads and writes typed entities and relationships against a persisted
+``Ontology`` without projecting the ontology into DDL or a table-per-type
+schema. Maintains no event log or history, and has no awareness of principals,
+protocols, or where deployment truth resides. Access-control wrappers (such as
+a gate) implement the same ``Knowledge`` protocol.
 
-The store keeps the ontology, together with the entities written under it.
-A knowledge base is created from a store and has that store's ontology.
-``replace`` changes the ontology, but only when everything in the store
-fits the new one.
+The underlying ``Store`` persists the ontology alongside the entities written
+under it. ``KnowledgeBase`` loads that ontology on open, and ``replace`` updates
+it atomically only if every existing entity and link conforms to the new
+ontology.
 """
 
 from __future__ import annotations
@@ -31,22 +28,23 @@ from tinderbox.knowledge.selection import compiled
 from tinderbox.knowledge.store import AddLink, DropEntity, DropLink, SetEntity, Store, Write
 
 CANDIDATES = 1000
-"""The largest number of texts that a search looks at."""
+"""Maximum number of candidate property texts examined during a trigram search."""
 
 MISFITS = 20
-"""The largest number of misfits that the message of ``DoesNotFit``
-names."""
+"""Maximum number of violations included in a ``DoesNotFit`` error message."""
 
 
 class NoOntology(Exception):
-    """Raised when no ontology has been set in the store, so the store is
-    not a knowledge base yet."""
+    """Raised when opening a store that does not yet contain a persisted ontology."""
 
 
 class DoesNotFit(Unfit):
-    """Raised when the store's entities or links do not fit the ontology
-    that was to replace the store's own.  ``misfits`` lists each entity and
-    link that does not fit, and why."""
+    """Raised when existing entities or links violate a replacement ontology.
+
+    Attributes:
+        misfits: Full list of non-conforming entities and links with reasons
+            (the exception message is truncated after ``MISFITS`` entries).
+    """
 
     def __init__(self, misfits: Sequence[str]) -> None:
         more = f", and {len(misfits) - MISFITS} more" if len(misfits) > MISFITS else ""
@@ -55,10 +53,11 @@ class DoesNotFit(Unfit):
 
 
 class Knowledge(Protocol):
-    """The methods that a caller can call on a knowledge base.
-    ``KnowledgeBase`` implements them.  So does any piece that stands in
-    front of a knowledge base and gives the same answers to fewer
-    callers."""
+    """Async interface for reading and writing a knowledge base.
+
+    Implemented by ``KnowledgeBase`` and by front-end wrappers (such as
+    access-control gates) that expose the same operations to restricted callers.
+    """
 
     ontology: Ontology
 
@@ -88,31 +87,40 @@ class Knowledge(Protocol):
 
 
 def fold(text: str) -> str:
-    """Return *text* as a search compares it: with the marks removed from
-    its letters, and case-folded.  The folding does not depend on any
-    language."""
+    """Normalize *text* for search by stripping diacritics (NFKD) and case-folding.
+
+    Language-independent.
+    """
     stripped = "".join(one for one in unicodedata.normalize("NFKD", text) if not unicodedata.combining(one))
     return stripped.casefold()
 
 
 def trigrams(folded: str) -> list[str]:
-    """Each run of three characters of *folded*, in order."""
+    """Return all overlapping trigrams (3-character substrings) of *folded*, in order."""
     return [folded[at : at + 3] for at in range(len(folded) - 2)]
 
 
 class KnowledgeBase:
-    """Entities and their relationships, held to an ontology, in a store.
+    """Ontology-validated entity and relationship store.
 
-    Each method is a coroutine, and the store's own calls run in a thread.
-    A subclass can override a step.  ``fold`` and ``score`` decide how a
-    search compares texts, and ``writes`` turns a batch of changes into the
-    writes that the store applies.
+    All public I/O methods are async coroutines that execute synchronous
+    ``Store`` calls in a worker thread.
+
+    Subclass hooks:
+        fold: Normalize text for trigram indexing and search.
+        score: Compute the relevance score for a candidate text.
+        writes: Compile a batch of ``Change`` operations into ``Store`` writes.
     """
 
     def __init__(self, store: Store) -> None:
-        """Open the knowledge base of *store*, with the ontology that the
-        store keeps.  Raises ``NoOntology`` when the store does not have an
-        ontology; ``create`` sets one."""
+        """Open a knowledge base backed by *store*, loading its persisted ontology.
+
+        Args:
+            store: Persistence backend containing an initialized ontology.
+
+        Raises:
+            NoOntology: If *store* has no ontology yet (use ``create`` to initialize one).
+        """
         document = store.ontology()
         if document is None:
             raise NoOntology("the store has no ontology: KnowledgeBase.create(store, ontology) gives it one")
@@ -121,28 +129,42 @@ class KnowledgeBase:
 
     @classmethod
     def create(cls, store: Store, ontology: Ontology) -> Self:
-        """Create a knowledge base with *ontology* in a store that does
-        not have an ontology yet."""
+        """Initialize a new knowledge base with *ontology* in an empty *store*.
+
+        Raises:
+            ValueError: If *store* already has an ontology (use ``replace`` to change it).
+        """
         if store.ontology() is not None:
             raise ValueError("the store has an ontology already; replace() changes it")
         store.set_ontology(ontology.model_dump(mode="json"))
         return cls(store)
 
     async def replace(self, ontology: Ontology) -> None:
-        """Make *ontology* the knowledge base's ontology.  The knowledge
-        base checks each entity against *ontology* and writes it again as
-        *ontology* says, so that each value is compared by its new type and
-        searched when its property is now text.  When an entity or a link
-        does not fit *ontology*, ``replace`` raises ``DoesNotFit``, which
-        lists each misfit, and nothing changes."""
+        """Replace the stored ontology with *ontology* after revalidating all data.
+
+        Re-validates and re-indexes every entity under *ontology* so comparisons
+        and trigram search reflect any updated property types. Persists the new
+        ontology and rewritten entities atomically.
+
+        Raises:
+            DoesNotFit: If any existing entity or link violates *ontology*;
+                nothing is modified.
+        """
         await asyncio.to_thread(lambda: self.store.set_ontology(ontology.model_dump(mode="json"), self.refit(ontology)))
         self.ontology = ontology
 
     def refit(self, ontology: Ontology) -> list[Write]:
-        """Return the writes that rewrite the store's entities as
-        *ontology* says, or raise ``DoesNotFit``.  When both ontologies
-        have the same enumerations, ``refit`` skips each entity whose type
-        is the same in both."""
+        """Build the store writes required to migrate existing entities to *ontology*.
+
+        If *ontology* has identical enumerations to the current ontology,
+        entities whose ``EntityType`` definition is unchanged are skipped.
+
+        Returns:
+            ``Write`` operations to rewrite affected entities.
+
+        Raises:
+            DoesNotFit: If any entity or link does not conform to *ontology*.
+        """
         same = {one.label for one in ontology.entity_types if one in self.ontology.entity_types} if ontology.enumerations == self.ontology.enumerations else set()
         writes: list[Write] = []
         misfits: list[str] = []
@@ -167,7 +189,12 @@ class KnowledgeBase:
     # -- reads -------------------------------------------------------------------------
 
     async def get(self, type: str, id: str) -> Entity:
-        """Return the entity, or raise ``NotFound``."""
+        """Return the entity identified by *type* and *id*.
+
+        Raises:
+            Unfit: If *type* is not defined in the ontology.
+            NotFound: If no matching entity exists.
+        """
         self.ontology.entity_type(type)
         properties = await asyncio.to_thread(self.store.entity, Ref(type=type, id=id))
         if properties is None:
@@ -175,8 +202,10 @@ class KnowledgeBase:
         return Entity(type=type, id=id, properties=properties)
 
     async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
-        """Return the entities of *type* that *query* selects.  Without a
-        query, return the first fifty by their id."""
+        """Return entities of *type* matching *query*.
+
+        If *query* is ``None``, returns the first 50 entities ordered by id.
+        """
         selection = compiled(self.ontology, type, query if query is not None else ParsedQuery())
         rows = await asyncio.to_thread(self.store.entities, selection)
         chosen = selection.select
@@ -186,10 +215,21 @@ class KnowledgeBase:
         ]
 
     async def search(self, text: str, *, type: str | None = None, limit: int = 20, least: float = 0.5) -> list[Found]:
-        """Return the entities with a text property that has at least the
-        share *least* of the trigrams of *text*, the best first.  A whole
-        match has the score 1.  The search is case-insensitive and ignores
-        marks on letters."""
+        """Search text properties by trigram overlap and return matches ranked best-first.
+
+        Matching is case-insensitive with diacritics stripped. A score of ``1.0``
+        means a single property contains every trigram of *text*.
+
+        Args:
+            text: Search string (must fold to at least three characters).
+            type: Optional entity type label to restrict results.
+            limit: Maximum number of matches to return.
+            least: Minimum trigram overlap fraction required to include a match.
+
+        Raises:
+            Unfit: If *type* is given and not in the ontology.
+            ValueError: If *text* folds to fewer than three characters.
+        """
         if type is not None:
             self.ontology.entity_type(type)
         wanted = trigrams(self.fold(text))
@@ -205,24 +245,23 @@ class KnowledgeBase:
         return [Found(entity=await self.get(ref.type, ref.id), score=score) for ref, score in ranked]
 
     def fold(self, text: str) -> str:
-        """Fold *text* for a search.  The knowledge base calls this both
-        when it indexes a text and when it searches for one."""
+        """Normalize *text* for both search indexing and querying."""
         return fold(text)
 
     def score(self, wanted: Sequence[str], folded: str) -> float:
-        """Return the share of the trigrams *wanted* that the text
-        *folded* has."""
+        """Return the fraction of *wanted* trigrams present in *folded*."""
         have = set(trigrams(folded))
         return sum(one in have for one in wanted) / len(wanted)
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
-        """Return the links that match each of *source*, *type* and
-        *target* that is given."""
+        """Return all links matching the provided *source*, *type*, and *target* filters."""
         return await asyncio.to_thread(self.store.links, source, type, target)
 
     async def neighbours(self, of: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
-        """Return the entities one link of *type* away from *of*: its
-        targets, or, with *incoming*, its sources."""
+        """Return entities one *type* link away from *of*.
+
+        Returns outgoing targets by default, or incoming sources if *incoming* is ``True``.
+        """
         found = await (self.links(target=of, type=type) if incoming else self.links(source=of, type=type))
         refs = [link.source if incoming else link.target for link in found]
         return [await self.get(ref.type, ref.id) for ref in refs]
@@ -230,27 +269,36 @@ class KnowledgeBase:
     # -- writes ------------------------------------------------------------------------
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
-        """Apply each of *changes* in order, or none of them.  A change
-        that does not fit the ontology raises ``Unfit``, and a change that
-        names an entity that does not exist raises ``NotFound``.  In either
-        case the knowledge base does not write anything.
+        """Atomically apply *changes* in order, optionally persisting *mark*.
 
-        *mark* is a name and a JSON document that the store keeps under
-        that name, in the same transaction as the changes: both are
-        written, or neither is.  The knowledge base does not read the
-        document.  A writer that copies facts from another source records
-        in the mark how far it has read in that source."""
+        All changes and the optional mark commit in a single transaction, or
+        nothing is written.
+
+        Args:
+            changes: Ordered sequence of mutations to validate and apply.
+            mark: Optional ``(name, document)`` pair stored opaquely in the same
+                transaction (for example, to record a sync consumer's read offset).
+
+        Raises:
+            Unfit: If any change violates the ontology.
+            NotFound: If any change references a non-existent entity.
+        """
         await asyncio.to_thread(lambda: self.store.apply(self.writes(changes), mark))
 
     async def mark(self, name: str) -> JsonValue | None:
-        """Return the document that was last kept under *name*, or
-        ``None``."""
+        """Return the last JSON document persisted under *name*, or ``None`` if unset."""
         return await asyncio.to_thread(self.store.mark, name)
 
     def writes(self, changes: Sequence[Change]) -> list[Write]:
-        """Return the store's writes for *changes*.  The method checks
-        each change against the ontology and against the state that the
-        changes before it leave."""
+        """Compile *changes* into validated store ``Write`` operations.
+
+        Validates each change against the ontology and against the intermediate
+        state produced by earlier changes in the batch.
+
+        Raises:
+            Unfit: If any change violates the ontology.
+            NotFound: If any change targets a non-existent entity.
+        """
         after: dict[Ref, dict[str, JsonValue] | None] = {}
 
         def now(ref: Ref) -> dict[str, JsonValue] | None:
@@ -298,8 +346,7 @@ class KnowledgeBase:
         return writes
 
     def _set(self, ontology: Ontology, type: str, properties: Mapping[str, Any]) -> SetEntity:
-        """Return the write that sets an entity of *type* to exactly
-        *properties*, checked against *ontology*."""
+        """Validate *properties* for *type* against *ontology* and build a ``SetEntity`` write."""
         entity_type = ontology.entity_type(type)
         cells, texts = {}, {}
         for name, value in properties.items():
@@ -315,27 +362,23 @@ class KnowledgeBase:
         return SetEntity(Ref(type=type, id=str(cells[entity_type.identity.name].value)), cells, texts)
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """Create an entity of *type*, or replace all properties of the
-        existing entity that has this identity."""
+        """Create an entity of *type*, or replace all properties of the existing entity with the same identity."""
         await self.apply([Put(type=type, properties=dict(properties))])
         return await self.get(type, str(properties[self.ontology.entity_type(type).identity.name]))
 
     async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
-        """Set some properties of an existing entity.  A ``None`` value
-        unsets its property."""
+        """Update selected properties on an existing entity; ``None`` values unset those properties."""
         await self.apply([Patch(type=type, id=id, properties=dict(properties))])
         return await self.get(type, id)
 
     async def delete(self, type: str, id: str) -> None:
-        """Remove an entity, and each link from it and to it."""
+        """Delete an entity along with all incoming and outgoing links."""
         await self.apply([Delete(type=type, id=id)])
 
     async def link(self, source: Ref, type: str, target: Ref) -> None:
-        """Link two existing entities.  When the link exists already, the
-        call does not add a second one."""
+        """Create a link between two existing entities (idempotent if the link already exists)."""
         await self.apply([Join(source=source, type=type, target=target)])
 
     async def unlink(self, source: Ref, type: str, target: Ref) -> None:
-        """Remove a link.  Removing a link that does not exist is not an
-        error."""
+        """Remove a link between two entities (no-op if the link does not exist)."""
         await self.apply([Part(source=source, type=type, target=target)])

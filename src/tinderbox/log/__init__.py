@@ -1,29 +1,31 @@
-"""The log: a durable list of JSON values.
+"""Append-only durable log of JSON values.
 
-A new entry is added at the end and gets the next offset: 0 for the first
-entry, and one more for each entry after it.  An entry never changes and is
-never removed.  A log does not interpret its entries.  The meaning of an
-entry is a matter for its writer and its readers.
+Entries are appended with sequential 0-based offsets and are immutable: once
+written, an entry is never modified or deleted. The log treats entry payloads
+as opaque JSON values; interpretation belongs to writers and readers.
+
+Example::
 
     log = SqliteLog.create("log.sqlite")
     offset = log.append({"outcome": "accepted"})      # 0
     log.read(0, 100)                                  # [Entry(0, {...})]
     log.end()                                         # 1
-    for entry in follow(log, 0, timeout=5.0): ...     # with what is added later
+    for entry in follow(log, 0, timeout=5.0): ...     # includes future appends
 
-The port is ``Log``: ``append``, ``read``, ``end`` and ``wait``.  ``follow``
-is written once, over the port, and so works with every log.  ``SqliteLog``
-is the first log.  ``docs/log.md`` states the rules that each log must keep,
-and ``tests/log/log_rules.py`` tests a log against them.
-
-The same from a shell, one JSON value on each line:
+From the shell (newline-delimited JSON)::
 
     python -m tinderbox.log create log.sqlite
     echo '{"a": 1}' | python -m tinderbox.log append log.sqlite    # prints 0
     python -m tinderbox.log read log.sqlite --from 0
     python -m tinderbox.log follow log.sqlite --from 0 --timeout 5
 
-This piece imports only the standard library.
+The storage port is ``Log`` (``append``, ``read``, ``end``, ``wait``).
+``follow`` is implemented against the port and works with any backend;
+``SqliteLog`` is the built-in SQLite implementation. Contract rules are
+specified in ``docs/log.md`` and verified by ``tests/log/log_rules.py``.
+
+Layer: piece. Imports only the standard library (except the CLI entrypoint
+``tinderbox.log.__main__``, which imports Typer).
 """
 
 from tinderbox.log.port import Entry, Log, follow

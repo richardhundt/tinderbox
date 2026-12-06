@@ -1,5 +1,4 @@
-"""A role that a person acts as: a turn as an HTML form, and what the person
-posts as a transaction."""
+"""HTML form rendering and submission parsing for human-driven roles."""
 
 from __future__ import annotations
 
@@ -20,8 +19,7 @@ _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 
 def _shape(schema: Mapping[str, Any]) -> str:
-    """How a person enters a value of *schema*: ``choice``, ``boolean``,
-    ``integer``, ``number``, ``date``, ``text`` or ``json``."""
+    """Return the HTML input kind for ``schema``: ``choice``, ``boolean``, ``integer``, ``number``, ``date``, ``text``, or ``json``."""
     if "enum" in schema:
         return "choice"
     kinds = schema.get("type")
@@ -38,7 +36,7 @@ def _shown(value: Any) -> str:
 
 
 def _input(name: str, schema: Mapping[str, Any]) -> str:
-    """The HTML input for the value *name*, which the sender supplies."""
+    """Render the HTML form input element for outgoing parameter ``name``."""
     field = escape(f"out.{name}", quote=True)
     shape, can_be_null = _shape(schema), nullable(schema)
     # A String can be empty, so its input is not required.  Each other value that cannot be null is.
@@ -80,12 +78,22 @@ def _one(protocol: Protocol, schemas: Schemas, template: Template, action: str, 
 
 
 def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Mapping[str, str] | None = None) -> str:
-    """*turn* as HTML: one form for each message that the role can send
-    now.  A form shows the message's keys and the values that the message
-    reads, which the person cannot change.  It has an input for each value
-    that the person supplies, and the kind of each input follows the
-    value's type.  The form posts to *action*.  The HTML does not contain a
-    script or a style."""
+    """Render ``turn`` as HTML containing one ``<form>`` per available message.
+
+    Each form displays the message's keys and read-only ``in`` parameters,
+    renders typed inputs for each ``supply`` parameter, and posts to
+    ``action``. Output contains plain semantic HTML with no inline scripts
+    or styles.
+
+    Args:
+        protocol: Flint protocol definition for the turn.
+        turn: Turn payload to validate and render.
+        action: Target URL for each form's ``action`` attribute.
+        instructions: Optional mapping from message name to descriptive text.
+
+    Returns:
+        An HTML ``<section class="turn">`` string.
+    """
     turn = checked(protocol, turn)
     schemas = Schemas(protocol)
     forms = [
@@ -96,9 +104,11 @@ def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Ma
 
 
 def _value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> Any:
-    """The JSON value that the person entered for one input.  Text that
-    does not parse as a value of the type is returned as the text that was
-    entered, and the engine then reports where the type is wrong."""
+    """Parse the posted string value for ``field`` according to ``schema``.
+
+    Unparseable input is returned as the raw string so the engine can report
+    the type error.
+    """
     shape, can_be_null = _shape(schema), nullable(schema)
     if shape == "boolean" and not can_be_null:
         return field in fields
@@ -120,11 +130,23 @@ def _value(schema: Mapping[str, Any], fields: Mapping[str, str], field: str) -> 
 
 
 def transaction(protocol: Protocol, turn: object, fields: Mapping[str, str]) -> Transaction:
-    """The transaction that *fields*, the posted fields of one form of
-    *turn*, stand for.  The function takes the message and the keys from
-    the turn, not from the post.  A post that does not name a message of
-    the turn, with its keys, raises ``ValueError``.  The engine, not this
-    function, decides whether the values are right."""
+    """Convert posted form ``fields`` for one message of ``turn`` into a ``Transaction``.
+
+    Uses the message name and keys from the matching turn template rather than
+    trusting the posted values directly. Value validity is left to the engine.
+
+    Args:
+        protocol: Flint protocol definition for the turn.
+        turn: Turn payload to validate against.
+        fields: Mapping of posted HTML form field names to string values.
+
+    Returns:
+        A ``Transaction`` dict ready for engine validation.
+
+    Raises:
+        ValueError: If ``turn`` is invalid or ``fields`` do not match any
+            message template and key set available in ``turn``.
+    """
     turn = checked(protocol, turn)
     try:
         keys = json.loads(fields.get("keys", ""))

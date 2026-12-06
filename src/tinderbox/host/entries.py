@@ -1,5 +1,4 @@
-"""The forms of the entries that a host writes to its log (``docs/host.md``):
-an entry of a message, and an entry of a turn that is parked or released."""
+"""Log entry schemas and validators for host messages and turn parking/release (``docs/host.md``)."""
 
 from __future__ import annotations
 
@@ -7,37 +6,40 @@ from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
 
 FORM = "host.entry/1"
-"""The name of the form, in each entry."""
+"""Schema identifier for message entries (``"host.entry/1"``)."""
 
 SENT = "sent"
-"""The kind of the entry of a message that a role of this host sent."""
+"""Entry kind for a message sent by a local role."""
 
 RECEIVED = "received"
-"""The kind of the entry of a message that a role of this host
-received."""
+"""Entry kind for a message received by a local role."""
 
 MEMBERS = frozenset({"form", "kind", "role", "seed", "message", "envelope"})
 
 TURN_FORM = "host.turn/1"
-"""The name of the form of an entry of a turn."""
+"""Schema identifier for turn lifecycle entries (``"host.turn/1"``)."""
 
 PARKED = "parked"
-"""The kind of the entry of a turn that the dispatcher does not ask
-again until somebody acts."""
+"""Entry kind for a turn parked until released by an operator or superseded by a new message."""
 
 RELEASED = "released"
-"""The kind of the entry of a parked turn that the operator released, so
-that the dispatcher asks it again."""
+"""Entry kind for a parked turn released by an operator for redispatch."""
 
 RELEASED_MEMBERS = frozenset({"form", "kind", "protocol", "role", "keys"})
 PARKED_MEMBERS = RELEASED_MEMBERS | {"cause", "error", "why", "reason", "attempts"}
 
 
 class Entry(TypedDict):
-    """One message in the record of one role, which the role either sent
-    or received.  ``message`` is a sent message of flint-lang, with each
-    value in its normal form.  ``seed`` is the seed of the record.
-    ``envelope`` belongs to the caller, and the host does not read it."""
+    """Log entry representing a single sent or received message in a role's record.
+
+    Attributes:
+        form: Schema identifier (``FORM``).
+        kind: ``"sent"`` or ``"received"``.
+        role: Local role whose record this entry updates.
+        seed: Seed of the role's record.
+        message: Normalized ``flint-lang`` sent message.
+        envelope: Caller-owned metadata; opaque to the host.
+    """
 
     form: str
     kind: Literal["sent", "received"]
@@ -48,14 +50,19 @@ class Entry(TypedDict):
 
 
 class Parked(TypedDict):
-    """A turn that the dispatcher does not ask again until somebody acts.
-    It is what the operator is told, and what the log keeps.  ``keys``
-    names the enactment by the value of each entry key.  ``cause`` is the
-    offset of the entry that led to the turn, or ``None``.  ``error`` is
-    the name of the class of the last failure's error, and ``why`` is the
-    text of that error.  ``reason`` is ``permanent`` for a permanent failure,
-    and ``exhausted`` for a transient failure that the policy gave up
-    after ``attempts`` asks."""
+    """Metadata for a parked turn, persisted in the log and passed to escalation handlers.
+
+    Attributes:
+        protocol: Protocol content hash.
+        role: Role name.
+        keys: Entry-key values identifying the enactment.
+        cause: Offset of the triggering log entry, or ``None``.
+        error: Exception class name of the final failure.
+        why: Exception message string of the final failure.
+        reason: ``"permanent"`` for an immediate permanent failure, or
+            ``"exhausted"`` after transient retries ran out.
+        attempts: Total number of attempts made before parking.
+    """
 
     protocol: str
     role: str
@@ -68,21 +75,26 @@ class Parked(TypedDict):
 
 
 class LogDoesNotFit(Exception):
-    """The log has an entry that this host cannot read into its records.
-    The entry is not an entry of a host, or it is of a protocol or a role
-    that the host was not given, or the record of its role does not
-    accept it."""
+    """Raised when a log entry cannot be replayed into this host's records.
+
+    Occurs if an entry has an invalid schema, references a protocol or role
+    unknown to the host, or is rejected by the role's record.
+    """
 
 
 def entry(kind: Literal["sent", "received"], role: str, seed: Mapping[str, Any], message: Mapping[str, Any], envelope: Mapping[str, Any]) -> Entry:
-    """An entry, from its parts."""
+    """Build a message ``Entry`` dict from its components."""
     return {"form": FORM, "kind": kind, "role": role, "seed": dict(seed), "message": dict(message), "envelope": dict(envelope)}
 
 
 def checked(value: object, offset: int) -> Entry:
-    """Return *value*, the entry at *offset* of a log, after checking its
-    form; raise ``LogDoesNotFit`` when the form is wrong.  The engine
-    checks the contents of its message."""
+    """Validate that *value* at *offset* matches the ``Entry`` schema and return it.
+
+    The engine validates the message payload separately.
+
+    Raises:
+        LogDoesNotFit: If *value* does not match the ``host.entry/1`` schema.
+    """
     where = f"the entry at offset {offset}"
     if not isinstance(value, Mapping) or set(value) != MEMBERS:
         raise LogDoesNotFit(f"{where} is not an entry of a host: an object with exactly {sorted(MEMBERS)} is expected")
@@ -101,18 +113,21 @@ def checked(value: object, offset: int) -> Entry:
 
 
 def parked_entry(parked: Mapping[str, Any]) -> dict[str, Any]:
-    """The entry of a turn that is parked."""
+    """Build a ``host.turn/1`` log entry for a parked turn."""
     return {"form": TURN_FORM, "kind": PARKED, **parked}
 
 
 def released_entry(protocol: str, role: str, keys: Mapping[str, Any]) -> dict[str, Any]:
-    """The entry of a parked turn that is released."""
+    """Build a ``host.turn/1`` log entry releasing a parked turn."""
     return {"form": TURN_FORM, "kind": RELEASED, "protocol": protocol, "role": role, "keys": dict(keys)}
 
 
 def checked_turn(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
-    """Return *value*, the entry of a turn at *offset* of a log, after
-    checking its form; raise ``LogDoesNotFit`` when the form is wrong."""
+    """Validate that *value* at *offset* matches a parked or released turn entry and return it.
+
+    Raises:
+        LogDoesNotFit: If *value* does not match the ``host.turn/1`` schema.
+    """
     where = f"the entry at offset {offset}"
     kind = value.get("kind")
     if kind not in (PARKED, RELEASED):
