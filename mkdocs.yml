@@ -1,0 +1,110 @@
+site_name: Tinderbox
+site_description: A modular Python runtime stack for running Agent Interaction Language (flint-lang) multi-agent protocols in production over Firebox.
+site_url: https://richardhundt.github.io/tinderbox/
+repo_url: https://github.com/richardhundt/tinderbox
+repo_name: richardhundt/tinderbox
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  font:
+    text: Instrument Sans
+    code: IBM Plex Mono
+  palette:
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+extra_css:
+  - stylesheets/extra.css
+
+hooks:
+  - docs_hooks.py
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra:
+  generator: false
+
+nav:
+  - Overview:
+      - index.md
+      - Principles: principles.md
+  - Reference:
+      - Pieces:
+          - Log: log.md
+          - Host: host.md
+          - Actors: actors.md
+          - Knowledge: knowledge.md
+          - Gate: gate.md
+          - Identity: identity.md
+          - Trajectory: trajectory.md
+      - Services & Surfaces:
+          - Runtime: runtime.md
+          - Server: server.md
+          - Plugins: plugins.md
+          - Tools: tools.md
+          - MCP: mcp.md
+          - Bridge: bridge.md
+          - Limits: limits.md
+  - Design Notes:
+      - Founding: founding.md
+      - Dispatch Concurrency: dispatch-concurrency.md
+      - Firebox Design Studies:
+          - Cordis Gaps: firebox-cordis-gaps.md
+          - Reactive Lifecycle: firebox-reactive-lifecycle.md
+          - Fiber Lifecycle: firebox-fiber-lifecycle.md
+          - Interception & Loader: firebox-interception-and-loader.md
+          - Isolation: firebox-isolation.md
+          - Module Replacement: firebox-module-replacement.md
+          - Run Lifetime: firebox-run-lifetime.md
+  - Contributing:
+      - contributing/index.md
+      - Architecture: contributing/architecture.md
+      - Code Style: contributing/code-style.md
+      - Engineering Principles: contributing/engineering-principles.md
+      - Project Intent: contributing/project-intent.md
+      - Decisions (ADRs):
+          - contributing/decisions/index.md
+          - "0001: Dispatcher & Knowledge Base": contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md
+          - "0002: Trajectory Outside Log": contributing/decisions/0002-a-trajectory-is-not-in-the-log.md
+          - ADR Template: contributing/decisions/template.md

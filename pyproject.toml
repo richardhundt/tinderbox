@@ -82,6 +82,7 @@ test = [
 
 [project.urls]
 Repository = "https://github.com/richardhundt/tinderbox"
+Documentation = "https://richardhundt.github.io/tinderbox/"
 
 # `tinderbox` has no module at the top.  Each package under it is a piece,
 # a service or a surface, and none imports upward (tests/test_pieces.py).
