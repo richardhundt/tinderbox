@@ -842,3 +842,24 @@ async def test_disp_30_an_ask_that_is_cut_is_dropped_and_its_turn_is_given_out_a
     assert await dispatcher.execute(third) is None and await given_by(dispatcher) == []
     dispatcher.assign(ping, "a", lambda turn: None)
     assert len(await given_by(dispatcher, 1)) == 1
+
+
+def test_transient_and_permanent_base_classes_classify_under_default_policy() -> None:
+    from tinderbox.host import PermanentError, TransientError
+
+    class TempUnavailable(TransientError):
+        pass
+
+    class BadInput(PermanentError):
+        pass
+
+    class PermanentOverTransient(PermanentError, TransientError):
+        pass
+
+    policy = RetryPolicy()
+    assert isinstance(TempUnavailable("x"), policy.failures)
+    assert policy.kind(TempUnavailable("x")) == "transient"
+    assert isinstance(BadInput("x"), policy.failures)
+    assert policy.kind(BadInput("x")) == "permanent"
+    assert policy.kind(PermanentOverTransient("x")) == "permanent"
+    assert not isinstance(RuntimeError("bug"), policy.failures)

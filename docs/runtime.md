@@ -123,7 +123,7 @@ Deployments list protocol JSON documents under `protocols`, and flint-lang's loa
 python -m tinderbox.runtime compile refund.charter       # writes refund.protocol.json beside it
 ```
 
-The command compiles the charter with flint-lang, runs the verifier to obtain a verdict, and writes the combined document. Options: `--protocol` selects one protocol from a multi-protocol charter, `--out` sets the output file path, and `--budget` sets the maximum states per verifier search (default `3000`). In Python, use `compile_protocol(charter, name=None, *, budget=3000)` and `load_protocol(path)`. If a charter lacks the requested protocol or defines multiple protocols without naming one, `compile_protocol` raises `ProtocolNotFoundError`. If the verifier cannot prove safety within the budget, it raises `UnsafeProtocolError` with the verifier's findings and writes no file.
+The command compiles the charter with flint-lang, runs the verifier to obtain a verdict, and writes the combined document. Options: `--protocol` selects one protocol from a multi-protocol charter, `--out` sets the output file path, and `--budget` sets the maximum states per verifier search (default `3000`). If the verifier establishes safety but its completion verdict is not `proved`, the command still writes the document and prints a warning to `stderr`. In Python, use `compile_protocol(charter, name=None, *, budget=3000)` and `load_protocol(path)`. If a charter lacks the requested protocol or defines multiple protocols without naming one, `compile_protocol` raises `ProtocolNotFoundError`. If the verifier cannot prove safety within the budget, it raises `UnsafeProtocolError` with the verifier's findings and writes no file.
 
 ## Plugins
 
@@ -162,6 +162,8 @@ class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig subclass
 **Role types are documentation for charter readers.** A charter may annotate roles with types such as `User` or `Service`, but Tinderbox does not inspect them: every role is dispatched, retried, parked, and displayed identically (flint-lang specification, section 5.2). Oracles and other deterministic service roles participate in protocols just like any other role: they and their protocols should either never fail or communicate domain failures in-band via protocol messages, reserving exceptions for program bugs (Kindling note 030).
 
 `AgentRole` and `DecisionRole` provide two additional subclass hooks, `model()` and `prompts()`, plus a `kind` class attribute to substitute a custom `AgentActor` or `DecisionActor` subclass.
+
+**Customizing `ProtocolRuntime` and classifying listener errors.** `ProtocolRuntime` provides two subclass hooks: `runtime(log, state, protocols)` to construct a custom `Runtime` subclass, and `policy()` to build the `RetryPolicy`. Exceptions raised inside a `Dispatching` listener propagate out of the turn's actor invocation and are therefore classified by the retry policy just like actor exceptions. Plugins that raise their own retryable or non-retryable turn errors can inherit from `tinderbox.host.TransientError` or `tinderbox.host.PermanentError` so every `RetryPolicy` classifies them automatically without replacing the `runtime` plugin.
 
 ## Offering tools to roles
 

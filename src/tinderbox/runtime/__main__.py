@@ -70,6 +70,10 @@ def compile_charter(
     where = out if out is not None else charter.with_name(charter.stem + ".protocol.json")
     where.write_text(json.dumps(made, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {where}: {made['body']['name']}, {made['head']['hash']}")
+    verdicts = made["head"].get("verdicts") or []
+    completes = verdicts[-1]["completes"]["verdict"] if verdicts else None
+    if completes is not None and completes != "proved":
+        print(f"warning: completion verdict is '{completes}'", file=sys.stderr)
 
 
 @app.command()

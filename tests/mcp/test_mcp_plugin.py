@@ -153,3 +153,40 @@ async def test_mcp_7_a_server_that_the_plugin_starts_has_the_environment_of_its_
         [tools] = kernel.get(Toolsets).of("Refund/support")
         kept = await called(tools, turn_of(refund(), "support", "R-1"), "variable", name="TINDERBOX_TEST_SECRET")
         assert isinstance(kept, ToolReturnPart) and kept.content == ""
+
+
+async def test_mcp_subclass_config_and_env_hook(tmp_path: Path) -> None:
+    from firebox import Context, Kernel, Plugin
+    from tinderbox.mcp import McpConfig, McpTools
+
+    class NotesPath:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+    class Provider(Plugin):
+        provides = (NotesPath,)
+
+        async def mount(self, ctx: Context) -> None:
+            ctx.provide(NotesPath, NotesPath("/from-service"))
+
+    class CustomConfig(McpConfig):
+        extra_tag: str = "default"
+
+    class CustomMcp(McpTools[CustomConfig]):
+        needs = (Toolsets, NotesPath)
+
+        def env(self, ctx: Context) -> dict[str, str]:
+            return {**super().env(ctx), "NOTES_DATA": ctx.get(NotesPath).path, "NOTES_TAG": self.config.extra_tag}
+
+    assert CustomMcp.Config is CustomConfig
+    built = CustomMcp(CustomConfig.model_validate({"roles": ["Refund/support"], "module": "notes_server", "extra_tag": "v1"}))
+    mounted = plugins(deployment(tmp_path, roles=["Refund/support"], module="notes_server"))
+    mounted["provider"] = Provider()
+    mounted["notes"] = built
+    async with Kernel(mounted, root=HERE) as kernel:
+        [tools] = kernel.get(Toolsets).of("Refund/support")
+        context = turn_of(refund(), "support", "R-1")
+        data = await called(tools, context, "variable", name="NOTES_DATA")
+        tag = await called(tools, context, "variable", name="NOTES_TAG")
+        assert isinstance(data, ToolReturnPart) and data.content == "/from-service"
+        assert isinstance(tag, ToolReturnPart) and tag.content == "v1"

@@ -484,3 +484,47 @@ async def test_role_13_a_actor_plugin_comes_and_goes_while_the_runtime_runs_and_
         runtime_data.DESK.begin(runtime.host, protocol, 2)
         await asyncio.sleep(0.2)
         assert sent(log)[-1] == ("customer", "RequestReturn", "R-2")
+
+
+async def test_dispatching_listener_transient_error_is_retried_and_parked_under_stock_runtime(tmp_path: Path) -> None:
+    from firebox import Next
+    from tinderbox.host import TransientError
+    from tinderbox.runtime import Dispatching
+
+    class ContainerNotStarted(TransientError):
+        pass
+
+    attempts = 0
+    broken = True
+
+    async def around(event: Dispatching, next: Next[Dispatching]) -> Any:
+        nonlocal attempts
+        if event.role == "Refund/support":
+            attempts += 1
+            if broken:
+                raise ContainerNotStarted("docker daemon down")
+        return await next()
+
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "desk.sqlite"}),
+        Entry(id="state", name="memory-state"),
+        Entry(
+            id="runtime",
+            name="runtime",
+            config={"protocols": [str(DOCUMENT)], "retry": {"attempts": 2, "delay": 0.01, "factor": 1.0, "max_delay": 0.01}},
+        ),
+        *(function(role) for role in ROLES),
+    ]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        kernel.events.on(Dispatching, around)
+        log, runtime = kernel.get(Log), kernel.get(Runtime)
+        protocol = runtime.role("Refund/support")[0]
+        runtime_data.DESK.begin(runtime.host, protocol, 1)
+        await until(lambda: len(runtime.parked()) == 1)
+        assert attempts == 2
+        assert runtime.parked()[0]["error"] == "ContainerNotStarted"
+        # Plugin stayed active; releasing after fixing completes the enactment.
+        assert all(standing.state is State.active for standing in kernel.states().values())
+        broken = False
+        assert runtime.release("Refund/support", {"returnId": "R-1"})
+        await until(lambda: done(protocol, log) == ["R-1"])

@@ -292,7 +292,9 @@ dispatcher.release(protocol, "support", {"returnId": "R-1"})   # operator releas
 | Permanent | Non-retryable without external intervention. | Parks the turn immediately. |
 | Neither (fault) | Program bug in the actor. | Unassigns the actor and calls `fault(error)` if registered (`DISP-25`); otherwise propagates out of `run()`. |
 
-The deployment supplies the `transient` and `permanent` exception tuples because the host has no knowledge of actor implementations. `tinderbox.actors` exports `TRANSIENT` and `PERMANENT` for its model-driven actors ([actors.md](actors.md)).
+The deployment supplies the `transient` and `permanent` exception tuples for third-party or actor-specific exceptions because the host has no knowledge of actor implementations. `tinderbox.actors` exports `TRANSIENT` and `PERMANENT` for its model-driven actors ([actors.md](actors.md)).
+
+For application-defined errors, `tinderbox.host` also exports two marker base classes—`TransientError` and `PermanentError`—that every `RetryPolicy` classifies automatically without having to customize the policy tuple (`PermanentError` is checked before `TransientError`, so a permanent subclass of a transient error still parks immediately).
 
 **Parked turns.** A turn is parked on a permanent failure or when transient retries are exhausted. The host persists a `parked` log entry ("Turn lifecycle entries" above), and the dispatcher invokes the deployment's `escalate` callback with the `Parked` payload:
 
@@ -302,6 +304,21 @@ The deployment supplies the `transient` and `permanent` exception tuples because
 ```
 
 Each failed dispatch is also reported in `DispatchResult["failed"]` as a `DispatchFailure`: `{"error", "why", "kind", "retry_after"}`, where `kind` is `"transient"`, `"permanent"`, or `"fault"`, and `retry_after` is the backoff delay in seconds or `None` if parked or faulted.
+
+**`DispatchResult` and `SubmitResult` fields.** Listeners of `DispatchFinished` (and callers of `Dispatcher.run` / `execute`) receive a `DispatchResult` dictionary, whose `submitted` member holds a `SubmitResult` when the actor submitted a message:
+
+| Type | Field | Meaning |
+|---|---|---|
+| `DispatchResult` | `cause` | Log offset that triggered the dispatch (`int \| None`). |
+| `DispatchResult` | `protocol` | Protocol content hash (`str`). |
+| `DispatchResult` | `role` | Unqualified role name (`str`). |
+| `DispatchResult` | `keys` | Enactment entry keys (`dict[str, Any]`). |
+| `DispatchResult` | `attempt` | 1-based attempt number (`int`). |
+| `DispatchResult` | `submitted` | `SubmitResult` if the actor returned a transaction, else `None`. |
+| `DispatchResult` | `failed` | `DispatchFailure` if the actor raised an exception, else `None`. |
+| `SubmitResult` | `outcome` | Engine `decide()` outcome (`accepted`, `duplicate`, `refused`, `malformed`, or `conflict`). |
+| `SubmitResult` | `offset` | Appended log offset when `accepted`, else `None`. |
+| `SubmitResult` | `delivery` | `ReceiveResult` for local roles receiving the message, else `None`. |
 
 **Clearing a parked turn.** A parked turn ends only when an operator calls `release()` (appending a `released` entry) or when a new message updates the role's record in that enactment. Restarting the dispatcher never retries parked turns automatically; instead, it re-invokes `escalate` for every unreleased parked turn in case the previous process crashed between logging the park entry and completing escalation.
 

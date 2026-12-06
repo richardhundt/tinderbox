@@ -45,31 +45,37 @@ class McpConfig(PluginConfig):
         return self
 
 
-class McpTools(Plugin[McpConfig]):
+class McpTools[C: McpConfig = McpConfig](Plugin[C]):
     """Firebox plugin that exposes one MCP server's tools to configured roles.
 
     Subclass hooks:
-        Override ``toolset`` to customize MCP toolset creation or ``meta`` to
-        customize the per-call MCP ``_meta`` payload.
+        - ``env(ctx)``: build the environment dictionary for a spawned stdio server.
+        - ``toolset(root, env)``: customize MCP toolset creation.
+        - ``meta(context)``: customize the per-call MCP ``_meta`` payload.
     """
 
     needs = (Toolsets,)
 
     async def mount(self, ctx: Context) -> None:
-        toolset = self.toolset(ctx.root)
+        toolset = self.toolset(ctx.root, self.env(ctx))
         # Validate and register roles first so an unknown role fails before starting the server.
         await ctx.enter(ctx.get(Toolsets).offer(self.config.roles, toolset))
         # Connect to (or start) the MCP server for the lifetime of this plugin.
         await ctx.enter(toolset)
 
-    def toolset(self, root: Path) -> AbstractToolset[TurnContext]:
+    def env(self, ctx: Context) -> dict[str, str]:
+        """Return environment variables for a spawned stdio server."""
+        return dict(self.config.env)
+
+    def toolset(self, root: Path, env: dict[str, str] | None = None) -> AbstractToolset[TurnContext]:
         """Build the ``MCPToolset`` for this entry, spawning stdio servers with ``root`` as working directory."""
         if self.config.url is not None:
             client: Any = self.config.url
         else:
             program, *arguments = self.config.command if self.config.command is not None else [sys.executable, "-m", str(self.config.module)]
+            server_env = dict(self.config.env) if env is None else dict(env)
             # Disable keep_alive so the stdio subprocess exits when the toolset closes on unmount.
-            client = StdioTransport(program, arguments, env=dict(self.config.env) or None, cwd=str(root), keep_alive=False)
+            client = StdioTransport(program, arguments, env=server_env or None, cwd=str(root), keep_alive=False)
         toolset: MCPToolset[TurnContext] = MCPToolset(client, process_tool_call=self.call, init_timeout=self.config.timeout, read_timeout=self.config.timeout)
         return toolset if self.config.prefix is None else toolset.prefixed(self.config.prefix)
 

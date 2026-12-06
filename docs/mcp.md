@@ -52,14 +52,17 @@ class McpConfig(PluginConfig):
     """Timeout in seconds for server initialization and each tool call."""
 
 
-class McpTools(Plugin[McpConfig]):
+class McpTools[C: McpConfig = McpConfig](Plugin[C]):
     """Firebox plugin that exposes one MCP server's tools to configured roles."""
 
     needs = (Toolsets,)
 
     async def mount(self, ctx: Context) -> None: ...
 
-    def toolset(self, root: Path) -> AbstractToolset[TurnContext]:
+    def env(self, ctx: Context) -> dict[str, str]:
+        """Return environment variables for a spawned stdio server."""
+
+    def toolset(self, root: Path, env: dict[str, str] | None = None) -> AbstractToolset[TurnContext]:
         """Build the `MCPToolset` for this entry, spawning stdio servers with `root` as working directory."""
 
     async def call(self, ctx: RunContext[TurnContext], call_tool: CallToolFunc, name: str, arguments: dict[str, Any]) -> ToolResult:
@@ -83,9 +86,9 @@ Example deployment entry:
 | Aspect | Behavior |
 |---|---|
 | Entry point `mcp` | Maps to `tinderbox.mcp:McpTools`. Each plugin entry manages one MCP server. |
-| `mount(ctx)` | Builds the toolset via `toolset(ctx.root)`, registers it for `config.roles` via `Toolsets.offer` (failing immediately if any role is unknown to the runtime), and enters the toolset to start or connect to the server until unmount. |
+| `mount(ctx)` | Builds the toolset via `toolset(ctx.root, self.env(ctx))`, registers it for `config.roles` via `Toolsets.offer` (failing immediately if any role is unknown to the runtime), and enters the toolset to start or connect to the server until unmount. |
 | `url`, `module`, or `command` | `McpConfig.one_server` requires exactly one of the three (and rejects an empty `command`). `module` and `command` spawn a stdio subprocess (`StdioTransport` with `keep_alive=False`) in the deployment's root directory and terminate it on unmount. |
-| `env` | Spawned stdio servers do not inherit the deployment's environment, keeping deployment secrets out of tool servers. They receive only the MCP client's minimal default environment plus `config.env`. |
+| `env(ctx)` | Spawned stdio servers do not inherit the deployment's environment, keeping deployment secrets out of tool servers. They receive only the MCP client's minimal default environment plus `env(ctx)` (defaulting to `dict(self.config.env)`). Subclasses parameterize `McpTools[MyMcpConfig]`, widen `needs` to read services from `ctx`, and override `env(ctx)` to inject derived variables. |
 | `meta(context)` | Attaches `{"tinderbox": {"protocol": ..., "role": ..., "keys": ...}}` to every tool call in MCP `_meta` via `call(...)` so workspace-owning servers can route each call to the right enactment. |
 | Tool failures | Exceptions raised by an MCP tool are returned to the model as tool errors so the turn can continue, consistent with refused knowledge tools. |
 | Trajectory recording | MCP tool calls and results appear in the turn's trajectory alongside all other tool calls ([trajectory.md](trajectory.md)), recording external actions even though they are not protocol log entries. |

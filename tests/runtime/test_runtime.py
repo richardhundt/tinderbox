@@ -510,7 +510,27 @@ def test_runtime_11_from_a_shell_the_protocol_document_of_a_charter_with_its_ver
     assert main(["compile", str(charter)]) == 0
     made = tmp_path / "refund.protocol.json"
     assert made.read_bytes() == DOCUMENT.read_bytes()
-    assert capsys.readouterr().out == f"wrote {made}: Refund, {json.loads(made.read_text())['head']['hash']}\n"
+    captured = capsys.readouterr()
+    assert captured.out == f"wrote {made}: Refund, {json.loads(made.read_text())['head']['hash']}\n" and captured.err == ""
+
+    # A safe protocol whose completion verdict is not 'proved' still writes the document and warns on stderr.
+    unclosed = tmp_path / "unclosed.charter"
+    unclosed.write_text(
+        "protocol Unclosed {\n"
+        "  roles { a: Agent; b: Agent; }\n"
+        "  bindings { id: String @key; r: String @key; done: String; note: String @private; }\n"
+        "  messages {\n"
+        "    a -> b.Start { out id; }\n"
+        "    b -> a.Step { in id; out r; out note; nil done; }\n"
+        "    b -> a.End { in id; out done; }\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert main(["compile", str(unclosed)]) == 0
+    warned = capsys.readouterr()
+    assert warned.out.startswith(f"wrote {tmp_path / 'unclosed.protocol.json'}: Unclosed, ")
+    assert "warning: completion verdict is 'refuted'" in warned.err
     # It is what a deployment loads: the verdict in it shows the protocol safe, with the budget that the search had.
     verdict, = json.loads(made.read_text())["head"]["verdicts"]
     assert load_protocol(made).name == "Refund" and verdict["safe"]["shown"] is True and verdict["budget"] == BUDGET == 3000

@@ -21,6 +21,23 @@ from dataclasses import dataclass
 from typing import Literal
 
 
+class TransientError(Exception):
+    """Base class for retryable turn failures.
+
+    Any exception inheriting from ``TransientError`` is automatically classified
+    as transient by every ``RetryPolicy``—even when raised from a downstream
+    actor or ``Dispatching`` listener without customizing ``ProtocolRuntime``.
+    """
+
+
+class PermanentError(Exception):
+    """Base class for non-retryable turn failures.
+
+    Any exception inheriting from ``PermanentError`` is automatically classified
+    as permanent by every ``RetryPolicy`` and parks the turn immediately.
+    """
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """Configuration classifying actor exceptions and controlling exponential retry backoff.
@@ -51,15 +68,16 @@ class RetryPolicy:
     @property
     def failures(self) -> tuple[type[Exception], ...]:
         """All classified failure exception classes (``permanent`` first, then ``transient``)."""
-        return self.permanent + self.transient
+        return self.permanent + (PermanentError,) + self.transient + (TransientError,)
 
     def kind(self, error: Exception) -> Literal["transient", "permanent"]:
         """Classify *error* as ``"permanent"`` or ``"transient"``.
 
         *error* must be an instance of ``self.failures``. Checks ``permanent``
-        before ``transient`` so a permanent exception may subclass a transient one.
+        (and ``PermanentError``) before ``transient`` (and ``TransientError``)
+        so a permanent exception may subclass a transient one.
         """
-        return "permanent" if isinstance(error, self.permanent) else "transient"
+        return "permanent" if isinstance(error, self.permanent + (PermanentError,)) else "transient"
 
     def wait(self, attempt: int) -> float:
         """Return backoff seconds before the retry following failed attempt *attempt*."""
