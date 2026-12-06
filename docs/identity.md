@@ -41,6 +41,7 @@ The primitives follow FastAPI's security guide: `pwdlib.PasswordHash.recommended
 | ID-7 | Token validity duration (`lifetime`, default `LIFETIME = 1800.0` seconds) and password hashing configuration (`hasher`) are configurable per deployment on `Identity`. |
 | ID-8 | A directory-backed identity (`Identity.create(dir)` / `Identity.open(dir)`) stores `principals.sqlite` and an owner-only (`0600`) `token.secret` file. Reopening the directory preserves principals and accepts previously signed tokens. `create` refuses a non-empty directory (`FileExistsError`), `open` refuses a directory missing `token.secret` (`FileNotFoundError`), and each directory gets its own unique signing secret. |
 | ID-9 | The CLI `python -m tinderbox.identity` provides `create`, `add` (prints key once), `rekey` (prints new key once), `bind`, `unbind`, `remove`, and `principals`. Operational errors print to stderr and exit with status 1. |
+| ID-10 | `switch(token, role)` verifies an active token via `claims` and issues a new token for another role bound to the same principal without extending its `expires` timestamp. Invalid, expired, or revoked tokens raise `InvalidTokenError`; unbound roles raise `RoleNotBoundError`. |
 
 ## Standalone directory and CLI
 

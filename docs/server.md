@@ -163,7 +163,7 @@ python -m tinderbox.rest DIR --port 8765          # Uvicorn server; OpenAPI UI a
 | Route | Purpose | Authorization |
 |---|---|---|
 | `POST /token` | Issue a bearer token (`TokenResponse`) | Principal key |
-| `GET /me` | Return authenticated principal, active role, and expiry (`Me`) | Valid token |
+| `GET /me` | Return authenticated principal, active role, bound roles, and expiry (`Me`) | Valid token |
 | `GET /scopes` | List scopes currently granted to the caller's role | Valid token |
 | `GET /ontology` | Return the active ontology (`Ontology`) | Valid token |
 | `GET /entities/{type}` | Query entities using PostgREST syntax | Requires `<Type>:read` |
@@ -252,7 +252,7 @@ Two optional plugins enable browser access ([plugins.md](plugins.md)):
 
 ```yaml
 - id: session
-  name: session                        # POST /session, DELETE /session, and cookie auth
+  name: session                        # POST/PATCH/DELETE /session and cookie auth
 - id: cors
   name: cors
   config:
@@ -268,11 +268,12 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 | Route | Purpose | Authorization |
 |---|---|---|
 | `POST /session` | Sign in using the same OAuth2 form as `POST /token`, setting the token in an `HttpOnly` cookie and returning `Me` (not the token) | Principal key (plus trusted-origin check) |
+| `PATCH /session` | Switch the session's active role to another role bound to the same principal without re-entering the key, updating the cookie without extending expiry and returning `Me` (`SwitchRole`) | Valid token (plus trusted-origin check) |
 | `DELETE /session` | Clear the session cookie (`204 No Content`) | Trusted-origin check |
 
 - **Cookie attributes (`Sessions.set_cookie`, `Sessions.clear_cookie`).** Stores the JWT issued by `Identity` in an `HttpOnly`, `SameSite=Strict` cookie scoped to the app's mount path (`/` at the root), expiring with the token (`max_age`), and marked `Secure` when requested over HTTPS.
 - **Header-first authentication (`deps.Bearer`).** If an `Authorization` header is present, it takes precedence. Otherwise, if `session` is mounted, `deps.Bearer` reads the token from the session cookie on HTTP requests—allowing browser `EventSource` connections (which cannot send custom headers) to open `GET /events` and `GET /trajectories/events`.
-- **CSRF protection (`Sessions.is_trusted_origin`, `Sessions.require_trusted_origin`).** Because browsers attach cookies automatically and `SameSite` does not distinguish ports on the same host, state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated by cookie—as well as `POST /session` and `DELETE /session`—are allowed only from the app's own origin or an origin listed in `cors`. `is_trusted_origin()` checks `Origins`, then `Sec-Fetch-Site` (`same-origin` or `none`), and falls back to comparing `Origin` against `Host` for older browsers. Requests with neither header are treated as non-browser clients. Untrusted browser writes fail with 403 (`CrossSiteRequestError`).
+- **CSRF protection (`Sessions.is_trusted_origin`, `Sessions.require_trusted_origin`).** Because browsers attach cookies automatically and `SameSite` does not distinguish ports on the same host, state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated by cookie—as well as `POST /session`, `PATCH /session`, and `DELETE /session`—are allowed only from the app's own origin or an origin listed in `cors`. `is_trusted_origin()` checks `Origins`, then `Sec-Fetch-Site` (`same-origin` or `none`), and falls back to comparing `Origin` against `Host` for older browsers. Requests with neither header are treated as non-browser clients. Untrusted browser writes fail with 403 (`CrossSiteRequestError`).
 - **CORS (`Cors`).** Installs Starlette's `CORSMiddleware` for the configured `origins`, permitting credentials, all methods, and all headers. Wildcards (`*`), paths, queries, or fragments are rejected with `InvalidOriginError` at config validation.
 - **Middleware registration.** `RestApp.wrap(middleware)` wraps the application in Starlette middleware until unmount.
 
@@ -283,7 +284,8 @@ const events = new EventSource(api + "/events", { withCredentials: true });   //
 | SESSION-1 | `POST /session` accepts the `POST /token` form and returns `Me` without exposing the token in the body. The token is stored in an `HttpOnly`, `SameSite=Strict` cookie scoped to the app's mount path (MOUNT-2), expiring with the token, and marked `Secure` over HTTPS. Wrong credentials return 401 and set no cookie. |
 | SESSION-2 | The session cookie authenticates any HTTP route (including SSE streams) when no `Authorization` header is present; an `Authorization` header takes precedence. `DELETE /session` clears the cookie. Invalid cookie tokens return 401. |
 | SESSION-3 | Cookie-authenticated writes (plus `POST /session` and `DELETE /session`) succeed only from the app's own origin, a configured `cors` origin, or a non-browser client; untrusted origins fail with 403 (`CrossSiteRequestError`) without mutating state. Safe reads (`GET`, `HEAD`, `OPTIONS`) and header-authenticated writes are exempt. |
-| SESSION-4 | `session` requires `RestApp`, shares `Sessions` configured with `cookie`, and adds `POST /session` and `DELETE /session` until unmounted. Without `session`, cookies are ignored. Subclasses can override `SessionRoutes.sessions()` to customize cookie handling. |
+| SESSION-4 | `session` requires `RestApp`, shares `Sessions` configured with `cookie`, and adds `POST /session`, `PATCH /session`, and `DELETE /session` until unmounted. Without `session`, cookies are ignored. Subclasses can override `SessionRoutes.sessions()` to customize cookie handling. |
+| SESSION-5 | `PATCH /session` switches the active role to another role bound to the caller's principal without requiring the key, replaces the session cookie while preserving the token's original expiry, rejects unbound roles with 403 (`RoleNotBoundError`), and enforces CSRF origin checks. `Me.roles` lists all roles currently bound to the principal. |
 | CORS-1 | Configured origins pass CORS preflight checks and receive credentialed CORS response headers (including on error responses). Unlisted origins do not. |
 | CORS-2 | `cors` requires `RestApp`, shares `Origins`, and wraps the app in `CORSMiddleware` until unmounted. Wrapped middleware executes around every response with the first wrapped middleware outermost. Origins must be bare `scheme://host[:port]`; `*`, paths, and empty origin lists raise `InvalidOriginError` at config load. |
 
@@ -359,7 +361,7 @@ With this configuration, `acme`'s `/turns` is served at `/acme/turns`, its token
 - **No row-level / per-principal ownership scopes.** Scopes grant access to entire entity types; row-level access is deferred.
 - **The host does not enforce identity or scopes.** `tinderbox.host` validates protocol roles only; caller authentication and authorization happen in `tinderbox.runtime` and `tinderbox.rest`.
 - **Single-process ontology updates.** Updating `gate.nouns` after replacing the ontology updates only the current process; any other process reading the same directory keeps old nouns until restarted.
-- **One active role per browser session.** A principal bound to multiple roles must sign in again via `POST /session` with its key to switch roles.
+- **One active role at a time per browser session.** A session cookie holds a single-role token; principals bound to multiple roles switch between them via `PATCH /session` without re-entering their key (preserving the session's original expiry).
 - **OpenAPI documents bearer auth only.** The generated OpenAPI schema does not advertise cookie authentication.
 - **Cookie auth applies to HTTP requests only.** `deps.Bearer` intentionally ignores cookies on non-HTTP connections such as WebSockets to avoid cross-site WebSocket hijacking.
 - **Plain HTTP only.** TLS termination belongs in a reverse proxy in front of Uvicorn; keys and tokens travel in cleartext if served directly over HTTP.

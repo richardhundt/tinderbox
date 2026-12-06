@@ -31,10 +31,11 @@ class TokenResponse(BaseModel):
 
 
 class Me(BaseModel):
-    """Authenticated principal, active role, and token expiration timestamp."""
+    """Authenticated principal, active role, all bound roles, and token expiration timestamp."""
 
     principal: str
     role: str
+    roles: list[str]
     expires: float
 
 
@@ -50,9 +51,10 @@ async def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], identity:
 
 
 @router.get("/me")
-async def me(caller: Caller) -> Me:
-    """Return the authenticated principal, active role, and token expiry.
+async def me(caller: Caller, identity: Signed) -> Me:
+    """Return the authenticated principal, active role, bound roles, and token expiry.
 
     To inspect what the role is permitted to do, query the relevant service
     (for example, `GET /scopes` for the knowledge base)."""
-    return Me(principal=caller.principal, role=caller.role, expires=caller.expires)
+    who = await identity.principal(caller.principal)
+    return Me(principal=caller.principal, role=caller.role, roles=list(who.roles), expires=caller.expires)

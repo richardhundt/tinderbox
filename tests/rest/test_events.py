@@ -176,7 +176,7 @@ async def test_event_6_a_role_gets_the_entries_of_its_own_messages_and_what_is_w
         # The API says what the stream is: it takes the token, where it starts, and what one event holds.
         route = (await client.get("/openapi.json")).json()["paths"]["/events"]["get"]
         assert route["security"] == [{"OAuth2PasswordBearer": []}] and route["tags"] == ["events"]
-        assert sorted((one["name"], one["in"]) for one in route["parameters"]) == [("Last-Event-ID", "header"), ("from", "query")]
+        assert sorted((one["name"], one["in"]) for one in route["parameters"]) == [("Last-Event-ID", "header"), ("from", "query"), ("keys", "query"), ("protocol", "query")]
         event = route["responses"]["200"]["content"]["text/event-stream"]["itemSchema"]
         assert event["required"] == ["id", "data"] and sorted(event["properties"]["data"]["contentSchema"]["properties"]) == ["entry", "offset"]
 
@@ -212,3 +212,27 @@ async def test_event_7_the_plugin_and_a_deployment_that_stops_ends_each_open_str
     for missing, said in (("rest", "RestApp"), ("runtime", "Runtime")):
         with pytest.raises(Unmet, match=f"needs {said}"):
             Kernel(plugins([entry for entry in served_desk(free_port()) if entry.id not in (missing, "turns", "webserver", "customer", "carrier")]), root=tmp_path).check()
+
+
+async def test_event_8_stream_filters_by_protocol_and_enactment_keys(tmp_path: Path, keys: dict[str, str]) -> None:  # noqa: F811
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        olga, carl = headers["olga"], headers["carl"]
+        await begun(client, carl, 1)
+        await begun(client, carl, 2)
+
+        # Filter to enactment R-2 only: receives only R-2's entries (offsets 2 and 3), skipping R-1.
+        async with stream(client, olga, **{"from": "earliest", "protocol": "Refund", "keys": json.dumps({"returnId": "R-2"})}) as only_two:
+            seen = await only_two.take(2)
+            assert [id for id, _ in seen] == ["2", "3"]
+            assert all(item["entry"]["message"]["keys"] == {"returnId": "R-2"} for _, item in seen)
+
+        # Protocol filter also accepts content hash.
+        protocol_hash = next(iter(kernel.get(Runtime).protocols.values())).content_hash
+        async with stream(client, olga, **{"from": "earliest", "protocol": protocol_hash, "keys": json.dumps({"returnId": "R-1"})}) as only_one:
+            seen = await only_one.take(2)
+            assert [id for id, _ in seen] == ["0", "1"]
+
+        # Invalid filters fail with HTTP 422 before opening the stream.
+        assert (await client.get("/events", headers=olga, params={"protocol": "NoSuchProtocol"})).status_code == 422
+        assert (await client.get("/events", headers=olga, params={"keys": "not-json"})).status_code == 422
+        assert (await client.get("/events", headers=olga, params={"keys": "[1, 2]"})).status_code == 422

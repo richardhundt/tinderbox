@@ -131,7 +131,7 @@ def test_rest_9_signing_in_is_oauth2s_password_form_and_every_other_route_takes_
     assert said["token_type"] == "bearer" and said["role"] == "owner" and 1790 <= said["expires_in"] <= 1800
     header = {"Authorization": f"Bearer {said['access_token']}"}
     me = app.get("/me", headers=header).json()
-    assert (me["principal"], me["role"]) == ("owner", "owner") and sorted(me) == ["expires", "principal", "role"]
+    assert (me["principal"], me["role"], me["roles"]) == ("owner", "owner", ["owner"]) and sorted(me) == ["expires", "principal", "role", "roles"]
     # What the role may do to the knowledge base is asked of the knowledge routes.
     assert app.get("/scopes", headers=header).json() == ["*:*", "gate.grants:*", "identity.principals:*", "knowledge.ontology:*"]
     # A wrong key and a name that there is not: 401 in the same words, with the header that OAuth2 asks for.

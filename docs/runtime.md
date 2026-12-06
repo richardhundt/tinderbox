@@ -244,7 +244,7 @@ An external caller can also submit for a role that has an assigned actor. The en
 
 | Route | Purpose | Status codes |
 |---|---|---|
-| `GET /events?from=` | Stream log entries as Server-Sent Events from an offset ("Streaming the log") | 200 (SSE stream), 401, 403, 422 |
+| `GET /events?from=&protocol=&keys=` | Stream log entries as Server-Sent Events from an offset, optionally filtered by protocol and enactment keys ("Streaming the log") | 200 (SSE stream), 401, 403, 422 |
 
 Engine outcomes on `POST /messages` map directly to HTTP status codes:
 
@@ -302,10 +302,12 @@ id: 41
 | Aspect | Behavior |
 |---|---|
 | `from` | Starting cursor: a log offset, `earliest`, or `latest` (default if omitted). |
+| `protocol` | Optional protocol filter: protocol name (for example, `Refund`) or content hash. |
+| `keys` | Optional JSON object filter: only entries whose enactment keys match every key-value pair in the object are streamed. |
 | Reconnection | Each SSE event sets `id` to the entry's log offset. A reconnecting browser sends `Last-Event-ID`, and the stream resumes immediately after that offset regardless of `from`. |
 | Delivery | Replays existing entries from the starting offset, then streams new entries as they are appended until the deployment stops. |
-| Visibility | Roles holding `runtime.log:read` receive every entry. Other protocol roles receive only entries for messages they sent or received (no parked turns). Any other role receives 403. |
-| Invalid cursor | An offset outside the log returns 422 as a JSON error before opening the stream. A browser `EventSource` stops reconnecting on 422, preventing silent misalignment against a different log. |
+| Visibility | Roles holding `runtime.log:read` receive every entry matching the filters. Other protocol roles receive only entries for messages they sent or received (no parked turns). Filters never widen role visibility. Any other role receives 403. |
+| Invalid parameters | An offset outside the log, unknown `protocol`, or non-object `keys` returns 422 as a JSON error before opening the stream. A browser `EventSource` stops reconnecting on 422, preventing silent misalignment against a different log. |
 
 **Clients track their own cursor; the server stores none.** This follows the log's design: "each store keeps its own offset and the log knows nothing about it".
 
@@ -436,6 +438,7 @@ with runtime.attach("bridge", bridge): ...               # BridgePlugin attaches
 | EVENT-5 | Over HTTP, `GET /events` streams log entries as SSE from the requested offset: one event per entry, with `id` set to the offset and `data` holding the JSON entry, replaying existing entries before tailing new ones. Omitting `from` starts at `latest`. `Last-Event-ID` takes precedence over `from` and resumes after that offset. |
 | EVENT-6 | A role's token receives only its own message entries, leaving gaps at other offsets. Missing tokens return 401; roles outside any protocol lacking `runtime.log:read` return 403; invalid starting offsets return 422 as a JSON error before opening any stream. The OpenAPI schema documents the query parameters and SSE item schema. |
 | EVENT-7 | `event-routes` requires `Runtime` and `RestApp`, shares the log `Feed`, and registers `GET /events` until unmounted. Stopping a deployment terminates open SSE streams immediately via `AppClosing` without waiting out Uvicorn's shutdown grace. |
+| EVENT-8 | Optional `protocol` (protocol name or content hash) and `keys` (JSON object) query parameters filter `GET /events` server-side alongside role visibility; unknown protocols or invalid `keys` return 422 as JSON before opening the stream. |
 
 [tools.md](tools.md) defines TOOL-9 and TOOL-10 for `knowledge-tools` and the returns-desk deployment, and [plugins.md](plugins.md) summarizes the kernel changes.
 
@@ -491,7 +494,7 @@ This was a single manual run against one model. Stopping mid-dispatch and resumi
 | **Ship `event-routes` as a separate plugin.** | Deployments that do not need SSE omit it, and deployments with custom feed behavior can override `EventRoutes.feed()`. Trade-off: one extra entry in the deployment file. |
 | **Stream directly from the log without waiting for consumers.** | Keeps SSE streaming decoupled from downstream consumers instead of introducing consumer-barrier parameters such as `?behind=bridge` (see "Event notifications do not imply consumer catch-up"). |
 | **Filter streams by `runtime.log:read` vs. protocol role.** | Preserves the runtime's isolation invariant that a protocol role sees only its own records. Trade-off: role-scoped streams have gaps in offsets, revealing that other entries exist. |
-| **Omit server-side filtering by entry kind or protocol on `/events`.** | Clients filter locally, and role tokens already narrow the stream. Trade-off: operator streams receive every entry across all protocols. |
+| **Filter `/events` server-side by `protocol` and enactment `keys`, not arbitrary predicates.** | Allows clients to subscribe to one enactment without transferring the entire log while keeping stream filtering simple and index-free. Filtering runs on the server before serialization and never bypasses role visibility. |
 | **Emit `AppClosing` before Uvicorn stops.** | Open SSE streams never finish on their own and would stall Uvicorn for its full shutdown grace. `WebServer.stop()` emits `AppClosing` so `EventRoutes` and `TrajectoryRoutes` stop their feeds immediately. Trade-off: alternative servers must also emit `AppClosing`. |
 | **Declare the SSE item schema explicitly in `rest/events.py`.** | FastAPI infers SSE item schemas automatically only when events have no `id`. Trade-off: a small manual schema wrapper built from `EntryEvent.model_json_schema()` keeps them in sync. |
 | **Keep loading protocols into the gate as an explicit operator command.** | `Runtime` and `KnowledgeService` remain decoupled. Trade-off: deployments using both specify the protocol document in `tinderbox.yml` and also load it via `python -m tinderbox.service load`. |

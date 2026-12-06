@@ -363,6 +363,28 @@ class Identity:
         expires = float(int(self.clock() + self.lifetime))
         return Token(self.tokens.encode(name, role, self.key_stamp(kept), expires), expires)
 
+    async def switch(self, token: str, role: str) -> Token:
+        """Issue a new `Token` for the same principal acting in another bound `role`.
+
+        Validates `token` identically to `claims`, verifies `role` is bound to
+        the principal, and preserves the existing token's `expires` timestamp
+        so switching roles does not extend session lifetime.
+
+        Raises:
+            InvalidTokenError: If `token` is invalid, expired, or revoked.
+            RoleNotBoundError: If the principal is not bound to `role`.
+        """
+        return await asyncio.to_thread(self._switch, token, role)
+
+    def _switch(self, token: str, role: str) -> Token:
+        said = self._claims(token)
+        kept = self.store.key(said.principal)
+        if kept is None:
+            raise InvalidTokenError("this is no token, or it has ended")
+        if role not in self.store.roles(said.principal):
+            raise RoleNotBoundError(f"'{said.principal}' may not act as '{role}'")
+        return Token(self.tokens.encode(said.principal, role, self.key_stamp(kept), said.expires), said.expires)
+
     async def claims(self, token: str) -> Claims:
         """Validate `token` and return its `Claims`.
 

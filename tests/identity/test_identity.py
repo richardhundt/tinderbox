@@ -210,3 +210,22 @@ async def test_id_7_the_lifetime_and_the_hasher_are_the_deployments(store: Sqlit
     clock.now += 60
     with pytest.raises(InvalidTokenError):
         await identity.claims(token.text)
+
+
+async def test_id_8_switch_issues_a_token_for_another_bound_role_without_extending_expiry(identity: Identity, clock: Clock) -> None:
+    key = await identity.add("olga")
+    await identity.bind("olga", "Plan/lead")
+    await identity.bind("olga", "Work/lead")
+    first = await identity.token("olga", key, "Plan/lead")
+    clock.now += 120
+    switched = await identity.switch(first.text, "Work/lead")
+    assert switched.expires == first.expires
+    claims = await identity.claims(switched.text)
+    assert (claims.principal, claims.role, claims.expires) == ("olga", "Work/lead", first.expires)
+    # Switching to an unbound role is refused.
+    with pytest.raises(RoleNotBoundError):
+        await identity.switch(switched.text, "operator")
+    # Switching with an expired or revoked token is refused.
+    await identity.rekey("olga")
+    with pytest.raises(InvalidTokenError):
+        await identity.switch(switched.text, "Plan/lead")

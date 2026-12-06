@@ -60,7 +60,7 @@ async def test_session_1_a_page_signs_in_to_a_cookie_that_it_cannot_read(tmp_pat
         answer = await signed_in(client, keys, "carl")
         # The answer says who signed in, in which role and until when: what ``GET /me`` says.  The token is not in it.
         said = answer.json()
-        assert sorted(said) == ["expires", "principal", "role"] and (said["principal"], said["role"]) == ("carl", "Refund/customer")
+        assert sorted(said) == ["expires", "principal", "role", "roles"] and (said["principal"], said["role"], said["roles"]) == ("carl", "Refund/customer", ["Refund/customer"])
         kept = cookie_of(answer)
         assert kept.value not in answer.text and len(kept.value) > 40
         # The cookie holds a token of the identity, for that principal and role.
@@ -215,7 +215,7 @@ async def test_session_4_the_plugin(tmp_path: Path, keys: dict[str, str]) -> Non
         assert type(sessions) is Sessions and sessions.cookie == "desk" and session.router in rest.routers
         assert cookie_of(await signed_in(client, keys, "carl"), "desk").value != ""
         paths = (await client.get("/openapi.json")).json()["paths"]
-        assert sorted(paths["/session"]) == ["delete", "post"] and paths["/session"]["post"]["tags"] == ["signing in"]
+        assert sorted(paths["/session"]) == ["delete", "patch", "post"] and paths["/session"]["post"]["tags"] == ["signing in"]
         # A route is behind the token as before, under the name that the API had for it.
         assert paths["/me"]["get"]["security"] == [{"OAuth2PasswordBearer": []}]
         # The cookie of another name signs nothing.
@@ -330,3 +330,35 @@ async def test_cors_2_the_plugin_and_what_is_put_around_the_app(tmp_path: Path, 
         assert why in str(refused.value), given
     with pytest.raises(Unmet, match="needs RestApp"):
         Kernel(plugins([CORS]), root=tmp_path).check()
+
+
+async def test_session_switch_changes_active_role_without_key_and_preserves_expiry(tmp_path: Path, keys: dict[str, str]) -> None:  # noqa: F811
+    async with serving(tmp_path, keys, SESSION) as (kernel, client, _):
+        # Unauthenticated switch is 401.
+        assert (await client.patch("/session", json={"role": "Refund/support"})).status_code == 401
+
+        # Alice holds both Refund/finance and Refund/support.
+        first = await signed_in(client, keys, "alice", scope="Refund/finance")
+        said = first.json()
+        assert (said["principal"], said["role"]) == ("alice", "Refund/finance")
+        assert sorted(said["roles"]) == ["Refund/finance", "Refund/support"]
+        first_cookie = cookie_of(first).value
+
+        # Switch to Refund/support without re-sending her key.
+        switched = await client.patch("/session", json={"role": "Refund/support"})
+        assert switched.status_code == 200, switched.text
+        body = switched.json()
+        assert (body["principal"], body["role"], body["expires"]) == ("alice", "Refund/support", said["expires"])
+        assert sorted(body["roles"]) == ["Refund/finance", "Refund/support"]
+        assert cookie_of(switched).value != first_cookie
+        assert (await client.get("/me")).json()["role"] == "Refund/support"
+
+        # Switching to an unbound role is 403 and leaves the active role intact.
+        refused = await client.patch("/session", json={"role": "Refund/customer"})
+        assert refused.status_code == 403 and refused.json()["error"] == "RoleNotBoundError"
+        assert (await client.get("/me")).json()["role"] == "Refund/support"
+
+        # Cross-site PATCH /session is refused by CSRF check.
+        cross = await client.patch("/session", json={"role": "Refund/finance"}, headers={"Origin": "https://evil.example"})
+        assert cross.status_code == 403 and cross.json()["error"] == "CrossSiteRequestError"
+        assert (await client.get("/me")).json()["role"] == "Refund/support"

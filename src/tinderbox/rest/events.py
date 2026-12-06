@@ -17,7 +17,8 @@ only entries for their own messages. ``tinderbox.runtime.Feed`` tails the log,
 and FastAPI handles SSE framing with a 15-second keepalive comment when idle.
 """
 
-from collections.abc import AsyncIterable
+import json
+from collections.abc import AsyncIterable, Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query
@@ -64,11 +65,72 @@ def start(
     return feed.after(last) if last is not None else feed.start(start_param)
 
 
+def _entry_protocol(entry: dict[str, Any]) -> str | None:
+    """Return the protocol content hash carried by a log entry (`host.turn/1` or `host.entry/1`)."""
+    protocol = entry.get("protocol")
+    if isinstance(protocol, str):
+        return protocol
+    message = entry.get("message")
+    if isinstance(message, dict) and isinstance(message.get("protocol"), str):
+        return message["protocol"]
+    return None
+
+
+def _entry_keys(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return the enactment keys carried by a log entry (`host.turn/1` or `host.entry/1`)."""
+    if isinstance(entry.get("keys"), dict):
+        return entry["keys"]
+    message = entry.get("message")
+    if isinstance(message, dict) and isinstance(message.get("keys"), dict):
+        return message["keys"]
+    return {}
+
+
+def event_filter(
+    feed: TheFeed,
+    protocol: Annotated[str | None, Query(description="Filter to entries of one protocol, by protocol name or content hash.")] = None,
+    keys: Annotated[str | None, Query(description="Filter to entries whose enactment keys match every member of this JSON object.")] = None,
+) -> Callable[[dict[str, Any]], bool]:
+    """Validate optional stream filters before opening the SSE stream."""
+    target_hash: str | None = None
+    if protocol is not None:
+        matched = [p.content_hash for p in feed.runtime.protocols.values() if p.name == protocol or p.content_hash == protocol]
+        if not matched:
+            raise ValueError(f"unknown protocol '{protocol}'")
+        target_hash = matched[0]
+
+    wanted_keys: dict[str, Any] | None = None
+    if keys is not None:
+        try:
+            parsed = json.loads(keys)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"keys must be a JSON object: {error}") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("keys must be a JSON object")
+        wanted_keys = parsed
+
+    def matches(entry: dict[str, Any]) -> bool:
+        if target_hash is not None and _entry_protocol(entry) != target_hash:
+            return False
+        if wanted_keys is not None:
+            held = _entry_keys(entry)
+            if any(held.get(k) != v for k, v in wanted_keys.items()):
+                return False
+        return True
+
+    return matches
+
+
 @router.get("/events", response_class=EventSourceResponse, responses={200: {"description": "The entries, each as one event, until the deployment stops.", "content": {"text/event-stream": {"itemSchema": EVENT}}}})
-async def events(watcher: Watcher, feed: TheFeed, offset: Annotated[int, Depends(start)]) -> AsyncIterable[ServerSentEvent]:
+async def events(
+    watcher: Watcher,
+    feed: TheFeed,
+    offset: Annotated[int, Depends(start)],
+    matches: Annotated[Callable[[dict[str, Any]], bool], Depends(event_filter)],
+) -> AsyncIterable[ServerSentEvent]:
     """Stream runtime log entries visible to the caller's role starting from
     the requested offset, replaying existing entries before tailing new ones.
-    Roles with `runtime.log:read` receive every entry; other protocol roles
-    receive only entries for messages they sent or received."""
-    async for kept in feed.follow(offset, watcher.can_see):
+    Optional `protocol` and `keys` query parameters narrow the stream server-side
+    without bypassing role visibility."""
+    async for kept in feed.follow(offset, lambda entry: watcher.can_see(entry) and matches(entry.value)):
         yield ServerSentEvent(id=str(kept.offset), data=EntryEvent(offset=kept.offset, entry=kept.value))
