@@ -23,7 +23,7 @@ router = APIRouter(tags=["knowledge"])
 @router.get("/scopes")
 async def scopes(caller: Caller, service: Service) -> list[str]:
     """Return the scopes currently granted to the caller's role."""
-    return [str(one) for one in await service.scopes(caller.role)]
+    return [str(one) for one in await service.scopes_for(caller.roles)]
 
 
 @router.get("/ontology")

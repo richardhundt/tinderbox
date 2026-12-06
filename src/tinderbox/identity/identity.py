@@ -38,6 +38,9 @@ LIFETIME = 1800.0
 
 ALGORITHM = "HS256"
 
+ALL_ROLES = "*"
+"""Wildcard role scope granting a session all roles currently bound to the principal."""
+
 
 class AuthenticationError(Exception):
     """Base exception raised when authentication fails due to an invalid key or token."""
@@ -99,13 +102,22 @@ class Claims:
 
     Attributes:
         principal: Authenticated principal name.
-        role: Role authorized by this token.
+        role: Role authorized by this token, or ``"*"`` (``ALL_ROLES``) for
+            a multi-role session holding all of the principal's bound roles.
         expires: Expiration as a Unix timestamp (seconds).
+        roles: Non-empty tuple of roles currently authorized by this token
+            (a 1-tuple ``(role,)`` for single-role tokens, or all currently
+            bound roles for ``"*"`` tokens).
     """
 
     principal: str
     role: str
     expires: float
+    roles: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.roles:
+            object.__setattr__(self, "roles", (self.role,))
 
 
 class Tokens:
@@ -358,7 +370,10 @@ class Identity:
             if len(roles) == 0:
                 raise RoleNotBoundError(f"'{name}' may not act in any role")
             role = roles[0]
-        if role not in roles:
+        elif role == ALL_ROLES:
+            if len(roles) == 0:
+                raise RoleNotBoundError(f"'{name}' may not act in any role")
+        elif role not in roles:
             raise RoleNotBoundError(f"'{name}' may not act as '{role}'")
         expires = float(int(self.clock() + self.lifetime))
         return Token(self.tokens.encode(name, role, self.key_stamp(kept), expires), expires)
@@ -381,7 +396,11 @@ class Identity:
         kept = self.store.key(said.principal)
         if kept is None:
             raise InvalidTokenError("this is no token, or it has ended")
-        if role not in self.store.roles(said.principal):
+        bound = self.store.roles(said.principal)
+        if role == ALL_ROLES:
+            if len(bound) == 0:
+                raise RoleNotBoundError(f"'{said.principal}' may not act in any role")
+        elif role not in bound:
             raise RoleNotBoundError(f"'{said.principal}' may not act as '{role}'")
         return Token(self.tokens.encode(said.principal, role, self.key_stamp(kept), said.expires), said.expires)
 
@@ -399,6 +418,13 @@ class Identity:
     def _claims(self, token: str) -> Claims:
         name, role, stamp, expires = self.tokens.decode(token)
         kept = self.store.key(name)
-        if expires <= self.clock() or kept is None or self.key_stamp(kept) != stamp or role not in self.store.roles(name):
+        if expires <= self.clock() or kept is None or self.key_stamp(kept) != stamp:
             raise InvalidTokenError("this is no token, or it has ended")
-        return Claims(name, role, expires)
+        bound = self.store.roles(name)
+        if role == ALL_ROLES:
+            if len(bound) == 0:
+                raise InvalidTokenError("this is no token, or it has ended")
+            return Claims(name, ALL_ROLES, expires, tuple(bound))
+        if role not in bound:
+            raise InvalidTokenError("this is no token, or it has ended")
+        return Claims(name, role, expires, (role,))

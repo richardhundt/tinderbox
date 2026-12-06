@@ -71,7 +71,7 @@ from tinderbox.runtime.plugin import (
     TrajectoryConfig,
     TrajectoryFile,
 )
-from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, OperatorClient, ParkedTurn, RoleClient, UnauthorizedRoleError
+from tinderbox.runtime.acting import CONSUMERS, LOG, NOUNS, OWNER, PARKED, MultiRoleWatcher, OperatorClient, ParkedTurn, RoleClient, UnauthorizedRoleError
 from tinderbox.runtime.consuming import (
     Consumer,
     ConsumerPosition,
@@ -114,7 +114,7 @@ __all__ = [
     "Consumer", "ConsumerPosition", "ConsumerStatus", "DecisionConfig", "DecisionRole", "DispatchFinished",
     "Dispatching", "DuplicateActorError", "DuplicateConsumerError", "DuplicateProtocolError", "Feed",
     "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "ModelConfig", "ModelRequesting",
-    "NOUNS", "OWNER", "OperatorClient", "PARKED", "ParkedTurn", "ProtocolNotFoundError", "ProtocolRuntime",
+    "MultiRoleWatcher", "NOUNS", "OWNER", "OperatorClient", "PARKED", "ParkedTurn", "ProtocolNotFoundError", "ProtocolRuntime",
     "Recorder", "RetentionConfig", "RetryConfig", "RetryResult", "RoleActor", "RoleClient", "RoleConfig",
     "Runtime", "RuntimeConfig", "RuntimeEventsCapability", "SetAsideEntry", "SetAsideRecord", "StateFile",
     "StateFileConfig", "StateInMemory", "ToolCalling", "Toolsets", "TrajectoryConfig", "TrajectoryFile",

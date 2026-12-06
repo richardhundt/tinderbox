@@ -14,7 +14,7 @@ inputs to this service and serialize its responses.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -150,6 +150,34 @@ class KnowledgeService:
         """Return a `GatedKnowledge` view scoped to `role`'s current grants."""
         return GatedKnowledge(self.knowledge, await self.scopes(role))
 
+    async def scopes_for(self, roles: Iterable[str]) -> Scopes:
+        """Return the union of current `Scopes` granted to every active role in `roles`.
+
+        Raises:
+            RoleRemovedError: If none of the given roles remain registered in the gate.
+        """
+        role_list = list(roles)
+        combined = []
+        active = 0
+        last_removed: RoleRemovedError | None = None
+        for role in role_list:
+            try:
+                combined.extend(await self.scopes(role))
+                active += 1
+            except RoleRemovedError as error:
+                last_removed = error
+        if active == 0 and last_removed is not None:
+            raise last_removed
+        return Scopes(combined)
+
+    async def for_roles(self, roles: Iterable[str]) -> Knowledge:
+        """Return a `GatedKnowledge` view scoped to the union of grants across `roles`."""
+        return GatedKnowledge(self.knowledge, await self.scopes_for(roles))
+
     async def administer(self, role: str) -> GatedAdministration:
         """Return a `GatedAdministration` view scoped to `role`'s current grants."""
         return GatedAdministration(self.administration, await self.scopes(role))
+
+    async def administer_for(self, roles: Iterable[str]) -> GatedAdministration:
+        """Return a `GatedAdministration` view scoped to the union of grants across `roles`."""
+        return GatedAdministration(self.administration, await self.scopes_for(roles))

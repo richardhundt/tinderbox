@@ -26,7 +26,7 @@ from tinderbox.gate import Gate, Scopes
 from tinderbox.identity import Claims, Identity
 from tinderbox.knowledge import Knowledge
 from tinderbox.rest.browser import Sessions
-from tinderbox.runtime import Feed, OperatorClient, RoleClient, Runtime
+from tinderbox.runtime import Feed, MultiRoleWatcher, OperatorClient, RoleClient, Runtime
 from tinderbox.service import GatedAdministration, KnowledgeService
 
 class Bearer(OAuth2PasswordBearer):
@@ -85,11 +85,11 @@ TheGate = Annotated[Gate, Depends(get_gate)]
 
 
 async def caller_scopes(caller: Caller, gate: TheGate) -> Scopes:
-    """Return the scopes currently held by the caller's role.
+    """Return the scopes currently held by the caller's active role(s).
 
-    Returns an empty ``Scopes`` set if the role is unknown to the gate.
+    Returns an empty ``Scopes`` set if none of the roles are known to the gate.
     """
-    return await gate.effective_scopes(caller.role)
+    return await gate.effective_scopes_for(caller.roles)
 
 
 Held = Annotated[Scopes, Depends(caller_scopes)]
@@ -121,16 +121,16 @@ Service = Annotated[KnowledgeService, Depends(shared(KnowledgeService))]
 
 
 async def scoped_knowledge(caller: Caller, service: Service) -> Knowledge:
-    """Return a view of the knowledge base scoped to the caller's role."""
-    return await service.for_role(caller.role)
+    """Return a view of the knowledge base scoped to the caller's role(s)."""
+    return await service.for_roles(caller.roles)
 
 
 ScopedKnowledge = Annotated[Knowledge, Depends(scoped_knowledge)]
 
 
 async def admin(caller: Caller, service: Service) -> GatedAdministration:
-    """Return the administration facade scoped to the caller's role."""
-    return await service.administer(caller.role)
+    """Return the administration facade scoped to the caller's role(s)."""
+    return await service.administer_for(caller.roles)
 
 
 Admin = Annotated[GatedAdministration, Depends(admin)]
@@ -160,9 +160,9 @@ OperatorDep = Annotated[OperatorClient, Depends(operator_client)]
 TheFeed = Annotated[Feed, Depends(shared(Feed))]
 
 
-def log_watcher(caller: Caller, scopes: Held, feed: TheFeed) -> OperatorClient | RoleClient:
-    """Return a log-watching handle for the caller's role and current scopes."""
-    return feed.runtime.watching(caller.role, scopes)
+def log_watcher(caller: Caller, scopes: Held, feed: TheFeed) -> OperatorClient | RoleClient | MultiRoleWatcher:
+    """Return a log-watching handle for the caller's role(s) and current scopes."""
+    return feed.runtime.watching_roles(caller.roles, scopes)
 
 
-Watcher = Annotated[OperatorClient | RoleClient, Depends(log_watcher)]
+Watcher = Annotated[OperatorClient | RoleClient | MultiRoleWatcher, Depends(log_watcher)]

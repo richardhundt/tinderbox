@@ -239,3 +239,39 @@ async def test_service_8_the_operators_commands(tmp_path: Path, document: Any, c
         await service.administration.load(document)
         token = await service.token("desk-agent", key)
         assert (await service.claims(token.text)).role == "Refund/support"
+
+
+async def test_service_cli_password_and_password_stdin(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """``add`` and ``rekey`` accept ``--password-stdin`` and ``--password`` without printing the chosen password."""
+    import asyncio
+    import io
+
+    where = str(tmp_path / "pw-service")
+    (tmp_path / "ontology.json").write_text(json.dumps(SHOP))
+    assert await asyncio.to_thread(main, ["create", where, "--ontology", str(tmp_path / "ontology.json")]) == 0
+
+    # Add with --password-stdin: nothing echoed to stdout.
+    monkeypatch.setattr("sys.stdin", io.StringIO("my-chosen-secret\n"))
+    assert await asyncio.to_thread(main, ["add", where, "alice", "--password-stdin"]) == 0
+    assert capsys.readouterr().out == ""
+    assert await asyncio.to_thread(main, ["bind", where, "alice", "operator"]) == 0
+
+    with KnowledgeService.open(where) as service:
+        tok = await service.token("alice", "my-chosen-secret")
+        assert (await service.claims(tok.text)).role == "operator"
+
+    # Rekey with --password (interactive getpass prompt): confirms match and does not echo.
+    answers = iter(["new-secret-pw", "new-secret-pw"])
+    monkeypatch.setattr("getpass.getpass", lambda _prompt="": next(answers))
+    assert await asyncio.to_thread(main, ["rekey", where, "alice", "--password"]) == 0
+    assert capsys.readouterr().out == ""
+
+    with KnowledgeService.open(where) as service:
+        tok2 = await service.token("alice", "new-secret-pw")
+        assert (await service.claims(tok2.text)).role == "operator"
+
+    # Mismatched --password confirmation fails cleanly.
+    mismatch = iter(["one", "two"])
+    monkeypatch.setattr("getpass.getpass", lambda _prompt="": next(mismatch))
+    assert await asyncio.to_thread(main, ["rekey", where, "alice", "--password"]) == 1
+    assert "passwords do not match" in capsys.readouterr().err

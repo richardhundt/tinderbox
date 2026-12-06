@@ -362,3 +362,12 @@ async def test_session_switch_changes_active_role_without_key_and_preserves_expi
         cross = await client.patch("/session", json={"role": "Refund/finance"}, headers={"Origin": "https://evil.example"})
         assert cross.status_code == 403 and cross.json()["error"] == "CrossSiteRequestError"
         assert (await client.get("/me")).json()["role"] == "Refund/support"
+
+        # Switching into and signing in with scope="*" (all bound roles) works over cookies too.
+        all_roles = await client.patch("/session", json={"role": "*"})
+        assert all_roles.status_code == 200 and all_roles.json()["role"] == "*"
+        assert (await client.get("/me")).json()["role"] == "*"
+        assert (await client.get("/parked")).status_code == 200
+        signed_all = await signed_in(client, keys, "alice", scope="*")
+        assert signed_all.json()["role"] == "*"
+        assert (await client.get("/me")).json()["role"] == "*"

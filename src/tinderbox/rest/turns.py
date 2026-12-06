@@ -14,9 +14,10 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, JsonValue
 
 from tinderbox.host import Turn
-from tinderbox.rest.deps import Caller, OperatorDep, RoleDep
+from tinderbox.identity import ALL_ROLES
+from tinderbox.rest.deps import Caller, OperatorDep, TheRuntime
 from tinderbox.rest.errors import ResourceNotFoundError
-from tinderbox.runtime import RoleClient
+from tinderbox.runtime import RoleClient, Runtime, UnauthorizedRoleError
 
 router = APIRouter(tags=["turns"])
 
@@ -116,39 +117,103 @@ def parse_json_object(text: str | None, param_name: str) -> dict[str, Any] | Non
     return parsed
 
 
+def _resolve_role_client(runtime: Runtime, caller: Caller, requested: str | None) -> RoleClient:
+    if requested is not None:
+        if requested not in caller.roles:
+            raise PermissionError(f"caller '{caller.principal}' is not authorized to act as '{requested}'")
+        return runtime.acting(requested)
+    if caller.role == ALL_ROLES:
+        raise ValueError("specify '?role=<Protocol/role>' when using an all-roles session")
+    return runtime.acting(caller.role)
+
+
+def _sender_role_of(runtime: Runtime, transaction: dict[str, Any]) -> str:
+    protocol_hash = transaction.get("protocol")
+    message_name = transaction.get("message")
+    if not isinstance(protocol_hash, str) or not isinstance(message_name, str):
+        raise ValueError("transaction must include 'protocol' and 'message'")
+    for proto_name, proto in runtime.protocols.items():
+        if proto.content_hash == protocol_hash:
+            for msg in proto.messages:
+                if msg.name == message_name:
+                    return f"{proto_name}/{msg.sender}"
+            raise ValueError(f"'{message_name}' is not a message of protocol '{proto_name}'")
+    raise ValueError(f"unknown protocol '{protocol_hash}'")
+
+
 @router.get("/turns")
-async def turns(role: RoleDep, limit: Annotated[int, Query(ge=1, le=500, description="How many turns at most.")] = 50) -> list[TurnResponse]:
-    """List actionable turns for the caller's role across active enactments,
-    ordered by oldest enactment first."""
-    return [to_turn_response(role, turn) for turn in role.turns(limit)]
+async def turns(
+    caller: Caller,
+    runtime: TheRuntime,
+    limit: Annotated[int, Query(ge=1, le=500, description="How many turns at most.")] = 50,
+    role: Annotated[str | None, Query(description="Optional single role filter when using an all-roles session.")] = None,
+) -> list[TurnResponse]:
+    """List actionable turns for the caller's active role(s) across active
+    enactments, ordered by oldest enactment first."""
+    if role is not None or caller.role != ALL_ROLES:
+        client = _resolve_role_client(runtime, caller, role)
+        return [to_turn_response(client, turn) for turn in client.turns(limit)]
+    collected: list[TurnResponse] = []
+    matched = 0
+    for bound in caller.roles:
+        try:
+            client = runtime.acting(bound)
+        except UnauthorizedRoleError:
+            continue
+        matched += 1
+        for turn in client.turns(limit):
+            collected.append(to_turn_response(client, turn))
+            if len(collected) >= limit:
+                return collected
+    if matched == 0:
+        raise UnauthorizedRoleError(f"none of {list(caller.roles)} is a role of a protocol here, so nobody acts as it")
+    return collected
 
 
 @router.get("/opening")
-async def opening(role: RoleDep, seed: Annotated[str | None, Query(description="The seed of the enactment, a JSON object, for a protocol with external parameters.")] = None) -> TurnResponse:
+async def opening(
+    caller: Caller,
+    runtime: TheRuntime,
+    seed: Annotated[str | None, Query(description="The seed of the enactment, a JSON object, for a protocol with external parameters.")] = None,
+    role: Annotated[str | None, Query(description="Protocol role to open an enactment as (required for an all-roles session).")] = None,
+) -> TurnResponse:
     """Return the opening turn allowing the caller's role to start a new
     enactment."""
-    turn = role.opening(parse_json_object(seed, "a seed"))
+    client = _resolve_role_client(runtime, caller, role)
+    turn = client.opening(parse_json_object(seed, "a seed"))
     if turn is None:
-        raise ResourceNotFoundError(f"'{role.name}' can begin no enactment")
-    return to_turn_response(role, turn)
+        raise ResourceNotFoundError(f"'{client.name}' can begin no enactment")
+    return to_turn_response(client, turn)
 
 
 @router.get("/record")
-async def record(role: RoleDep, keys: Annotated[str, Query(description='The enactment: a JSON object of its entry keys, such as `{"returnId": "R-1"}`.')]) -> dict[str, JsonValue]:
+async def record(
+    caller: Caller,
+    runtime: TheRuntime,
+    keys: Annotated[str, Query(description='The enactment: a JSON object of its entry keys, such as `{"returnId": "R-1"}`.')],
+    role: Annotated[str | None, Query(description="Protocol role whose record to read (required for an all-roles session).")] = None,
+) -> dict[str, JsonValue]:
     """Return the message record of the caller's role for a specific enactment."""
-    found: Any = role.record(parse_json_object(keys, "the keys of an enactment") or {})
+    client = _resolve_role_client(runtime, caller, role)
+    found: Any = client.record(parse_json_object(keys, "the keys of an enactment") or {})
     if found is None:
-        raise ResourceNotFoundError(f"'{role.name}' has no record of {keys}")
+        raise ResourceNotFoundError(f"'{client.name}' has no record of {keys}")
     return found
 
 
 @router.post("/messages", status_code=201, responses={200: {"model": SendResponse}, 409: {"model": SendResponse}, 422: {"model": SendResponse}})
-async def send(message: Message, caller: Caller, role: RoleDep, response: Response) -> SendResponse:
-    """Submit a filled message template as the caller's role. HTTP status
-    reflects the engine outcome: 201 if accepted, 200 for an idempotent
-    duplicate, 409 for a state conflict or refusal, and 422 if malformed or
-    invalid for the role."""
-    sent: Any = role.submit(message.transaction, by=caller.principal, seed=message.seed)
+async def send(message: Message, caller: Caller, runtime: TheRuntime, response: Response) -> SendResponse:
+    """Submit a filled message template. For single-role tokens, submits as the
+    token's role; for all-roles (``*``) tokens, resolves the declared sender
+    role of the message and verifies it is bound to the caller."""
+    if caller.role == ALL_ROLES:
+        sender = _sender_role_of(runtime, message.transaction)
+        if sender not in caller.roles:
+            raise PermissionError(f"caller '{caller.principal}' is not authorized to send as '{sender}'")
+        client = runtime.acting(sender)
+    else:
+        client = runtime.acting(caller.role)
+    sent: Any = client.submit(message.transaction, by=caller.principal, seed=message.seed)
     response.status_code = STATUS[sent["outcome"]["outcome"]]
     return SendResponse(outcome=sent["outcome"], offset=sent["offset"], delivery=sent["delivery"])
 

@@ -32,6 +32,7 @@ Layer boundary: standalone component. Imports PyJWT and pwdlib and no other
 
 from tinderbox.identity.identity import (
     ALGORITHM,
+    ALL_ROLES,
     LIFETIME,
     PRINCIPALS,
     SECRET,
@@ -52,7 +53,7 @@ from tinderbox.identity.sqlite import InvalidPrincipalStoreError, SqlitePrincipa
 from tinderbox.identity.store import PrincipalStore
 
 __all__ = [
-    "ALGORITHM", "AuthenticationError", "Claims", "Identity", "InvalidCredentialsError", "InvalidPrincipalStoreError", "InvalidTokenError", "LIFETIME",
+    "ALGORITHM", "ALL_ROLES", "AuthenticationError", "Claims", "Identity", "InvalidCredentialsError", "InvalidPrincipalStoreError", "InvalidTokenError", "LIFETIME",
     "PRINCIPALS", "Principal", "PrincipalExistsError", "PrincipalStore", "RoleNotBoundError", "RoleRequiredError", "SECRET", "SqlitePrincipalStore",
     "Token", "Tokens", "UnknownPrincipalError",
 ]

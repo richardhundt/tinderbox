@@ -134,6 +134,17 @@ class RoleClient:
         return isinstance(message, Mapping) and message.get("protocol") == self.protocol.content_hash
 
 
+class MultiRoleWatcher:
+    """Log-watching facade exposing the union of entries visible to multiple protocol roles."""
+
+    def __init__(self, clients: tuple[RoleClient, ...]) -> None:
+        self.clients = clients
+
+    def can_see(self, entry: Entry) -> bool:
+        """Return whether any bound role may see log entry `entry`."""
+        return any(client.can_see(entry) for client in self.clients)
+
+
 class OperatorClient:
     """Scope-checked operator facade over a `Runtime`.
 

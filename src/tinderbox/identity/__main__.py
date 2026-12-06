@@ -18,6 +18,7 @@ knowledge service store principals in the service directory and use
 from __future__ import annotations
 
 import asyncio
+import getpass
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -36,6 +37,27 @@ app = typer.Typer(help="The principals of an identity in a directory.", no_args_
 Directory = Annotated[Path, typer.Argument(help="The directory of the identity.")]
 Name = Annotated[str, typer.Argument(help="The name of the principal.")]
 Role = Annotated[str, typer.Argument(help="The role, by the name of its protocol: Refund/support.")]
+PasswordOpt = Annotated[bool, typer.Option("--password", help="Prompt interactively for a chosen password instead of generating a random key.")]
+PasswordStdinOpt = Annotated[bool, typer.Option("--password-stdin", help="Read a chosen password from standard input instead of generating a random key.")]
+
+
+def _read_chosen_key(password: bool, password_stdin: bool) -> str | None:
+    if password and password_stdin:
+        raise ValueError("use either --password or --password-stdin, not both")
+    if password:
+        first = getpass.getpass("Password: ")
+        second = getpass.getpass("Confirm password: ")
+        if first != second:
+            raise ValueError("passwords do not match")
+        if not first:
+            raise ValueError("a password cannot be empty")
+        return first
+    if password_stdin:
+        raw = sys.stdin.readline().rstrip("\r\n")
+        if not raw:
+            raise ValueError("a password cannot be empty")
+        return raw
+    return None
 
 
 def _run_with_identity[T](directory: Path, action: Callable[[Identity], Awaitable[T]]) -> T:
@@ -55,15 +77,21 @@ def create(directory: Directory) -> None:
 
 
 @app.command()
-def add(directory: Directory, name: Name) -> None:
-    """Add a principal and print its key (shown once)."""
-    print(_run_with_identity(directory, lambda identity: identity.add(name)))
+def add(directory: Directory, name: Name, password: PasswordOpt = False, password_stdin: PasswordStdinOpt = False) -> None:
+    """Add a principal with a generated key (printed once) or a chosen password."""
+    chosen = _read_chosen_key(password, password_stdin)
+    key = _run_with_identity(directory, lambda identity: identity.add(name, chosen))
+    if chosen is None:
+        print(key)
 
 
 @app.command()
-def rekey(directory: Directory, name: Name) -> None:
-    """Rotate a principal's key and print the new key (shown once)."""
-    print(_run_with_identity(directory, lambda identity: identity.rekey(name)))
+def rekey(directory: Directory, name: Name, password: PasswordOpt = False, password_stdin: PasswordStdinOpt = False) -> None:
+    """Rotate a principal's key (printed once) or set a chosen password."""
+    chosen = _read_chosen_key(password, password_stdin)
+    key = _run_with_identity(directory, lambda identity: identity.rekey(name, chosen))
+    if chosen is None:
+        print(key)
 
 
 @app.command()

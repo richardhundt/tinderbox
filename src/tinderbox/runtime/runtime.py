@@ -34,7 +34,7 @@ from tinderbox.host import Actor, Dispatcher, DispatchResult, Fault, Host, Parke
 from firebox import Events, Told
 from tinderbox.log import Log
 from tinderbox.gate import READ, Scopes
-from tinderbox.runtime.acting import LOG, OperatorClient, RoleClient, UnauthorizedRoleError
+from tinderbox.runtime.acting import LOG, MultiRoleWatcher, OperatorClient, RoleClient, UnauthorizedRoleError
 from tinderbox.runtime.consuming import Consumer, DuplicateConsumerError, UnknownConsumerError
 from tinderbox.runtime.signals import AgentEvent, DispatchFinished, Dispatching, TurnParked
 from tinderbox.trajectory import TurnName
@@ -288,6 +288,24 @@ class Runtime:
         if scopes.allows(READ, LOG):
             return OperatorClient(self, scopes)
         return self.acting(role)
+
+    def watching_roles(self, roles: Iterable[str], scopes: Scopes) -> OperatorClient | RoleClient | MultiRoleWatcher:
+        """Return a log-watching facade for a caller holding one or more `roles`.
+
+        If `scopes` grants `runtime.log:read`, returns `OperatorClient`. Otherwise
+        returns a watcher admitting entries visible to any protocol role in `roles`.
+        """
+        if scopes.allows(READ, LOG):
+            return OperatorClient(self, scopes)
+        role_list = tuple(roles)
+        clients = tuple(self.acting(role) for role in role_list if role in self._roles)
+        if len(clients) == 1:
+            return clients[0]
+        if len(clients) > 1:
+            return MultiRoleWatcher(clients)
+        if len(role_list) == 1:
+            return self.acting(role_list[0])
+        raise UnauthorizedRoleError(f"none of {list(role_list)} is a role of a protocol here, so nobody acts as it")
 
     # -- actor assignment --------------------------------------------------------------
 

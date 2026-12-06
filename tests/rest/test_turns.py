@@ -365,3 +365,72 @@ async def test_turn_7_an_enactment_with_a_seed_is_begun_with_it(tmp_path: Path, 
             assert sent.status_code == 201 and log.read(0, 1)[0].value["seed"] == {"budget": "100.00", "orderId": "O-1"}
             record = await client.get("/record", headers=eve, params={"keys": json.dumps({"orderId": "O-1"})})
             assert record.status_code == 200 and record.json()["seed"] == {"budget": "100.00", "orderId": "O-1"}
+
+
+async def test_wildcard_all_roles_session_unions_scopes_and_preserves_sender_role(tmp_path: Path, keys: dict[str, str]) -> None:
+    """A ``scope="*"`` token holds the union of scopes explicitly granted to the
+    principal's bound roles (never inventing ungranted scopes), aggregates turns
+    across bound protocol roles, and resolves the exact declared sender role on
+    ``POST /messages`` while rejecting messages for unbound roles."""
+    async with serving(tmp_path, keys) as (kernel, client, headers):
+        identity, log = kernel.get(Identity), kernel.get(Log)
+        # alice is bound to Refund/support and Refund/finance (NOT Refund/customer, NOT operator).
+        signed = await client.post("/token", data={"username": "alice", "password": keys["alice"], "scope": "*"})
+        assert signed.status_code == 200 and signed.json()["role"] == "*"
+        alice_all = {"Authorization": f"Bearer {signed.json()['access_token']}"}
+
+        # Union of scopes: Refund/finance holds runtime.parked:read (so GET /parked succeeds),
+        # but neither role holds runtime.parked:write (so POST /parked/release is STILL 403!).
+        assert (await client.get("/parked", headers=alice_all)).status_code == 200
+        assert (await client.post("/parked/release", headers=alice_all, json={"role": "Refund/carrier", "keys": R1})).status_code == 403
+
+        # Unbinding Refund/finance revokes runtime.parked:read immediately on the next request.
+        await identity.unbind("alice", "Refund/finance")
+        assert (await client.get("/parked", headers=alice_all)).status_code == 403
+        await identity.bind("alice", "Refund/finance")
+
+        # GET /opening requires ?role= for "*" and refuses unbound roles with 403.
+        assert (await client.get("/opening", headers=alice_all)).status_code == 422
+        assert (await client.get("/opening", headers=alice_all, params={"role": "Refund/customer"})).status_code == 403
+
+        # Bind alice to Refund/customer too: now she can open as customer AND approve as support with ZERO switching.
+        await identity.bind("alice", "Refund/customer")
+        opened = await client.get("/opening", headers=alice_all, params={"role": "Refund/customer"})
+        assert opened.status_code == 200 and opened.json()["role"] == "Refund/customer"
+        req = filled(opened.json(), "RequestReturn", request(99))
+        sent_req = await client.post("/messages", headers=alice_all, json={"transaction": req})
+        assert sent_req.status_code == 201, sent_req.text
+
+        # GET /turns aggregates turns across alice's bound roles (Refund/support now has R-99!).
+        all_turns = (await client.get("/turns", headers=alice_all)).json()
+        support_turn = next(t for t in all_turns if t["role"] == "Refund/support" and t["keys"] == {"returnId": "R-99"})
+        approve = filled(support_turn, "Approve", {"decision": "approved", "label": "DHL-R-99"})
+        sent_app = await client.post("/messages", headers=alice_all, json={"transaction": approve})
+        assert sent_app.status_code == 201, sent_app.text
+
+        # Verify the Flint log recorded exact protocol sender roles + by="alice".
+        entries = [e.value for e in log.read(0, 50) if e.value.get("kind") == "sent"]
+        by_msg = {e["message"]["message"]: (e["role"], e["envelope"]["by"]) for e in entries}
+        assert by_msg["RequestReturn"] == ("customer", "alice")
+        assert by_msg["Approve"] == ("support", "alice")
+
+        # Bind alice to operator too (mix of non-protocol + protocol roles, like a superuser):
+        # GET /turns skips non-protocol roles cleanly instead of raising UnauthorizedRoleError.
+        await identity.bind("alice", "operator")
+        mixed_turns = await client.get("/turns", headers=alice_all)
+        assert mixed_turns.status_code == 200
+        # And Runtime.watching_roles works for both operator+roles (full log) and multi-protocol-roles (union).
+        runtime = kernel.get(Runtime)
+        from tinderbox.gate import Gate
+        gate = kernel.get(Gate)
+        op_watcher = runtime.watching_roles(("operator", "Refund/support"), await gate.effective_scopes_for(("operator", "Refund/support")))
+        assert all(op_watcher.can_see(e) for e in log.read(0, 50))
+        multi_watcher = runtime.watching_roles(("Refund/support", "Refund/customer"), await gate.effective_scopes_for(("Refund/support", "Refund/customer")))
+        seen_roles = {e.value.get("role") for e in log.read(0, 50) if multi_watcher.can_see(e)}
+        assert seen_roles == {"customer", "support"}
+        await identity.unbind("alice", "operator")
+
+        # Unbind Refund/customer: attempting to submit a customer message now fails with 403!
+        await identity.unbind("alice", "Refund/customer")
+        req2 = filled(opened.json(), "RequestReturn", request(100))
+        assert (await client.post("/messages", headers=alice_all, json={"transaction": req2})).status_code == 403

@@ -13,6 +13,7 @@ deployment directory implies operator authority.
 from __future__ import annotations
 
 import asyncio
+import getpass
 import json
 import sys
 from collections.abc import Awaitable, Callable, Sequence
@@ -117,15 +118,50 @@ def stale(directory: Directory) -> None:
 
 
 @app.command()
-def add(directory: Directory, name: Name) -> None:
-    """Add a principal and print its key (shown once)."""
-    print(_run_with_service(directory, lambda admin: admin.add(name)))
+def add(
+    directory: Directory,
+    name: Name,
+    password: Annotated[bool, typer.Option("--password", help="Prompt interactively for a chosen password instead of generating a random key.")] = False,
+    password_stdin: Annotated[bool, typer.Option("--password-stdin", help="Read a chosen password from standard input instead of generating a random key.")] = False,
+) -> None:
+    """Add a principal with a generated key (printed once) or a chosen password."""
+    chosen = _read_chosen_key(password, password_stdin)
+    key = _run_with_service(directory, lambda admin: admin.add(name, chosen))
+    if chosen is None:
+        print(key)
 
 
 @app.command()
-def rekey(directory: Directory, name: Name) -> None:
-    """Rotate a principal's key and print the new key (shown once)."""
-    print(_run_with_service(directory, lambda admin: admin.rekey(name)))
+def rekey(
+    directory: Directory,
+    name: Name,
+    password: Annotated[bool, typer.Option("--password", help="Prompt interactively for a chosen password instead of generating a random key.")] = False,
+    password_stdin: Annotated[bool, typer.Option("--password-stdin", help="Read a chosen password from standard input instead of generating a random key.")] = False,
+) -> None:
+    """Rotate a principal's key (printed once) or set a chosen password."""
+    chosen = _read_chosen_key(password, password_stdin)
+    key = _run_with_service(directory, lambda admin: admin.rekey(name, chosen))
+    if chosen is None:
+        print(key)
+
+
+def _read_chosen_key(password: bool, password_stdin: bool) -> str | None:
+    if password and password_stdin:
+        raise ValueError("use either --password or --password-stdin, not both")
+    if password:
+        first = getpass.getpass("Password: ")
+        second = getpass.getpass("Confirm password: ")
+        if first != second:
+            raise ValueError("passwords do not match")
+        if not first:
+            raise ValueError("a password cannot be empty")
+        return first
+    if password_stdin:
+        raw = sys.stdin.readline().rstrip("\r\n")
+        if not raw:
+            raise ValueError("a password cannot be empty")
+        return raw
+    return None
 
 
 @app.command()

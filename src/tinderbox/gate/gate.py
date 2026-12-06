@@ -234,6 +234,13 @@ class Gate:
         except UnknownRoleError:
             return Scopes()
 
+    async def effective_scopes_for(self, roles: Iterable[str]) -> Scopes:
+        """Return the union of `effective_scopes` across every role in `roles`."""
+        combined: list[Scope] = []
+        for role in roles:
+            combined.extend(await self.effective_scopes(role))
+        return Scopes(combined)
+
     async def grants(self) -> dict[str, Scopes]:
         """Return a mapping of every role with at least one grant to its `Scopes`."""
         found: dict[str, list[str]] = {}
