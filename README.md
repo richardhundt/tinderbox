@@ -1,6 +1,6 @@
 # Tinderbox
 
-A modular Python runtime stack for running [flint-lang](../flint-lang/README.md) multi-agent protocols in production.
+A modular Python runtime stack for running [flint-lang](https://git.lab.verilon.ai/verilon/flint-lang) multi-agent protocols in production.
 
 Tinderbox turns pure `flint-lang` protocol definitions into working applications without heavyweight platform infrastructure:
 
