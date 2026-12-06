@@ -16,7 +16,7 @@ from flint.engine import Engine
 from flint.model.protocol import Protocol
 
 import tinderbox.host.host as host_module
-from tinderbox.host import Dispatcher, Host, Mark, MemoryState, Row, SqliteState, StateMismatchError, StateStore
+from tinderbox.host import Dispatcher, Host, Mark, MemoryState, Row, SqliteState, StateMismatchError, StateStore, record_values, template_values, turn_values
 from tinderbox.log import Entry, SqliteLog
 
 ROLES = ("customer", "support", "carrier", "payments", "finance")
@@ -407,3 +407,86 @@ async def test_host_24_a_host_reads_the_rows_that_it_is_asked_about_and_a_row_sa
     assert state.calls["rows"] == 0 and state.calls["get"] == 0 and state.calls["open_rows"] == len(ROLES) and state.calls["parked"] == 1
     with SqliteLog.create(tmp_path / "empty.sqlite") as empty, pytest.raises(ValueError, match="does not take the role 'support'"):
         Dispatcher(Host(empty, roles(refund, ["customer"])), empty, [(refund, "support", lambda turn: None)])
+
+
+async def test_host_23_additive_new_protocol_preserves_state_while_existing_protocol_change_is_refused(
+    tmp_path: Path, refund: Protocol, order: Protocol, desk: ModuleType
+) -> None:
+    """Adding strictly new protocols to an existing StateStore succeeds,
+    preserves existing rows, and updates Mark.roles atomically. Adding a role
+    to an already-stored protocol, removing a protocol, or opening against a
+    truncated log still raises StateMismatchError."""
+    with SqliteLog.create(tmp_path / "live.sqlite") as log, SqliteState.create(tmp_path / "live.state") as state:
+        host1 = Host(log, roles(refund), state)
+        desk.begin(host1, refund, 2)
+        await to_the_end(host1, log, refund, desk)
+        before_rows = whole(state, refund)
+        before_offset = log.end()
+
+        # Adding a strictly new protocol (`order`) preserves existing refund rows and updates mark.roles.
+        order_roles = [(order, r.name) for r in order.roles]
+        host2 = Host(log, roles(refund) + order_roles, state)
+        assert whole(state, refund) == before_rows
+        mark = state.mark()
+        assert mark is not None and mark.offset == before_offset
+        assert [order.content_hash, order.roles[0].name] in json.loads(mark.roles)
+
+        # New protocol is immediately usable alongside preserved enactments.
+        order_seed = {"orderId": "O-1", "budget": "50.00"}
+        opening = host2.opening(order.content_hash, "buyer", seed=order_seed)
+        assert opening is not None
+        assert len(host2.records(refund.content_hash, "support")) == 2
+
+        # Subsequent restart with the extended role set matches directly.
+        host3 = Host(log, roles(refund) + order_roles, state)
+        assert whole(state, refund) == before_rows
+        assert host3.opening(order.content_hash, "buyer", seed=order_seed) is not None
+
+        # Removing a protocol is still refused.
+        with pytest.raises(StateMismatchError, match="takes other roles"):
+            Host(log, roles(refund), state)
+
+        # Additive new protocol against a truncated log is still refused without mutating state.
+        with SqliteLog.create(tmp_path / "short.sqlite") as short:
+            for kept in log.read(0, 2):
+                short.append(kept.value)
+            with pytest.raises(StateMismatchError, match="log has lost entries"):
+                Host(short, roles(refund) + order_roles, state)
+
+    # Adding a role to a protocol that is ALREADY stored must still raise StateMismatchError
+    # because historical entries for that protocol may have skipped the added role.
+    with SqliteLog.create(tmp_path / "partial.sqlite") as log2, SqliteState.create(tmp_path / "partial.state") as state2:
+        host_partial = Host(log2, roles(refund, ["customer"]), state2)
+        desk.begin(host_partial, refund, 1)
+        with pytest.raises(StateMismatchError, match="takes other roles"):
+            Host(log2, roles(refund, ["customer", "support"]), state2)
+
+
+def test_turn_template_and_record_values_helpers(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
+    """``template_values``, ``record_values``, and ``turn_values`` expose both
+    ``@key`` and non-key ``in`` parameters uniformly."""
+    with SqliteLog.create(tmp_path / "helpers.sqlite") as log:
+        host = Host(log, roles(refund))
+        desk.begin(host, refund, 1)
+        [turn] = host.turns(refund.content_hash, "support")
+        template = turn["templates"][0]
+
+        # @key (`returnId`) is in template["keys"], not template["in"], yet template_values returns both.
+        assert "returnId" not in template["in"]
+        tvals = template_values(template)
+        assert tvals["returnId"] == "R-1"
+        assert "item" in tvals
+
+        rvals = record_values(turn["record"])
+        assert rvals["returnId"] == "R-1"
+        assert rvals["item"] == tvals["item"]
+
+        all_vals = turn_values(turn)
+        assert all_vals["returnId"] == "R-1"
+        assert all_vals["item"] == tvals["item"]
+
+        msg_vals = turn_values(turn, template["message"])
+        assert msg_vals == tvals
+
+        with pytest.raises(KeyError):
+            turn_values(turn, "NoSuchMessage")

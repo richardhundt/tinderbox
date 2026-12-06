@@ -56,6 +56,15 @@ class McpTools[C: McpConfig = McpConfig](Plugin[C]):
 
     needs = (Toolsets,)
 
+    def __init_subclass__(cls, **more: Any) -> None:
+        super().__init_subclass__(**more)
+        merged: list[type] = []
+        for base in reversed(cls.__mro__):
+            for service in base.__dict__.get("needs", ()):
+                if service not in merged:
+                    merged.append(service)
+        cls.needs = tuple(merged)
+
     async def mount(self, ctx: Context) -> None:
         toolset = self.toolset(ctx.root, self.env(ctx))
         # Validate and register roles first so an unknown role fails before starting the server.

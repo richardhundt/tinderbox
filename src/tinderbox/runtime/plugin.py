@@ -203,6 +203,15 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
 
     needs = (Runtime,)
 
+    def __init_subclass__(cls, **more: Any) -> None:
+        super().__init_subclass__(**more)
+        merged: list[type] = []
+        for base in reversed(cls.__mro__):
+            for service in base.__dict__.get("needs", ()):
+                if service not in merged:
+                    merged.append(service)
+        cls.needs = tuple(merged)
+
     async def mount(self, ctx: Context) -> None:
         runtime = ctx.get(Runtime)
         protocol, role = runtime.role(self.config.role)
@@ -408,6 +417,15 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
     """
 
     needs = (Runtime,)
+
+    def __init_subclass__(cls, **more: Any) -> None:
+        super().__init_subclass__(**more)
+        merged: list[type] = []
+        for base in reversed(cls.__mro__):
+            for service in base.__dict__.get("needs", ()):
+                if service not in merged:
+                    merged.append(service)
+        cls.needs = tuple(merged)
     provides = (Recorder,)
 
     async def mount(self, ctx: Context) -> None:

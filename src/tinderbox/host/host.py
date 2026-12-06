@@ -104,6 +104,47 @@ class Turn(TypedDict):
     record: Record
 
 
+def template_values(template: Template) -> dict[str, Any]:
+    """Return all bound inputs of *template*: ``template["keys"]`` merged with ``template["in"]``.
+
+    In ``flint-lang`` templates, ``@key`` parameters live in ``template["keys"]``
+    while non-key ``in`` parameters live in ``template["in"]``. This helper
+    exposes both in a single mapping so actors can read any input parameter
+    uniformly.
+    """
+    return {**template["keys"], **template["in"]}
+
+
+def record_values(record: Record) -> dict[str, Any]:
+    """Return every parameter bound in *record*, merging entry ``@key`` bindings
+    from ``record["entry"]`` with cell values from ``record["cells"]``."""
+    values: dict[str, Any] = dict(record["entry"])
+    for cell in record["cells"]:
+        values.update(cell["values"])
+    return values
+
+
+def turn_values(turn: Turn, message: str | None = None) -> dict[str, Any]:
+    """Return all bound parameter values available in *turn* (including ``@key`` parameters).
+
+    When *message* is given, returns ``template_values(template)`` for the
+    matching enabled template (raising ``KeyError`` if *message* is not among
+    ``turn["templates"]``). When *message* is ``None``, merges
+    ``record_values(turn["record"])`` with every enabled template's ``keys``
+    and ``in`` bindings.
+    """
+    if message is not None:
+        for template in turn["templates"]:
+            if template["message"] == message:
+                return template_values(template)
+        raise KeyError(message)
+    values = record_values(turn["record"])
+    for template in turn["templates"]:
+        values.update(template["keys"])
+        values.update(template["in"])
+    return values
+
+
 class UndeliveredMessage(TypedDict):
     """Local-to-local message rejected by its receiver's record on this host.
 
@@ -404,6 +445,13 @@ class Host:
     def _resume_from_mark(self) -> int:
         """Validate the stored mark against the log and roles, advance ``_next``, and return the delivery cursor.
 
+        Adding strictly new protocols to an existing state store is permitted:
+        because the previous host folded ``log[0 .. mark.offset - 1]`` and
+        rejected any protocol not in its role set, the log before ``mark.offset``
+        is guaranteed to contain no entries for newly added protocols. Removing
+        a role, swapping protocols, or adding a role to an already-present
+        protocol still raises ``StateMismatchError``.
+
         Returns:
             The log offset from which local sends may not yet have been offered
             to their receivers.
@@ -411,8 +459,16 @@ class Host:
         mark = self._state.mark()
         if mark is None:
             return 0
+        roles_extended = False
         if mark.roles != self._roles_json:
-            raise StateMismatchError("the state is of a host that takes other roles than this one")
+            stored = _parse_roles_json(mark.roles)
+            if stored is None or not stored.issubset(self._roles_set):
+                raise StateMismatchError("the state is of a host that takes other roles than this one")
+            stored_protocols = {protocol for protocol, _ in stored}
+            added_protocols = {protocol for protocol, _ in self._roles_set - stored}
+            if stored_protocols & added_protocols:
+                raise StateMismatchError("the state is of a host that takes other roles than this one")
+            roles_extended = True
         if mark.offset > 0:
             before = self._log.read(mark.offset - 1, 1)
             if len(before) == 0:
@@ -421,7 +477,7 @@ class Host:
                 raise StateMismatchError(f"the state is as of offset {mark.offset} of another log: the entry before that offset is not the one that the state has")
             self._last = before[0].value
         self._next = mark.offset
-        self._written_at = (mark.offset, mark.delivered)
+        self._written_at = None if roles_extended else (mark.offset, mark.delivered)
         return mark.delivered
 
     def _write(self) -> None:
@@ -622,9 +678,38 @@ class Host:
         return envelope
 
 
+def _parse_roles_json(raw: str) -> set[tuple[str, str]] | None:
+    """Parse canonical ``Mark.roles`` JSON into a set of ``(protocol_hash, role)`` pairs, or ``None`` if malformed."""
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    result: set[tuple[str, str]] = set()
+    for item in parsed:
+        if not isinstance(item, list) or len(item) != 2 or not isinstance(item[0], str) or not isinstance(item[1], str):
+            return None
+        result.add((item[0], item[1]))
+    return result
+
+
 def _digest(value: object) -> str:
     """Return the SHA-256 hex digest of a canonicalized entry value for state-to-log verification."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-__all__ = ["BATCH", "ConcurrentWriterError", "Host", "Log", "LogEntry", "ReceiveResult", "SubmitResult", "Turn", "UndeliveredMessage"]
+__all__ = [
+    "BATCH",
+    "ConcurrentWriterError",
+    "Host",
+    "Log",
+    "LogEntry",
+    "ReceiveResult",
+    "SubmitResult",
+    "Turn",
+    "UndeliveredMessage",
+    "record_values",
+    "template_values",
+    "turn_values",
+]

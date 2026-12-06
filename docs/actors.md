@@ -33,10 +33,13 @@ Both model-driven actors are built on Pydantic AI, and any actor may be an async
 
 **An actor receives its role's record alongside its templates.** flint-lang's driver passes a mapper its templates alone because flint-lang's record contains messages from every role. Tinderbox maintains a separate record per role containing only what that role sent or received, so passing the record shows the actor what its role has done without exposing messages it has not seen.
 
-A `Turn` is plain data: the host constructs it and `tinderbox.actors` consumes it without either package importing the other. The `tinderbox.actors` package exports helper functions for working with turns and parameter schemas:
+A `Turn` is plain data: the host constructs it and `tinderbox.actors` consumes it without either package importing the other. The `tinderbox.actors` package (and `tinderbox.host` for the three value helpers) exports helper functions for working with turns and parameter schemas:
 
 - `validate_turn(protocol, turn)` verifies that `turn` has the exact four `Turn` keys, matches `protocol.content_hash`, names a declared role of `protocol`, contains a non-empty `templates` list, and carries a mapping `record`.
 - `template_of(turn, message, keys)` looks up the template matching `message` and canonicalized `keys`, or returns `None`.
+- `template_values(template)` merges `template["keys"]` and `template["in"]` into one dictionary so callers can read `@key` parameters and non-key `in` parameters uniformly without remembering which sub-mapping holds a given input.
+- `record_values(record)` merges `record["entry"]` (`@key` bindings) with all `cell["values"]` in `record["cells"]`.
+- `turn_values(turn, message=None)` returns `template_values(template)` for a named enabled message (raising `KeyError` if absent), or merges `record_values(turn["record"])` with every enabled template's `keys` and `in` bindings when `message` is omitted.
 - `is_nullable(schema)` reports whether a flint-lang parameter JSON Schema allows `null`.
 - `describe_schema(schema)` formats a concise human- and model-readable type description from a parameter JSON Schema.
 

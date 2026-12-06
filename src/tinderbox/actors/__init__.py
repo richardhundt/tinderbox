@@ -37,7 +37,7 @@ from tinderbox.actors.form import form, transaction
 from tinderbox.actors.observing import REFUSED, AgUi, Observe
 from tinderbox.actors.model import PERMANENT, TRANSIENT, LowConfidenceError, ModelActor, NoMessageError, Offer, Supply, TurnContext, UndecidedError
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, describe_schema, is_nullable, template_of, validate_turn
+from tinderbox.actors.turns import Turn, describe_schema, is_nullable, record_values, template_of, template_values, turn_values, validate_turn
 
 __all__ = [
     "AgUi",
@@ -60,7 +60,10 @@ __all__ = [
     "describe_schema",
     "form",
     "is_nullable",
+    "record_values",
     "template_of",
+    "template_values",
     "transaction",
+    "turn_values",
     "validate_turn",
 ]

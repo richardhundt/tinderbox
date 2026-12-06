@@ -70,7 +70,7 @@ with runtime.assign("Refund/support", support), runtime.assign("Refund/carrier",
 
 | Phase | Behavior |
 |---|---|
-| `runtime` mounts | The host replays any log entries written since `state` was last updated (or the entire log for a fresh state). Downstream plugins can use `runtime.host` immediately. A state store that does not match this log and protocol set fails mount with `StateMismatchError`. |
+| `runtime` mounts | The host replays any log entries written since `state` was last updated (or the entire log for a fresh state). Downstream plugins can use `runtime.host` immediately. Adding strictly new protocols to an existing state file preserves stored rows and updates the mark; a state store whose log or existing protocol roles do not match fails mount with `StateMismatchError`. |
 | An actor plugin mounts | The plugin builds its actor and binds it to its role. An unknown role or a second actor for the same role fails the actor plugin's mount; under `--strict`, nothing starts. |
 | Tasks start | The dispatcher starts with the actors currently assigned. It first dispatches every role that already has an enabled message, then processes subsequent log entries as they arrive. |
 | An actor plugin mounts while running | The runtime registers the actor with the live dispatcher. The actor is immediately dispatched for every pending turn of its role. |
@@ -155,7 +155,7 @@ class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig subclass
         return RuleSet(protocol, self.config.rules)
 ```
 
-`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the unqualified role name within that protocol, and the return value is a `tinderbox.host.Actor`: a sync or async callable mapping a `Turn` to a transaction or `None`.
+`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the unqualified role name within that protocol, and the return value is a `tinderbox.host.Actor`: a sync or async callable mapping a `Turn` to a transaction or `None`. Subclasses that declare additional `needs = (MyService,)` automatically inherit `Runtime` (and any parent subclass `needs`) in MRO order.
 
 **Custom actors can declare additional dependencies and mount behavior.** A subclass widens `needs`, calls `await super().mount(ctx)` first to bind its role's actor, and then registers listeners or HTTP routes. For example, Kindling's `Workshop` needs `Runtime` and `RestApp`, resets a workspace in a `Dispatching` listener before another role runs, and exposes an HTTP route (Kindling note 031).
 

@@ -528,3 +528,27 @@ async def test_dispatching_listener_transient_error_is_retried_and_parked_under_
         broken = False
         assert runtime.release("Refund/support", {"returnId": "R-1"})
         await until(lambda: done(protocol, log) == ["R-1"])
+
+
+def test_role_actor_inherits_needs_across_subclasses() -> None:
+    """Subclasses of ``RoleActor`` declaring extra ``needs`` automatically retain
+    ``Runtime`` and any parent subclass ``needs`` without duplicates."""
+
+    class ServiceA:
+        pass
+
+    class ServiceB:
+        pass
+
+    class ParentActor(RoleActor[RoleConfig]):
+        needs = (ServiceA,)
+
+    class ChildActor(ParentActor):
+        needs = (ServiceB,)
+
+    class ExplicitActor(RoleActor[RoleConfig]):
+        needs = (Runtime, ServiceA)
+
+    assert ParentActor.needs == (Runtime, ServiceA)
+    assert ChildActor.needs == (Runtime, ServiceA, ServiceB)
+    assert ExplicitActor.needs == (Runtime, ServiceA)

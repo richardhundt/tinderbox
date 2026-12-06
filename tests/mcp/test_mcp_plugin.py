@@ -190,3 +190,29 @@ async def test_mcp_subclass_config_and_env_hook(tmp_path: Path) -> None:
         tag = await called(tools, context, "variable", name="NOTES_TAG")
         assert isinstance(data, ToolReturnPart) and data.content == "/from-service"
         assert isinstance(tag, ToolReturnPart) and tag.content == "v1"
+
+
+def test_mcp_tools_inherits_needs_across_subclasses() -> None:
+    """Subclasses of ``McpTools`` declaring extra ``needs`` automatically retain
+    ``Toolsets`` and any parent subclass ``needs`` without duplicates."""
+    from tinderbox.mcp import McpConfig, McpTools
+    from tinderbox.runtime import Toolsets
+
+    class ExtraA:
+        pass
+
+    class ExtraB:
+        pass
+
+    class ChildMcp(McpTools[McpConfig]):
+        needs = (ExtraA,)
+
+    class GrandChildMcp(ChildMcp):
+        needs = (ExtraB,)
+
+    class ExplicitMcp(McpTools[McpConfig]):
+        needs = (Toolsets, ExtraA)
+
+    assert ChildMcp.needs == (Toolsets, ExtraA)
+    assert GrandChildMcp.needs == (Toolsets, ExtraA, ExtraB)
+    assert ExplicitMcp.needs == (Toolsets, ExtraA)

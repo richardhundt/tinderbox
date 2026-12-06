@@ -58,6 +58,45 @@ def validate_turn(protocol: Protocol, turn: object) -> Turn:
     return turn  # type: ignore[return-value]  # All required Turn keys and types have been validated above.
 
 
+def template_values(template: Template) -> dict[str, Any]:
+    """Return all bound inputs of ``template``: ``template["keys"]`` merged with ``template["in"]``.
+
+    In ``flint-lang`` templates, ``@key`` parameters live in ``template["keys"]``
+    while non-key ``in`` parameters live in ``template["in"]``. This helper
+    exposes both uniformly.
+    """
+    return {**template["keys"], **template["in"]}
+
+
+def record_values(record: Record) -> dict[str, Any]:
+    """Return every parameter bound in ``record``, merging entry ``@key`` bindings
+    from ``record["entry"]`` with cell values from ``record["cells"]``."""
+    values: dict[str, Any] = dict(record["entry"])
+    for cell in record["cells"]:
+        values.update(cell["values"])
+    return values
+
+
+def turn_values(turn: Turn, message: str | None = None) -> dict[str, Any]:
+    """Return all bound parameter values available in ``turn`` (including ``@key`` parameters).
+
+    When ``message`` is given, returns ``template_values(template)`` for the
+    matching enabled template (raising ``KeyError`` if absent). When ``message``
+    is ``None``, merges ``record_values(turn["record"])`` with every enabled
+    template's ``keys`` and ``in`` bindings.
+    """
+    if message is not None:
+        for template in turn["templates"]:
+            if template["message"] == message:
+                return template_values(template)
+        raise KeyError(message)
+    values = record_values(turn["record"])
+    for template in turn["templates"]:
+        values.update(template["keys"])
+        values.update(template["in"])
+    return values
+
+
 def template_of(turn: Turn, message: object, keys: object) -> Template | None:
     """Return the template in ``turn`` matching ``message`` and ``keys``, or ``None``.
 

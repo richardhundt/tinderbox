@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from conftest import answer_turn, forms
@@ -13,7 +13,7 @@ from flint.adapters.schemas import Schemas
 from flint.engine import Engine
 from flint.model.protocol import Protocol
 
-from tinderbox.actors import describe_schema, form, template_of, transaction, validate_turn
+from tinderbox.actors import Turn, describe_schema, form, record_values, template_of, template_values, transaction, turn_values, validate_turn
 from tinderbox.host import Host
 from tinderbox.log import SqliteLog
 
@@ -164,3 +164,28 @@ def test_actor_6_the_message_and_the_keys_are_the_turns_and_text_is_escaped(shap
     assert json.loads(answer["hidden"]["keys"]) == {"id": 'a"><b>'}
     posted = {name: value for name, value in FILLED.items() if name != "keys"} | {"keys": answer["hidden"]["keys"]}
     assert transaction(shapes, odd, posted)["keys"] == {"id": 'a"><b>'}
+
+
+def test_actor_turn_template_and_record_values_helpers(shapes: Protocol) -> None:
+    """``template_values``, ``record_values``, and ``turn_values`` exported from
+    ``tinderbox.actors`` merge ``@key`` and ``in`` bindings uniformly."""
+    turn = cast(
+        Turn,
+        {
+            "protocol": shapes.content_hash,
+            "role": "b",
+            "templates": [{"protocol": shapes.content_hash, "message": "Answer", "keys": {"id": "S-1"}, "in": {"text": "hello"}, "supply": ["ok"]}],
+            "record": {
+                "protocol": shapes.content_hash,
+                "seed": {},
+                "entry": {"id": "S-1"},
+                "cells": [{"messages": ["Send"], "values": {"text": "hello"}}],
+            },
+        },
+    )
+    assert template_values(turn["templates"][0]) == {"id": "S-1", "text": "hello"}
+    assert record_values(turn["record"]) == {"id": "S-1", "text": "hello"}
+    assert turn_values(turn) == {"id": "S-1", "text": "hello"}
+    assert turn_values(turn, "Answer") == {"id": "S-1", "text": "hello"}
+    with pytest.raises(KeyError):
+        turn_values(turn, "Missing")
