@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import charter.document
+import charter.protocol
 from charter.model.protocol import Protocol
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
@@ -38,7 +38,7 @@ class QuickRuntime(ProtocolRuntime):
 
 
 def refund() -> Protocol:
-    return charter.document.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
+    return charter.protocol.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
 
 
 def deployment(directory: Path, **mcp: Any) -> list[Entry]:

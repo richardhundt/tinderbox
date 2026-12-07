@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tinderbox-runtime"
-version = "0.1.1"
+version = "0.2.0"
 requires-python = ">=3.13"
 description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for Charter protocols"
 readme = "README.md"
@@ -30,7 +30,7 @@ classifiers = [
 # (github.com/richardhundt/charter).
 dependencies = [
   "ag-ui-protocol>=1.0",
-  "charter-protocol>=0.1",
+  "charter-protocol>=0.2",
   "fastapi>=0.115",
   "firebox>=0.6",
   "jinja2>=3.1",

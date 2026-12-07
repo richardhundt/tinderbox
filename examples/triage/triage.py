@@ -25,10 +25,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import charter.document
+import charter.protocol
 import charter.verifier.verdict
 from charter.ail import Charters
-from charter.document import ProtocolDocument
+from charter.protocol import ProtocolDocument
 from charter.engine import Engine
 from charter.model.protocol import Protocol
 from pydantic_ai.models.decision import DecisionModelSettings
@@ -65,7 +65,7 @@ def protocol() -> Protocol:
     the loader refuses a protocol that no verdict shows safe."""
     document = ProtocolDocument.from_json(Charters().documents((HERE / "triage.charter").read_text(encoding="utf-8"))["Triage"])
     verdict: Any = charter.verifier.verdict.verdict(document.protocol, max_states=3000)
-    return charter.document.load(document.with_verdict(verdict).to_json())
+    return charter.protocol.load(document.with_verdict(verdict).to_json())
 
 
 def tell(parked: Parked) -> None:

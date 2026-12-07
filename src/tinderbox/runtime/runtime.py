@@ -22,10 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-import charter.document
+import charter.protocol
 from charter.ail import Charters
-from charter.document import Document, ProtocolDocument
-from charter.document.types import Verdict
+from charter.protocol import Document, ProtocolDocument
+from charter.protocol.types import Verdict
 from charter.model.protocol import Protocol
 from charter.verifier.verdict import verdict as compute_verdict
 
@@ -67,7 +67,7 @@ def load_protocol(path: str | Path) -> Protocol:
     charter's loader rejects any document without a verifier verdict proving
     the protocol safe.
     """
-    return charter.document.load(json.loads(Path(path).read_text(encoding="utf-8")))
+    return charter.protocol.load(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 BUDGET = 3000

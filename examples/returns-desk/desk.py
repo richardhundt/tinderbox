@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import charter.document
+import charter.protocol
 from charter.engine import Engine
 from charter.engine.types import Record, Template
 from charter.model.protocol import Protocol
@@ -40,7 +40,7 @@ ROLES = ("customer", "support", "carrier", "payments", "finance")
 def protocol() -> Protocol:
     """The protocol of the returns desk.  The loader refuses the document
     unless a verdict in it shows the protocol safe."""
-    return charter.document.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
+    return charter.protocol.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
 
 
 # -- the actors: one function for each role ---------------------------------------

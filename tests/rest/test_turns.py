@@ -19,7 +19,7 @@ import httpx
 import pytest
 import rest_data
 from charter.ail import Charters
-from charter.document import ProtocolDocument
+from charter.protocol import ProtocolDocument
 from rest_data import request
 
 from tinderbox.gate import Gate, SqliteGrantStore, UnknownNounError

@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 from charter.ail import Charters
-from charter.document import ProtocolDocument
+from charter.protocol import ProtocolDocument
 from charter.engine import Engine
 from charter.model.protocol import Protocol
 from pydantic_ai.exceptions import ModelAuthenticationError

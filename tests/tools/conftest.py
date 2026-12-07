@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-import charter.document
+import charter.protocol
 import pytest
 from charter.model.protocol import Protocol
 from tools_data import SHOP, support_turn
@@ -27,7 +27,7 @@ def document() -> Any:
 
 @pytest.fixture(scope="session")
 def refund(document: Any) -> Protocol:
-    return charter.document.load(document)
+    return charter.protocol.load(document)
 
 
 @pytest.fixture

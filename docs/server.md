@@ -117,7 +117,7 @@ Administrative operations are protected by component-owned nouns prefixed with t
 
 **Owned nouns require explicit grants.** Wildcards such as `*:write` match ontology entity types only and never grant dot-qualified owned nouns ([gate.md](gate.md), SCOPE-4). This prevents a role with write access to all entity types from escalating to grant itself administrative permissions. The runtime registers its own owned nouns in the same way: `runtime.log`, `runtime.parked`, and `runtime.consumers` ([runtime.md](runtime.md)).
 
-Loading a protocol uses charter's `charter.document.load`, which rejects documents lacking a verifier verdict proving the protocol safe.
+Loading a protocol uses charter's `charter.protocol.load`, which rejects documents lacking a verifier verdict proving the protocol safe.
 
 | Rule | Guarantee |
 |---|---|
@@ -341,7 +341,7 @@ With this configuration, `acme`'s `/turns` is served at `/acme/turns`, its token
 | **Capture entity IDs with `{id:path}`** (2026-12-04). | Entity IDs can be arbitrary strings (including protocol keys) and `%2F` decodes to `/` before routing. Trade-off: `/entities/Order/` addresses the empty ID rather than the list endpoint, and sub-resources such as `/entities/{type}/{id}/links` cannot live under an entity path. |
 | **Mount complete sub-applications with their own `Identity` rather than prefixing routers.** | Lets the mounting side choose the path while keeping child plugins path-agnostic and preserving per-tenant identity isolation. Trade-off: even a parent app that only mounts tenants must configure its own `Identity` and `Gate` (`IdentityPlugin`, `GatePlugin`). |
 | **Keep `python -m tinderbox.service` unauthenticated.** | Needed to bootstrap the initial principal; anyone with write access to the directory can already modify the stores directly. |
-| **Validate protocols via `charter.document.load` in `Administration.load()`.** | Enforces the founding requirement that only verifier-certified protocols are loaded, even though `Gate` itself only stores role names. |
+| **Validate protocols via `charter.protocol.load` in `Administration.load()`.** | Enforces the founding requirement that only verifier-certified protocols are loaded, even though `Gate` itself only stores role names. |
 | **Mirror `Administration` with a separate `GatedAdministration` class (like `GatedKnowledge`).** | Keeps all authorization enforcement in the service layer so alternative surfaces inherit identical rules. Trade-off: each administrative method is wrapped explicitly. |
 | **Return 403 (`RoleRemovedError`) for tokens whose role was forgotten while still decoding the token.** | Token verification confirms caller identity; the gate reflects that the role no longer exists. |
 | **Carry the target role in OAuth2's `scope` form field.** | Matches FastAPI's `OAuth2PasswordBearer` and OpenAPI UI expectations. Trade-off: reuses OAuth2's `scope` field for a role name rather than a list of permissions. |

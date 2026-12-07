@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from charter.ail import Charters
-from charter.document import ProtocolDocument
+from charter.protocol import ProtocolDocument
 from charter.model.protocol import Protocol
 
 from tinderbox.gate import Gate, SqliteGrantStore
