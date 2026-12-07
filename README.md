@@ -1,5 +1,10 @@
 # Tinderbox
 
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-d97706?logo=materialformkdocs&logoColor=white)](https://richardhundt.github.io/tinderbox/)
+[![PyPI](https://img.shields.io/pypi/v/tinderbox-runtime?logo=pypi&logoColor=white)](https://pypi.org/project/tinderbox-runtime/)
+[![Tests](https://github.com/richardhundt/tinderbox/actions/workflows/tests.yml/badge.svg)](https://github.com/richardhundt/tinderbox/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-16a34a)](LICENSE)
+
 A modular Python runtime stack for running [charter](https://github.com/richardhundt/charter) multi-agent protocols in production.
 
 Tinderbox turns pure `charter` protocol definitions into working applications without heavyweight platform infrastructure:
