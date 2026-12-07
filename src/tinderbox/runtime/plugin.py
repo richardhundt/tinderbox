@@ -35,6 +35,7 @@ order, after which the dispatcher starts with the registered actors.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ from typing import Any, ClassVar, Literal, cast
 
 import yaml
 from charter.model.protocol import Protocol
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.models import Model
 from pydantic_ai.models.decision import DecisionModel, DecisionModelSettings
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -53,7 +55,7 @@ from pydantic_ai.providers.system_one import SystemOneProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor, Prompts
+from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor, Prompts, TurnContext
 from tinderbox.host import Actor, MemoryState, RetryPolicy, SqliteState, StateStore
 from firebox import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
@@ -314,16 +316,23 @@ class AgentConfig(ModelRoleConfig):
     """Per-turn Pydantic AI `UsageLimits` (e.g., `request_limit`, `tool_calls_limit`)."""
     attempts: int = 3
     """Maximum decision-validation attempts allowed to the model per turn."""
+    capabilities: list[str] = []
+    """Optional dotted import paths (`module:name`) to Pydantic AI `AbstractCapability` instances or zero-arg factories wrapping model requests and tool calls."""
 
 
 class AgentRole(RoleActor[AgentConfig]):
     """Binds an LLM agent harness to act as the role.
 
-    On each turn, the agent receives the toolsets currently offered to its role.
+    On each turn, the agent receives the toolsets currently offered to its role
+    and emits an AG-UI ``CUSTOM`` ``harness`` event stamped with a canonical
+    ``harness_hash`` covering its prompts, brief, instructions, limits,
+    settings, configured capabilities, and offered toolset fingerprints.
 
     Subclass hooks:
         - `model()`: configure the backing LLM.
         - `prompts()`: load prompt templates.
+        - `capabilities()`: resolve configured Pydantic AI capabilities.
+        - `harness_metadata()`: build per-turn harness provenance metadata.
         - `kind`: class attribute selecting the `AgentActor` subclass.
     """
 
@@ -333,19 +342,65 @@ class AgentRole(RoleActor[AgentConfig]):
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
         toolsets = ctx.get(Toolsets)
+        prompts = self.prompts(ctx.root)
         return self.kind(
             protocol,
             self.model(),
             brief=config.brief,
             instructions=config.instructions,
-            prompts=self.prompts(ctx.root),
+            prompts=prompts,
             toolsets=lambda: toolsets.of(config.role),
             limits=config.limits,
             attempts=config.attempts,
             settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
-            capabilities=[RuntimeEventsCapability(ctx.events)],
+            capabilities=self.capabilities(ctx),
+            harness=lambda: self.harness_metadata(toolsets, prompts),
         )
+
+    def capabilities(self, ctx: Context) -> list[AbstractCapability[TurnContext]]:
+        """Return runtime capabilities plus any capabilities configured on `AgentConfig.capabilities`."""
+        resolved: list[AbstractCapability[TurnContext]] = [RuntimeEventsCapability(ctx.events)]
+        for path in self.config.capabilities:
+            target = member(path)
+            instance = target() if callable(target) and not isinstance(target, AbstractCapability) else target
+            if not isinstance(instance, AbstractCapability):
+                raise BadEntry(f"'{path}', a capability of '{self.config.role}', is not an AbstractCapability")
+            resolved.append(instance)
+        return resolved
+
+    def harness_metadata(self, toolsets: Toolsets, prompts: Prompts) -> dict[str, Any]:
+        """Compute canonical per-turn harness identity metadata including `harness_hash`."""
+        config = self.config
+        toolset_fps = toolsets.fingerprints(config.role)
+        spec: dict[str, Any] = {
+            "actor": f"{self.kind.__module__}:{self.kind.__qualname__}",
+            "role": config.role,
+            "model": config.model.name,
+            "brief": config.brief,
+            "instructions": dict(config.instructions),
+            "prompts": prompts.fingerprint(),
+            "limits": {
+                "request_limit": config.limits.request_limit,
+                "tool_calls_limit": config.limits.tool_calls_limit,
+                "input_tokens_limit": config.limits.input_tokens_limit,
+                "output_tokens_limit": config.limits.output_tokens_limit,
+                "total_tokens_limit": config.limits.total_tokens_limit,
+            },
+            "attempts": config.attempts,
+            "settings": dict(config.settings),
+            "capabilities": list(config.capabilities),
+            "toolsets": toolset_fps,
+        }
+        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return {
+            "harness_hash": f"sha256:{hashlib.sha256(canonical).hexdigest()}",
+            "role": config.role,
+            "model": config.model.name,
+            "prompts": spec["prompts"],
+            "capabilities": spec["capabilities"],
+            "toolsets": toolset_fps,
+        }
 
     def model(self) -> Model | str:
         """Return an OpenAI-compatible `OpenAIChatModel` for `url`, or a Pydantic AI `provider:model` string if `url` is unset."""

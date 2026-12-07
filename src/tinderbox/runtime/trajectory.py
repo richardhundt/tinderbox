@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from tinderbox.actors import HARNESS, USAGE
 from tinderbox.host import DispatchResult
 from firebox import Events
 from tinderbox.runtime.signals import AgentEvent, DispatchFinished
@@ -53,6 +54,8 @@ EARLIEST = "earliest"
 LATEST = "latest"
 
 RESULT = "TOOL_CALL_RESULT"
+CUSTOM = "CUSTOM"
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "requests", "tool_calls")
 
 
 class Recorder:
@@ -103,6 +106,8 @@ class Recorder:
         self._stopped = False
         # Signaled and replaced whenever an event is stored or the recorder stops.
         self._pulse = asyncio.Event()
+        # Per-open-run provenance and usage rolled up from CUSTOM "harness" / "usage" events.
+        self._meta: dict[str, dict[str, Any]] = {}
 
     # -- event listeners ---------------------------------------------------------------
 
@@ -121,8 +126,30 @@ class Recorder:
         turn = event.turn
         if not self.should_record(turn["protocol"], turn["role"]):
             return
-        self.store.add(self.runtime.turn_name(turn), self.truncate_event(event.event), at=self.clock())
+        name = self.runtime.turn_name(turn)
+        self._accumulate_meta(name.thread, event.event)
+        self.store.add(name, self.truncate_event(event.event), at=self.clock())
         self.wake()
+
+    def _accumulate_meta(self, thread: str, payload: Mapping[str, Any]) -> None:
+        """Roll up `harness_hash` and `usage` from AG-UI `CUSTOM` events for an active run."""
+        if payload.get("type") != CUSTOM:
+            return
+        event_name = payload.get("name")
+        value = payload.get("value")
+        if not isinstance(value, Mapping):
+            return
+        if event_name == HARNESS:
+            harness_hash = value.get("harness_hash")
+            if isinstance(harness_hash, str):
+                self._meta.setdefault(thread, {})["harness_hash"] = harness_hash
+        elif event_name == USAGE:
+            entry = self._meta.setdefault(thread, {})
+            totals: dict[str, int] = entry.setdefault("usage", {field: 0 for field in USAGE_FIELDS})
+            for field in USAGE_FIELDS:
+                count = value.get(field)
+                if isinstance(count, int) and not isinstance(count, bool):
+                    totals[field] += count
 
     def on_dispatch_finished(self, event: DispatchFinished) -> None:
         """Finalize the open run for a completed dispatch, then prune and wake followers.
@@ -133,7 +160,15 @@ class Recorder:
         result = event.result
         if not self.should_record(result["protocol"], result["role"]):
             return
-        if self.store.finish(TurnName(result["protocol"], result["role"], result["keys"]), self.build_outcome(result), at=self.clock()) is not None:
+        name = TurnName(result["protocol"], result["role"], result["keys"])
+        meta = self._meta.pop(name.thread, None)
+        outcome = self.build_outcome(result)
+        if meta:
+            if "harness_hash" in meta:
+                outcome.setdefault("harness_hash", meta["harness_hash"])
+            if "usage" in meta:
+                outcome.setdefault("usage", meta["usage"])
+        if self.store.finish(name, outcome, at=self.clock()) is not None:
             self.prune()
             self.wake()
 

@@ -14,6 +14,7 @@ available in templates.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -69,6 +70,14 @@ class Prompts:
     def render(self, name: str, context: TurnContext, **more: Any) -> str:
         """Render template ``name`` with ``context.variables()`` and any extra keyword variables."""
         return self.environment.get_template(f"{name}.jinja").render(**context.variables(), **more).strip()
+
+    def fingerprint(self) -> str:
+        """Return a canonical ``sha256:...`` digest over all resolved template sources."""
+        loader = self.environment.loader
+        assert loader is not None
+        sources = {name: loader.get_source(self.environment, f"{name}.jinja")[0] for name in self.NAMES}
+        raw = json.dumps(sources, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
     def instructions(self, context: TurnContext) -> str:
         """Render the system instructions (role, brief, and turn rules) sent with every request."""

@@ -122,6 +122,7 @@ class AgentActor(ModelActor):
         observe: Observe | None = None,
         events: AgUi | None = None,
         capabilities: Sequence[AbstractCapability[TurnContext]] = (),
+        harness: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         if attempts < 1:
             raise ValueError("the model answers the decision once or more")
@@ -133,6 +134,7 @@ class AgentActor(ModelActor):
         self.observe = observe
         self.events = events if events is not None else AgUi()
         self.capabilities = list(capabilities)
+        self._harness = harness
         self._own: list[AbstractToolset[TurnContext]] = [FunctionToolset(list(tools))] if len(tools) > 0 else []
         self._toolsets = toolsets
         # Toolsets are supplied per run rather than bound to the shared worker agent.
@@ -174,6 +176,9 @@ class AgentActor(ModelActor):
                 producing any model response.
         """
         context = self.context(validate_turn(self.protocol, turn))
+        if self._harness is not None:
+            metadata = self._harness() if callable(self._harness) else self._harness
+            await self.notify_observer(context, self.events.harness_event(metadata))
         try:
             return await self.decide(context, await self.work(context))
         except UnexpectedModelBehavior as error:
@@ -198,17 +203,31 @@ class AgentActor(ModelActor):
             UnexpectedModelBehavior: If the run finishes without a result.
         """
         await self.notify_observer(context, self.events.step_started(step, self.prompts.instructions(context)))
+        step_usage: dict[str, int] | None = None
         try:
             async with agent.iter(prompt, deps=context, capabilities=self.capabilities or None, **given) as run:
-                async for node in run:
-                    if Agent.is_model_request_node(node):
-                        await self.notify_observer(context, self.events.request_events(node.request))
-                    elif Agent.is_call_tools_node(node):
-                        await self.notify_observer(context, self.events.response_events(node.model_response))
+                try:
+                    async for node in run:
+                        if Agent.is_model_request_node(node):
+                            await self.notify_observer(context, self.events.request_events(node.request))
+                        elif Agent.is_call_tools_node(node):
+                            await self.notify_observer(context, self.events.response_events(node.model_response))
+                finally:
+                    used = run.usage
+                    step_usage = {
+                        "input_tokens": used.input_tokens,
+                        "output_tokens": used.output_tokens,
+                        "cache_read_tokens": used.cache_read_tokens,
+                        "cache_write_tokens": used.cache_write_tokens,
+                        "requests": used.requests,
+                        "tool_calls": used.tool_calls,
+                    }
             if run.result is None:
                 raise UnexpectedModelBehavior("the run ended with no result")
             return run.result
         finally:
+            if step_usage is not None:
+                await self.notify_observer(context, self.events.usage_event(step, step_usage))
             await self.notify_observer(context, self.events.step_finished(step))
 
     async def notify_observer(self, context: TurnContext, events: Sequence[BaseEvent]) -> None:

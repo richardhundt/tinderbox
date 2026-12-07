@@ -57,6 +57,12 @@ Its ``value`` payload contains ``{"why": <reason>}``, matching the feedback
 sent back to the model.
 """
 
+HARNESS = "harness"
+"""Custom AG-UI event name emitted once per turn identifying the active harness configuration."""
+
+USAGE = "usage"
+"""Custom AG-UI event name emitted at the end of a step with token, request, and tool-call counts."""
+
 
 def as_json(event: BaseEvent) -> dict[str, Any]:
     """Serialize ``event`` to wire-format JSON using AG-UI aliases and omitting ``None`` fields."""
@@ -143,6 +149,14 @@ class AgUi:
     def rejection_event(self, why: str) -> list[BaseEvent]:
         """Return a ``REFUSED`` custom event carrying the rejection feedback sent to the model."""
         return [CustomEvent(name=REFUSED, value={"why": why})]
+
+    def harness_event(self, metadata: Mapping[str, Any]) -> list[BaseEvent]:
+        """Return a ``HARNESS`` custom event recording harness identity and provenance for the turn."""
+        return [CustomEvent(name=HARNESS, value=dict(metadata))]
+
+    def usage_event(self, step: str, usage: Mapping[str, Any]) -> list[BaseEvent]:
+        """Return a ``USAGE`` custom event recording token, request, and tool-call usage for ``step``."""
+        return [CustomEvent(name=USAGE, value={"step": step, **usage})]
 
     def identifier(self) -> str:
         """Return a unique hex identifier for a message or tool result event."""

@@ -528,8 +528,8 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
     # In order: the work, with what the model is told and asked, its call, what the tool gave and what it wrote;
     # then the decision, with an answer that the engine refused, what the model was told of it, and the answer that was taken.
     assert told(heard) == [
-        "started work", "text system", "text user", "call order", "result", "text assistant", "finished work",
-        "started decide", "text system", "text user", "text assistant", "refused", "text assistant", "finished decide",
+        "started work", "text system", "text user", "call order", "result", "text assistant", "usage", "finished work",
+        "started decide", "text system", "text user", "text assistant", "refused", "text assistant", "usage", "finished decide",
     ]  # fmt: skip
     # Each event is AG-UI's, as JSON, with AG-UI's names.
     by_type: dict[str, list[dict[str, Any]]] = {}
@@ -545,8 +545,12 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
     assert "Bought on 20 October, unworn." in [text["delta"] for text in texts] and any("Now decide." in text["delta"] for text in texts)
     names = [text["messageId"] for text in texts]
     assert len(set(names)) == len(names) == len(by_type["TEXT_MESSAGE_START"]) == len(by_type["TEXT_MESSAGE_END"])
-    [refused] = by_type["CUSTOM"]
+    [refused] = [event for event in by_type["CUSTOM"] if event["name"] == "refused"]
     assert refused["name"] == "refused" and '"problem": "wrong type"' in refused["value"]["why"]
+    usages = [event for event in by_type["CUSTOM"] if event["name"] == "usage"]
+    assert [u["value"]["step"] for u in usages] == ["work", "decide"]
+    assert usages[0]["value"]["requests"] == 2 and usages[0]["value"]["tool_calls"] == 1
+    assert usages[1]["value"]["requests"] == 2 and usages[1]["value"]["tool_calls"] == 0
 
     # With nobody to tell, the turn is the same: the same requests, and the same message.
     again = Script(reads("O-1"), says("Bought on 20 October, unworn."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
@@ -557,7 +561,7 @@ async def test_agent_15_who_observes_is_told_each_thing_that_the_model_is_sent_a
     heard.clear()
     with pytest.raises(NoMessageError):
         await AgentActor(refund, Script(says("Work."), says("no"), says("no")).model, attempts=2, observe=observe)(turn)
-    assert told(heard)[-4:] == ["text assistant", "refused", "text assistant", "finished decide"] and told(heard).count("started decide") == 1
+    assert told(heard)[-5:] == ["text assistant", "refused", "text assistant", "usage", "finished decide"] and told(heard).count("started decide") == 1
 
     # A subclass says a thing otherwise: here, no word of what the model is told.
     class Quiet(AgUi):

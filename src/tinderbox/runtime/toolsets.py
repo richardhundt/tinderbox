@@ -24,13 +24,15 @@ class Toolsets:
 
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
-        self._offered: dict[str, list[AbstractToolset[TurnContext]]] = {}
+        self._offered: dict[str, list[tuple[AbstractToolset[TurnContext], str | None]]] = {}
 
     @contextmanager
-    def offer(self, roles: Iterable[str], toolset: AbstractToolset[TurnContext]) -> Iterator[None]:
+    def offer(self, roles: Iterable[str], toolset: AbstractToolset[TurnContext], *, fingerprint: str | None = None) -> Iterator[None]:
         """Offer `toolset` to each role in `roles` for the duration of the context manager.
 
-        Validates every role before mutating state.
+        Validates every role before mutating state. An optional `fingerprint`
+        (for example, a content hash of procedural skills) is included in
+        `fingerprints(role)` so agent harness provenance updates automatically.
 
         Raises:
             UnknownRoleError: If any role in `roles` is unknown to the runtime (no
@@ -39,13 +41,14 @@ class Toolsets:
         names = list(dict.fromkeys(roles))
         for name in names:
             self.runtime.role(name)
+        entry = (toolset, fingerprint)
         for name in names:
-            self._offered.setdefault(name, []).append(toolset)
+            self._offered.setdefault(name, []).append(entry)
         try:
             yield
         finally:
             for name in names:
-                self._offered[name].remove(toolset)
+                self._offered[name].remove(entry)
 
     def of(self, role: str) -> list[AbstractToolset[TurnContext]]:
         """Return the toolsets currently offered to `role`, in offer order.
@@ -54,4 +57,13 @@ class Toolsets:
             UnknownRoleError: If `role` is unknown to the runtime.
         """
         self.runtime.role(role)
-        return list(self._offered.get(role, []))
+        return [toolset for toolset, _ in self._offered.get(role, [])]
+
+    def fingerprints(self, role: str) -> list[str]:
+        """Return non-`None` fingerprints of toolsets currently offered to `role`, in offer order.
+
+        Raises:
+            UnknownRoleError: If `role` is unknown to the runtime.
+        """
+        self.runtime.role(role)
+        return [fp for _, fp in self._offered.get(role, []) if fp is not None]
