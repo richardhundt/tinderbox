@@ -22,12 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-import flint.document
-import flint.verifier.verdict
-from flint.ail import Charters
-from flint.document import Document, ProtocolDocument
-from flint.document.types import Verdict
-from flint.model.protocol import Protocol
+import charter.document
+from charter.ail import Charters
+from charter.document import Document, ProtocolDocument
+from charter.document.types import Verdict
+from charter.model.protocol import Protocol
+from charter.verifier.verdict import verdict as compute_verdict
 
 from tinderbox.actors import PERMANENT, TRANSIENT
 from tinderbox.host import Actor, Dispatcher, DispatchResult, Fault, Host, Parked, PendingDispatch, Registration, RetryPolicy, StateStore, Turn
@@ -64,10 +64,10 @@ class AlreadyRunningError(RuntimeError):
 def load_protocol(path: str | Path) -> Protocol:
     """Load a `Protocol` from the JSON protocol document at `path`.
 
-    flint-lang's loader rejects any document without a verifier verdict proving
+    charter's loader rejects any document without a verifier verdict proving
     the protocol safe.
     """
-    return flint.document.load(json.loads(Path(path).read_text(encoding="utf-8")))
+    return charter.document.load(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 BUDGET = 3000
@@ -88,11 +88,11 @@ class UnsafeProtocolError(ValueError):
 def compile_protocol(charter: str, name: str | None = None, *, budget: int = BUDGET) -> Document:
     """Compile one protocol from charter text into a verified `Document`.
 
-    The returned document embeds the flint-lang verifier verdict and can be
+    The returned document embeds the charter verifier verdict and can be
     loaded by `load_protocol` and deployments.
 
     Args:
-        charter: Raw flint-lang charter source text.
+        charter: Raw charter source text.
         name: Protocol name within the charter; optional if the charter defines
             only one protocol.
         budget: Maximum states per verifier search.
@@ -109,10 +109,10 @@ def compile_protocol(charter: str, name: str | None = None, *, budget: int = BUD
     if name not in documents:
         raise ProtocolNotFoundError(f"the charter has no protocol '{name}': it has {', '.join(documents)}")
     document = ProtocolDocument.from_json(documents[name])
-    verdict = flint.verifier.verdict.verdict(document.protocol, max_states=budget)
+    verdict = compute_verdict(document.protocol, max_states=budget)
     if not verdict["safe"]["shown"]:
         raise UnsafeProtocolError(f"the protocol '{name}' is not shown safe with a budget of {budget}: {verdict['safe']['under_lost']}")
-    # flint-lang returns the verdict as a plain dict conforming to the Verdict TypedDict.
+    # charter returns the verdict as a plain dict conforming to the Verdict TypedDict.
     return document.with_verdict(cast(Verdict, verdict)).to_json()
 
 

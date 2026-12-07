@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol as Port
 
-from flint.engine.types import Record
+from charter.engine.types import Record
 
 from tinderbox.host.entries import Parked
 
@@ -38,7 +38,7 @@ class Row:
         protocol: Protocol content hash.
         role: Role name.
         enactment: Canonical JSON bytes of the enactment's entry-key values.
-        record: Complete ``flint-lang`` record for the role.
+        record: Complete ``charter`` record for the role.
         open: Whether the role had at least one enabled message when written.
         parked: Parked turn metadata if currently parked, else ``None``.
         parked_at: Log offset of the parking entry if parked, else ``None``.

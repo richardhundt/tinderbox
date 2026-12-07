@@ -14,7 +14,7 @@ agent stages:
    completion produces a message.
 
 Pydantic AI handles the agent loop, tool dispatch, model calls, and retries.
-This module supplies Tinderbox-specific pieces: turn prompts, flint-lang
+This module supplies Tinderbox-specific pieces: turn prompts, charter
 decision schemas, engine-backed output validation, and tool closure during
 the decision stage.
 
@@ -31,8 +31,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from flint.engine.types import Transaction
-from flint.model.protocol import Protocol
+from charter.engine.types import Transaction
+from charter.model.protocol import Protocol
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability
 from ag_ui.core import BaseEvent
@@ -73,7 +73,7 @@ class AgentActor(ModelActor):
     """LLM-backed actor that runs a read/reason work stage followed by a constrained decision stage.
 
     Args:
-        protocol: Flint protocol definition for the enactment.
+        protocol: Charter protocol definition for the enactment.
         model: Pydantic AI ``Model`` instance or model identifier string.
         brief: Deployment-specific description of the role shown to the model.
         instructions: Optional mapping of message names (or ``Message.value`` /
@@ -291,7 +291,7 @@ class AgentActor(ModelActor):
         return agent
 
     def build_output_spec(self, context: TurnContext) -> NativeOutput[Any]:
-        """Build a ``NativeOutput`` union over the flint-lang transaction schemas for this turn."""
+        """Build a ``NativeOutput`` union over the charter transaction schemas for this turn."""
         kinds = [
             StructuredDict(self.schemas.transaction([template])["anyOf"][0], name=offer.label)
             for offer, template in zip(context.offers, context.turn["templates"])

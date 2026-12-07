@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 import runtime_data
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from runtime_data import DESK, ACTORS, QUICK, Flaky, Support, done, assigned, until
 
 from tinderbox.host import DispatchResult, RetryPolicy, Turn

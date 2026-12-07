@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass, replace
 
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from runtime_data import DESK
 
 from tinderbox.log import Log, SqliteLog

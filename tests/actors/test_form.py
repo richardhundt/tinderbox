@@ -9,9 +9,9 @@ from typing import Any, cast
 
 import pytest
 from conftest import answer_turn, forms
-from flint.adapters.schemas import Schemas
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.adapters.schemas import Schemas
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 
 from tinderbox.actors import Turn, describe_schema, form, record_values, template_of, template_values, transaction, turn_values, validate_turn
 from tinderbox.host import Host

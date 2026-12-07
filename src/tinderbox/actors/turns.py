@@ -6,9 +6,9 @@ import json
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
-from flint.engine.types import Record, Template
-from flint.model.identity import canonical_json
-from flint.model.protocol import Protocol
+from charter.engine.types import Record, Template
+from charter.model.identity import canonical_json
+from charter.model.protocol import Protocol
 
 MEMBERS = frozenset({"protocol", "role", "templates", "record"})
 
@@ -35,7 +35,7 @@ def validate_turn(protocol: Protocol, turn: object) -> Turn:
     """Validate that ``turn`` has the ``Turn`` shape and matches ``protocol``.
 
     Structural validation of ``templates`` and ``record`` contents is left to
-    flint-lang.
+    charter.
 
     Returns:
         ``turn`` typed as ``Turn``.
@@ -61,7 +61,7 @@ def validate_turn(protocol: Protocol, turn: object) -> Turn:
 def template_values(template: Template) -> dict[str, Any]:
     """Return all bound inputs of ``template``: ``template["keys"]`` merged with ``template["in"]``.
 
-    In ``flint-lang`` templates, ``@key`` parameters live in ``template["keys"]``
+    In ``charter`` templates, ``@key`` parameters live in ``template["keys"]``
     while non-key ``in`` parameters live in ``template["in"]``. This helper
     exposes both uniformly.
     """
@@ -100,7 +100,7 @@ def turn_values(turn: Turn, message: str | None = None) -> dict[str, Any]:
 def template_of(turn: Turn, message: object, keys: object) -> Template | None:
     """Return the template in ``turn`` matching ``message`` and ``keys``, or ``None``.
 
-    Key equality uses ``canonical_json``, matching flint-lang's value equality.
+    Key equality uses ``canonical_json``, matching charter's value equality.
     """
     if not isinstance(keys, Mapping):
         return None
@@ -118,7 +118,7 @@ _NAMES = {"string": "String", "integer": "Integer", "number": "Float", "boolean"
 
 
 def is_nullable(schema: Mapping[str, Any]) -> bool:
-    """Return whether the flint-lang parameter JSON Schema ``schema`` permits ``null``."""
+    """Return whether the charter parameter JSON Schema ``schema`` permits ``null``."""
     kinds = schema.get("type")
     if kinds == "null" or (isinstance(kinds, list) and "null" in kinds):
         return True

@@ -45,9 +45,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import desk  # noqa: E402  # the module beside this file
 
-from flint.engine import Engine  # noqa: E402
-from flint.engine.types import Transaction  # noqa: E402
-from flint.model.protocol import Protocol  # noqa: E402
+from charter.engine import Engine  # noqa: E402
+from charter.engine.types import Transaction  # noqa: E402
+from charter.model.protocol import Protocol  # noqa: E402
 from pydantic_ai.messages import ModelMessage, TextPart, ToolCallPart  # noqa: E402
 from pydantic_ai.models.openai import OpenAIChatModel  # noqa: E402
 from pydantic_ai.providers.openai import OpenAIProvider  # noqa: E402

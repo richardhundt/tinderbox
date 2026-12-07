@@ -25,12 +25,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import flint.document
-import flint.verifier.verdict
-from flint.ail import Charters
-from flint.document import ProtocolDocument
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+import charter.document
+import charter.verifier.verdict
+from charter.ail import Charters
+from charter.document import ProtocolDocument
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai.models.decision import DecisionModelSettings
 from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.providers.system_one import SystemOneProvider
@@ -64,8 +64,8 @@ def protocol() -> Protocol:
     """The protocol, from its charter.  The verifier gives its verdict, and
     the loader refuses a protocol that no verdict shows safe."""
     document = ProtocolDocument.from_json(Charters().documents((HERE / "triage.charter").read_text(encoding="utf-8"))["Triage"])
-    verdict: Any = flint.verifier.verdict.verdict(document.protocol, max_states=3000)
-    return flint.document.load(document.with_verdict(verdict).to_json())
+    verdict: Any = charter.verifier.verdict.verdict(document.protocol, max_states=3000)
+    return charter.document.load(document.with_verdict(verdict).to_json())
 
 
 def tell(parked: Parked) -> None:

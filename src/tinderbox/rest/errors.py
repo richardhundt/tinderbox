@@ -12,7 +12,7 @@ failures.
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from flint.model.models import RuleBroken
+from charter.model.models import RuleBroken
 
 from tinderbox.gate import UnknownRoleError as GateRoleError
 from tinderbox.identity import AuthenticationError, PrincipalExistsError, RoleRequiredError, UnknownPrincipalError

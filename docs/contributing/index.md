@@ -22,12 +22,12 @@ Each package has its own specification under `docs/` covering its rules, design 
 
 ```bash
 python3.13 -m venv _venv
-_venv/bin/pip install -e ../flint-lang          # protocol engine, from its local checkout
+_venv/bin/pip install -e ../charter          # protocol engine, from its local checkout
 _venv/bin/pip install -e '.[test]'
 _venv/bin/pip install -e ../firebox --no-deps   # plugin kernel, from its local checkout while ahead of PyPI
 ```
 
-`flint-lang` is consumed as a library from its checkout; do not modify it from a Tinderbox session.
+`charter` is consumed as a library from its checkout; do not modify it from a Tinderbox session.
 
 **Using unreleased `firebox`.** `pyproject.toml` pins the latest `firebox` release that Tinderbox targets. While the local `firebox` checkout is ahead of PyPI, install it in editable mode with the last line above. Releases of `firebox` are batched rather than cut for individual Tinderbox changes. Two rules keep the dependency traceable:
 

@@ -75,7 +75,7 @@ def test_a_person_acts_as_support_and_the_other_roles_go_on(support: Desk, log: 
     page = support.post(approve["action"], {**approve["hidden"], "out.decision": "approved", "out.label": "DHL-RET-1"})
     # The customer shipped and the carrier received, by their functions.  Now support can refund or escalate.
     assert [found["hidden"].get("message") for found in forms(page)] == ["Escalate", "Refund", None]
-    # The time is shown in the normal form that flint-lang keeps it in.
+    # The time is shown in the normal form that charter keeps it in.
     assert "<dt>receivedAt</dt><dd>2026-11-05T15:30:00.000000Z</dd>" in page
 
     refund = named(page, "Refund")

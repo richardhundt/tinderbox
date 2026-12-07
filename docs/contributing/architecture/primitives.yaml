@@ -189,7 +189,7 @@ primitives:
 
   - id: protocol-engine
     group: runtime
-    name: Protocol and engine (flint-lang)
+    name: Protocol and engine (charter)
     summary: >-
       External library providing the protocol document format, pure
       state-transition engine, and safety verifier. Single authority on what a
@@ -205,7 +205,7 @@ primitives:
     name: Host
     summary: >-
       Maintains each role's per-enactment record by folding log entries through
-      the `flint-lang` engine. Validates and persists submitted actor
+      the `charter` engine. Validates and persists submitted actor
       transactions and incoming messages.
     code:
       - src/tinderbox/host/

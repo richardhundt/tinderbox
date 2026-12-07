@@ -1,6 +1,6 @@
 # The host
 
-`flint-lang`'s engine is pure: it evaluates a record and returns an outcome. The host persists those records over an append-only log. It is the second component of Tinderbox, importing only `flint-lang` and the Python standard library; it accepts any log implementing `append` and `read` (matching its `Log` protocol) without importing `tinderbox.log`.
+`charter`'s engine is pure: it evaluates a record and returns an outcome. The host persists those records over an append-only log. It is the second component of Tinderbox, importing only `charter` and the Python standard library; it accepts any log implementing `append` and `read` (matching its `Log` protocol) without importing `tinderbox.log`.
 
 ## Overview
 
@@ -18,7 +18,7 @@ dispatcher = Dispatcher(host, log, actors)   # drive actors reactively from the 
 async for result in dispatcher.run(): ...    # sequential dispatch until the end of the log
 ```
 
-A host maintains **one isolated record per role per enactment**, matching `flint-lang`'s peer model. Even when both sender and receiver are roles on the same host, a message is sent from the sender's record and delivered into the receiver's record. A role therefore behaves identically whether it shares a host or runs on its own host, and moving a role between hosts changes no protocol outcome.
+A host maintains **one isolated record per role per enactment**, matching `charter`'s peer model. Even when both sender and receiver are roles on the same host, a message is sent from the sender's record and delivered into the receiver's record. A role therefore behaves identically whether it shares a host or runs on its own host, and moving a role between hosts changes no protocol outcome.
 
 The log is the source of truth: every message accepted by the engine is appended as a log entry. Beside the log, the host maintains materialized per-role enactment records in a **state store** (`StateStore`) indexed by key. The state store is derived entirely from the log and can be rebuilt from it at any time.
 
@@ -51,7 +51,7 @@ A `Turn` is the input handed to an actor for one enactment: the protocol hash, t
 | `kind` | `"sent"` if the role sent the message, or `"received"` if the role received it. |
 | `role` | Local role whose record contains the message, allowing consumers to identify the role without loading the protocol. |
 | `seed` | The record's seed, included in every entry so each entry is self-contained. |
-| `message` | A `flint-lang` sent message (specification section 9.9), with all values in normal form. |
+| `message` | A `charter` sent message (specification section 9.9), with all values in normal form. |
 | `envelope` | Caller-owned JSON object preserved verbatim by the host and never inspected by it. For local-to-local delivery within a host, the host sets `{"sent_at": n}`, where `n` is the offset of the corresponding `sent` entry. |
 
 ### Turn lifecycle entries (`Parked` / `released`)
@@ -97,12 +97,12 @@ The log is ordered by time, whereas host queries look up records by enactment ke
    state.write(rows, mark)       read model: flushed once per call after log appends; safe to lose
 ```
 
-**Terminology.** An *entry* (`LogEntry` / `HostEntry`) is stored in the log. A *record* is `flint-lang`'s state for one role in one enactment. A *row* (`Row`) is a persisted record in the state store together with host metadata.
+**Terminology.** An *entry* (`LogEntry` / `HostEntry`) is stored in the log. A *record* is `charter`'s state for one role in one enactment. A *row* (`Row`) is a persisted record in the state store together with host metadata.
 
 | `Row` field | Description |
 |---|---|
 | `protocol`, `role`, `enactment` | Composite primary key. `enactment` is the canonical JSON bytes of the enactment's normalized entry-key values. |
-| `record` | Complete `flint-lang` record for the role, replaced whole on each update. |
+| `record` | Complete `charter` record for the role, replaced whole on each update. |
 | `open` | Boolean indicating whether the role had at least one enabled message when the row was written. |
 | `parked`, `parked_at` | `Parked` metadata and log offset of the parking entry if currently parked, else `None`. |
 
@@ -192,7 +192,7 @@ In-memory startup was 0.45 s prior to adding the `open` flag, because computing 
 
 ## Log-driven dispatch
 
-**A message is enabled when the role's record contains values for all of its inputs** (`flint-lang` specification section 9.6, `TPL-3`). An actor is invoked only when its role has at least one enabled message. Inputs therefore define inter-role ordering: a role whose message requires `in workspace` is never invoked until a message binding `workspace` reaches its record. Nothing else delays dispatch.
+**A message is enabled when the role's record contains values for all of its inputs** (`charter` specification section 9.6, `TPL-3`). An actor is invoked only when its role has at least one enabled message. Inputs therefore define inter-role ordering: a role whose message requires `in workspace` is never invoked until a message binding `workspace` reaches its record. Nothing else delays dispatch.
 
 **Information required by a downstream role travels in-band with messages.** When message B follows message A and needs data produced at A, that data (or a reference to it) must be carried in-band through the message rather than prepared asynchronously out-of-band and read back later, which introduces a race. Preparatory work that another role depends on therefore belongs to a protocol role whose message carries the result or reference; the dispatcher never waits for out-of-band log consumers ([record 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md)). Kindling iterations 5 and 6 demonstrate this directly: iteration 5 created workspaces in a log consumer and raced, whereas iteration 6 moved workspace creation into a service role (Kindling notes 024 and 029).
 
@@ -348,11 +348,11 @@ Each failed dispatch is also reported in `DispatchResult["failed"]` as a `Dispat
 
 `tests/host/test_stop_and_start.py` verifies crash recovery end-to-end: it runs `examples/returns-desk/desk.py` with two returns, kills the process after the fourth message, and starts a new process that completes both returns from the log without restarting either return or duplicating any message.
 
-## Foundations in `flint-lang`
+## Foundations in `charter`
 
-Verified against `flint-lang` commit `0955ceb`:
+Verified against `charter` commit `0955ceb`:
 
-| Host invariant | `flint-lang` basis |
+| Host invariant | `charter` basis |
 |---|---|
 | Records can be reconstructed from the log. | Note on `ENG-2`: retaining accepted outcomes allows rebuilding the record in any order. |
 | Record state is independent of arrival order. | `UNI-1` (specification section 9.10). |
@@ -367,12 +367,12 @@ During startup replay, the host feeds every message entry through `engine.receiv
 | Choice | Rationale and trade-off |
 |---|---|
 | **One isolated record per role, even within one host.** | Guarantees identical behavior regardless of role placement so adding inter-host transport later changes no outcomes. *Trade-off:* local inter-role messages produce two log entries (`sent` and `received`). |
-| **Log entries store a `flint-lang` sent message plus its seed.** | Uses the wire message format so log consumers handle one schema. *Trade-off:* the seed is repeated in each entry. |
+| **Log entries store a `charter` sent message plus its seed.** | Uses the wire message format so log consumers handle one schema. *Trade-off:* the seed is repeated in each entry. |
 | **Actors do not initiate enactments; `opening()` is separate from `turns()`.** | A role able to open one enactment can always open another, so dispatching `opening()` would loop infinitely. Callers start enactments explicitly via `submit()`. |
 | **Keep the `Log` port simple with no compare-and-swap append.** | Matches Kafka's append model; `Host` verifies contiguous offsets on return (`HOST-12`). *Trade-off:* concurrent writers are detected after appending rather than prevented (see Known limits). |
-| **Ownership errors raise `ValueError` rather than returning an engine outcome.** | Reserves outcomes for `flint-lang` engine results, matching `flint-lang`'s own driver. |
+| **Ownership errors raise `ValueError` rather than returning an engine outcome.** | Reserves outcomes for `charter` engine results, matching `charter`'s own driver. |
 | **The host does not compute enactment completion ("done").** | See "`done` is per-record, not per-enactment" below. |
-| **`flint-lang` is omitted from `pyproject.toml` dependencies.** | The `flint` name on PyPI belongs to another project; `flint-lang` is installed from its local checkout. |
+| **`charter` is omitted from `pyproject.toml` dependencies.** | The `charter` name on PyPI belongs to another project; `charter` is installed from its local checkout. |
 | **Store records in a `StateStore` flushed after log appends (2026-12-03).** | Keeps the log as the sole durability-critical write. *Trade-off:* adds one state write per host call and evaluates `engine.enabled()` to populate `Row.open`. |
 | **Overwrite the full record JSON in each row update.** | Matches what the engine returns and enables single-row reads. *Trade-off:* an enactment of *n* messages rewrites its record *n* times (O(*n*²) bytes written). |
 | **Flush state once per host call after all log entries of that call.** | Ensures every crash point recovers to an uninterrupted run with a single `mark.delivered` cursor. *Trade-off:* buffers rows modified during a call in memory until the call completes. |
@@ -392,14 +392,14 @@ During startup replay, the host feeds every message entry through `engine.receiv
 - **Full state rebuilds scan the entire log.** At ~96 µs per entry as measured, rebuilding from 10 million entries takes several minutes, though this is a one-time rebuild.
 - **Completed enactments retain their rows.** Under full retention, closed rows are neither dropped nor scanned by `turns()`.
 - **Remote-receiver messages are logged as `sent` with no built-in transport.** Cross-host delivery is deferred to step 7 (`HOST-8` tests transport manually).
-- **Local-to-local messages rejected by their receiver** are recorded in `host.undelivered` and returned in `SubmitResult["delivery"]`. Protocols verified safe by `flint-lang` never hit this (`UNI-2`), and it is not covered by a dedicated test.
+- **Local-to-local messages rejected by their receiver** are recorded in `host.undelivered` and returned in `SubmitResult["delivery"]`. Protocols verified safe by `charter` never hit this (`UNI-2`), and it is not covered by a dedicated test.
 
 ## `done` is per-record, not per-enactment
 
-`flint-lang`'s `done` predicate applies to a single record. In the returns desk example, once a return is refunded, the `customer` record is `done`, whereas `support`, `carrier`, and `payments` are not—none of them has observed every parameter required by the protocol. This is intrinsic to the peer model (`flint-lang` notes on `DON-1`).
+`charter`'s `done` predicate applies to a single record. In the returns desk example, once a return is refunded, the `customer` record is `done`, whereas `support`, `carrier`, and `payments` are not—none of them has observed every parameter required by the protocol. This is intrinsic to the peer model (`charter` notes on `DON-1`).
 
 The host therefore does not expose an enactment-wide `done` check. Applications or log consumers that need a global completion view can fold all messages of an enactment across roles into a single combined record and query `done` on that record, as the returns desk example does.
 
-## Undocumented `flint-lang` internals used by the host
+## Undocumented `charter` internals used by the host
 
-To compute an enactment's canonical key, the host normalizes each entry-key value using `flint.model.check.type_problem`, `flint.model.normal_form.normalize_value`, and `flint.model.identity.canonical_json`. Although these are public modules in `flint-lang`'s reference implementation, the specification does not formalize their return contracts. A single `flint-lang` helper—computing "the enactment of this message"—would eliminate all three imports; this remains an unsubmitted proposal for `flint-lang`.
+To compute an enactment's canonical key, the host normalizes each entry-key value using `charter.model.check.type_problem`, `charter.model.normal_form.normalize_value`, and `charter.model.identity.canonical_json`. Although these are public modules in `charter`'s reference implementation, the specification does not formalize their return contracts. A single `charter` helper—computing "the enactment of this message"—would eliminate all three imports; this remains an unsubmitted proposal for `charter`.

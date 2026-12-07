@@ -117,13 +117,13 @@ Under the kernel, in-flight dispatches receive the kernel's grace period (ten se
 
 ## Compiling charters to protocol documents
 
-Deployments list protocol JSON documents under `protocols`, and flint-lang's loader (`load_protocol`) rejects any document that lacks a verifier verdict proving the protocol safe. Generate a verified document from a charter with:
+Deployments list protocol JSON documents under `protocols`, and charter's loader (`load_protocol`) rejects any document that lacks a verifier verdict proving the protocol safe. Generate a verified document from a charter with:
 
 ```bash
 python -m tinderbox.runtime compile refund.charter       # writes refund.protocol.json beside it
 ```
 
-The command compiles the charter with flint-lang, runs the verifier to obtain a verdict, and writes the combined document. Options: `--protocol` selects one protocol from a multi-protocol charter, `--out` sets the output file path, and `--budget` sets the maximum states per verifier search (default `3000`). If the verifier establishes safety but its completion verdict is not `proved`, the command still writes the document and prints a warning to `stderr`. In Python, use `compile_protocol(charter, name=None, *, budget=3000)` and `load_protocol(path)`. If a charter lacks the requested protocol or defines multiple protocols without naming one, `compile_protocol` raises `ProtocolNotFoundError`. If the verifier cannot prove safety within the budget, it raises `UnsafeProtocolError` with the verifier's findings and writes no file.
+The command compiles the charter with charter, runs the verifier to obtain a verdict, and writes the combined document. Options: `--protocol` selects one protocol from a multi-protocol charter, `--out` sets the output file path, and `--budget` sets the maximum states per verifier search (default `3000`). If the verifier establishes safety but its completion verdict is not `proved`, the command still writes the document and prints a warning to `stderr`. In Python, use `compile_protocol(charter, name=None, *, budget=3000)` and `load_protocol(path)`. If a charter lacks the requested protocol or defines multiple protocols without naming one, `compile_protocol` raises `ProtocolNotFoundError`. If the verifier cannot prove safety within the budget, it raises `UnsafeProtocolError` with the verifier's findings and writes no file.
 
 ## Plugins
 
@@ -155,11 +155,11 @@ class RulesRole(RoleActor[RulesConfig]):                  # RulesConfig subclass
         return RuleSet(protocol, self.config.rules)
 ```
 
-`protocol` is flint-lang's `flint.model.protocol.Protocol`, `role` is the unqualified role name within that protocol, and the return value is a `tinderbox.host.Actor`: a sync or async callable mapping a `Turn` to a transaction or `None`. Subclasses that declare additional `needs = (MyService,)` automatically inherit `Runtime` (and any parent subclass `needs`) in MRO order.
+`protocol` is charter's `charter.model.protocol.Protocol`, `role` is the unqualified role name within that protocol, and the return value is a `tinderbox.host.Actor`: a sync or async callable mapping a `Turn` to a transaction or `None`. Subclasses that declare additional `needs = (MyService,)` automatically inherit `Runtime` (and any parent subclass `needs`) in MRO order.
 
 **Custom actors can declare additional dependencies and mount behavior.** A subclass widens `needs`, calls `await super().mount(ctx)` first to bind its role's actor, and then registers listeners or HTTP routes. For example, Kindling's `Workshop` needs `Runtime` and `RestApp`, resets a workspace in a `Dispatching` listener before another role runs, and exposes an HTTP route (Kindling note 031).
 
-**Role types are documentation for charter readers.** A charter may annotate roles with types such as `User` or `Service`, but Tinderbox does not inspect them: every role is dispatched, retried, parked, and displayed identically (flint-lang specification, section 5.2). Oracles and other deterministic service roles participate in protocols just like any other role: they and their protocols should either never fail or communicate domain failures in-band via protocol messages, reserving exceptions for program bugs (Kindling note 030).
+**Role types are documentation for charter readers.** A charter may annotate roles with types such as `User` or `Service`, but Tinderbox does not inspect them: every role is dispatched, retried, parked, and displayed identically (charter specification, section 5.2). Oracles and other deterministic service roles participate in protocols just like any other role: they and their protocols should either never fail or communicate domain failures in-band via protocol messages, reserving exceptions for program bugs (Kindling note 030).
 
 `AgentRole` and `DecisionRole` provide two additional subclass hooks, `model()` and `prompts()`, plus a `kind` class attribute to substitute a custom `AgentActor` or `DecisionActor` subclass.
 
@@ -269,7 +269,7 @@ a client submits:
                  "out": {"decision": "approved", "label": "RET-1"}}}
 ```
 
-`protocol`, `message`, and `keys` are copied from the template, `out` contains each key from `supply`, and `in` is omitted. In Python, flint-lang's `Engine.fill(template, {...})` constructs the transaction.
+`protocol`, `message`, and `keys` are copied from the template, `out` contains each key from `supply`, and `in` is omitted. In Python, charter's `Engine.fill(template, {...})` constructs the transaction.
 
 A token for a role that does not belong to any protocol in this runtime receives 403 (`UnauthorizedRoleError`). A message belonging to another role or another protocol receives 422. The route handlers add no policy of their own: they extract the caller's role from the token, delegate to the runtime, and map the result to an HTTP status code.
 
@@ -392,7 +392,7 @@ with runtime.attach("bridge", bridge): ...               # BridgePlugin attaches
 | RUNTIME-8 | An error outside the retry policy raised by an actor without a `fault` callback terminates `run()` and propagates to the caller. Nothing is written for that attempt, and the runtime can be started again. |
 | RUNTIME-9 | Each dispatch passes through the subclass hook `on_dispatch`. By default, failed dispatches, engine-rejected transactions, and parked turns are logged with the protocol-qualified role name. |
 | RUNTIME-10 | Offline CLI commands (`parked` and `release`) list parked turns with protocol-qualified role names and release a parked turn on a stopped deployment. Unparked turns, non-object JSON keys, unknown roles, and missing logs report clear errors. With `--state`, parked turns are read from and releases are written to the state file; a mismatched state file is rejected. |
-| RUNTIME-11 | `compile` produces a protocol document combining flint-lang's compiler output and verifier verdict, written beside the charter and loadable by deployments. Multi-protocol charters require `--protocol`. A protocol not proved safe within the state budget is rejected with the verifier's findings (`UnsafeProtocolError`) and writes nothing. |
+| RUNTIME-11 | `compile` produces a protocol document combining charter's compiler output and verifier verdict, written beside the charter and loadable by deployments. Multi-protocol charters require `--protocol`. A protocol not proved safe within the state budget is rejected with the verifier's findings (`UnsafeProtocolError`) and writes nothing. |
 | RUNTIME-12 | The runtime emits `DispatchFinished` after each dispatch and runs `Dispatching` as a waterfall around each actor invocation. A listener that calls `next()` unchanged alters nothing; one that passes a modified turn invokes the actor with that turn; one that skips `next()` suppresses the actor call and sends nothing; one that returns a transaction in place of `next()` submits that transaction. |
 | RUNTIME-13 | `ModelRequesting` and `ToolCalling` run as waterfalls around an agent's LLM requests and tool executions via `RuntimeEventsCapability`. With no listeners, the agent behaves identically to having no capability. Listeners calling `next()` observe the turn, request or tool arguments, and return value; listeners passing modified requests or arguments execute with those changes; listeners skipping `next()` substitute their own response. |
 | RUNTIME-14 | The runtime runs each dispatch in its own `asyncio` task. Dispatches for different enactments of the same role and for different roles in the same enactment execute concurrently. The runtime enforces no built-in concurrency limit. |
@@ -403,7 +403,7 @@ with runtime.attach("bridge", bridge): ...               # BridgePlugin attaches
 | RUNTIME-19 | A transaction returned by an actor after its role's record has changed is validated by the engine like any other submission: if it is no longer enabled, the engine rejects it and the role is dispatched for the updated record. |
 | OFFER-1 | `Toolsets.offer()` provides toolsets to the named roles for the duration of its context manager, in offer order. Duplicate role names in one offer receive the toolset once. An unknown role raises `UnknownRoleError` before mutating any role's offers. |
 | ROLE-1 | `sqlite-log` provides `Log` backed by a SQLite file relative to the deployment root, creating and logging it if absent and closing it on unmount. Invalid log files are rejected. |
-| ROLE-2 | `runtime` builds a `Runtime` from protocol documents resolved relative to the deployment root, applies `retry` settings, and runs `runtime.run` as its task. Protocol documents without a passing safety verdict are rejected at mount by flint-lang's loader. |
+| ROLE-2 | `runtime` builds a `Runtime` from protocol documents resolved relative to the deployment root, applies `retry` settings, and runs `runtime.run` as its task. Protocol documents without a passing safety verdict are rejected at mount by charter's loader. |
 | ROLE-3 | An actor plugin binds one role to its actor from mount until unmount. Unknown roles and duplicate actors for a role fail the actor plugin's mount; under `--strict`, nothing starts. Custom actor plugins subclass `RoleActor` with an `actor()` method and their own config class. |
 | ROLE-4 | `function` resolves its callable from `module:name`. Missing targets, malformed import paths, and non-callables are rejected at mount. |
 | ROLE-5 | A full deployment runs the returns-desk protocol to completion. If stopped while an actor is executing, the dispatch receives the grace period before cancellation, and `run()` finishes before any plugin unmounts. Restarted on the same log, it resumes and sends each message once. Started a third time, it sends nothing. |

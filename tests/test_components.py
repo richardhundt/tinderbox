@@ -30,10 +30,10 @@ PACKAGES = Path(__file__).resolve().parents[1] / "src" / "tinderbox"
 
 COMPONENTS: dict[str, set[str]] = {
     "log": set(),
-    "host": {"flint"},
-    "actors": {"flint", "pydantic_ai", "jinja2", "ag_ui"},
+    "host": {"charter"},
+    "actors": {"charter", "pydantic_ai", "jinja2", "ag_ui"},
     "knowledge": {"pydantic"},
-    "gate": {"flint"},
+    "gate": {"charter"},
     "identity": {"jwt", "pwdlib"},
     "trajectory": {"ag_ui"},
 }
@@ -47,16 +47,16 @@ library needs no Typer."""
 import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
-    "service": ({"knowledge", "gate", "identity"}, {"flint", "pydantic", "firebox"}),
-    "runtime": ({"log", "host", "actors", "gate", "trajectory"}, {"flint", "pydantic_ai", "firebox"}),
+    "service": ({"knowledge", "gate", "identity"}, {"charter", "pydantic", "firebox"}),
+    "runtime": ({"log", "host", "actors", "gate", "trajectory"}, {"charter", "pydantic_ai", "firebox"}),
 }
 """For each service, the components that it combines, and the packages outside
 the standard library that it may import."""
 
 SURFACES: dict[str, tuple[set[str], set[str]]] = {
-    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "flint", "uvicorn", "firebox"}),
+    "rest": ({"service", "runtime", "knowledge", "gate", "identity", "host", "trajectory"}, {"fastapi", "starlette", "pydantic", "charter", "uvicorn", "firebox"}),
     "tools": ({"service", "runtime", "knowledge", "gate", "actors"}, {"pydantic_ai", "firebox"}),
-    "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log"}, {"flint", "pydantic", "firebox"}),
+    "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log"}, {"charter", "pydantic", "firebox"}),
     "mcp": ({"runtime", "actors"}, {"pydantic_ai", "pydantic", "fastmcp", "firebox"}),
     "limits": ({"runtime"}, {"pydantic", "firebox"}),
 }

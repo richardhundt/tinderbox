@@ -4,7 +4,7 @@ Written 2026-12-02 as the starting design record for this repository. It capture
 
 ## Design intent
 
-Tinderbox is a minimal, extensible runtime stack for executing flint-lang Agent Interaction Language protocols in real-world applications. Like a physical tinderbox holding flint, steel, and tinder, it packages the essentials needed to get started in one small box: a host persists each agent's record in a durable log, role actors propose messages while the flint-lang engine decides validity, and a standalone knowledge base sits behind a single access gate.
+Tinderbox is a minimal, extensible runtime stack for executing charter Agent Interaction Language protocols in real-world applications. Like a physical tinderbox holding charter, steel, and tinder, it packages the essentials needed to get started in one small box: a host persists each agent's record in a durable log, role actors propose messages while the charter engine decides validity, and a standalone knowledge base sits behind a single access gate.
 
 Practical application support includes two-phase propose-dispose execution, an agent loop, human-in-the-loop workflows, tools, access control, decision models, and agent knowledge management. Features outside core are meant to be straightforward to add via plugins (modeled on DeepSeek's Cordis), including extensions such as A2A, MCP, AG-UI, and transaction signing. [contributing/project-intent.md](contributing/project-intent.md) expands on this intent. The initial plugin kernel was built on 2026-12-02; see "The kernel, built" below.
 
@@ -12,8 +12,8 @@ Practical application support includes two-phase propose-dispose execution, an a
 
 | Name | Description | Location |
 |---|---|---|
-| flint-lang | Protocol specification, pure engine, reference verifier, and Agent Interaction Language. Version 0.1, 2026-12-02 (called Spall until 2026-11-26). | `~/Code/flint-lang` |
-| the platform | The earlier prototype from which flint-lang was extracted. Contains everything: two planes, one shared database, a control plane, a knowledge graph, an agent runtime, and a Studio UI. | `~/Projects/flint-platform` |
+| charter | Protocol specification, pure engine, reference verifier, and Agent Interaction Language. Version 0.1, 2026-12-02 (called Spall until 2026-11-26). | `~/Code/charter` |
+| the platform | The earlier prototype from which charter was extracted. Contains everything: two planes, one shared database, a control plane, a knowledge graph, an agent runtime, and a Studio UI. | `~/Projects/flint-platform` |
 | Tinderbox | This project. Named `Tinderbox` on 2026-12-02; originally created as `flint-lite`, which the checkout directory retains. | `~/Code/flint-lite` |
 
 ## Architectural goals
@@ -23,16 +23,16 @@ Starting from a clean slate after the tightly coupled prototype, Tinderbox targe
 - **Loose coupling across components.** Rebuild the useful core of the earlier platform without tight coupling between runtime planes, databases, and control layers.
 - **Standalone knowledge base behind a single gate.** Keep the knowledge base loosely coupled with a single ACL layer in front of it, deployable behind a REST API. Target a lightweight default stack (SQLite with full-text search and plain timestamps rather than a bi-temporal data model).
 - **Durable log as the source of truth.** Build the agent runtime around an append-only durable log that glues together the engine and the knowledge base, designed to support both single-node SQLite and distributed brokers such as Kafka.
-- **Pure engine boundary.** Keep flint-lang focused on protocol semantics, delegating encryption, authorization, transport, and agent integration to adapters and middleware.
+- **Pure engine boundary.** Keep charter focused on protocol semantics, delegating encryption, authorization, transport, and agent integration to adapters and middleware.
 
-## What flint-lang provides
+## What charter provides
 
-Read from flint-lang at commit `0955ceb` (version 0.1), 2026-12-02: its README, principles, and specification sections 9.1 through 9.10.
+Read from charter at commit `0955ceb` (version 0.1), 2026-12-02: its README, principles, and specification sections 9.1 through 9.10.
 
 | Fact | Source |
 |---|---|
 | Each agent maintains its own record of an enactment. No single place stores the entire enactment or imposes a global order. | README; founding note, "The peer model (2026-12-01)" |
-| The engine consists of seven pure functions: `initial_record`, `enabled`, `decide`, `receive`, `apply`, `sent_message`, `done`. | `src/flint/engine/engine.py` |
+| The engine consists of seven pure functions: `initial_record`, `enabled`, `decide`, `receive`, `apply`, `sent_message`, `done`. | `src/charter/engine/engine.py` |
 | Every parameter is bound at most once in a record. Two records containing the same messages are equal regardless of arrival order. | `UNI-1`, section 9.10 |
 | Messages may arrive late, out of order, or multiple times. Re-receiving a message yields `duplicate` without changing the record. | `RCV-5`, section 9.9 |
 | A caller that persists accepted outcomes can reconstruct the record by applying them in any order. | note on `ENG-2`, section 9.5 |
@@ -48,7 +48,7 @@ Read from flint-lang at commit `0955ceb` (version 0.1), 2026-12-02: its README, 
  ────────────                      ────                          ────────────────────
  rule (a function) ─┐                                            ┌─ transport to other hosts
  language model    ─┤ transaction ┌─────────────────────┐ entry  ├─ bridge to the knowledge base
- person (a form)   ─┼───────────▶ │ flint-lang's engine │ ─────▶ ├─ effects (mail, payment, a tool)
+ person (a form)   ─┼───────────▶ │ charter's engine │ ─────▶ ├─ effects (mail, payment, a tool)
  service           ─┘             └─────────────────────┘ (log)  └─ "done" changed, wake a role
       ▲   templates, for one role        │
       └──────────────────────────────────┘
@@ -59,7 +59,7 @@ Read from flint-lang at commit `0955ceb` (version 0.1), 2026-12-02: its README, 
 
 | Component | Responsibility | Depends on |
 |---|---|---|
-| Engine | flint-lang as a library. | nothing |
+| Engine | charter as a library. | nothing |
 | Log | Durable append-only entry stream with three port operations: append, read from offset, subscribe. | nothing |
 | Host | Maintains records for local agents by folding log entries through `apply`. Passes actor transactions to `decide` and remote messages to `receive`. Enforces who may submit as a role. | engine, log |
 | Role actor | Implements one role: receives templates, returns one transaction or nothing. | template schema |
@@ -70,10 +70,10 @@ Read from flint-lang at commit `0955ceb` (version 0.1), 2026-12-02: its README, 
 
 ### What the peer model changes
 
-An earlier sketch (2026-12-01) assumed a host that globally sequences an enactment's transactions into one shared enactment log, reflecting flint-lang as of 2026-11-30 before the peer model. Adopting the peer model on 2026-12-01 eliminated the global sequencer:
+An earlier sketch (2026-12-01) assumed a host that globally sequences an enactment's transactions into one shared enactment log, reflecting charter as of 2026-11-30 before the peer model. Adopting the peer model on 2026-12-01 eliminated the global sequencer:
 
 - No global ordering is needed. A host maintains a log for the agents it hosts, and no host holds the whole enactment unless it runs all roles.
-- Incoming messages apply in any order (`UNI-1`). The only sequencing required is per-record sends: decide each send against the current record and append it before deciding the next (flint-lang principle 3).
+- Incoming messages apply in any order (`UNI-1`). The only sequencing required is per-record sends: decide each send against the current record and append it before deciding the next (charter principle 3).
 - At-least-once delivery suffices in both the log and inter-host transport because duplicates are idempotent (`duplicate`).
 - Kafka needs no single-writer partition constraint for received messages, while remaining well suited as both the log and inter-host transport.
 
@@ -87,9 +87,9 @@ An earlier sketch (2026-12-01) assumed a host that globally sequences an enactme
 
 ### Role actors
 
-- An actor receives message templates for its role rather than a raw record (matching flint-lang's driver/mapper boundary).
+- An actor receives message templates for its role rather than a raw record (matching charter's driver/mapper boundary).
 - Actors propose at most one transaction and perform no external side effects; world effects happen asynchronously in log consumers after the entry is committed.
-- Planned actor types: deterministic Python functions; LLMs using flint-lang's JSON Schema constrained output; human forms generated from the same schema; external services.
+- Planned actor types: deterministic Python functions; LLMs using charter's JSON Schema constrained output; human forms generated from the same schema; external services.
 - The host is agnostic to which actor type backs a role.
 - **Revision (2026-12-02):** rather than delegating the agent loop to an external SDK, Tinderbox owns the agent loop and ships provider plugins while keeping model invocation behind a clean function seam. See "The actors, in part" below.
 
@@ -106,7 +106,7 @@ An earlier sketch (2026-12-01) assumed a host that globally sequences an enactme
 | Question | Owner |
 |---|---|
 | What may a principal read or write in the knowledge base? | The gate. |
-| Who may submit a transaction as a role? | The host (flint-lang leaves sender authentication to the caller). |
+| Who may submit a transaction as a role? | The host (charter leaves sender authentication to the caller). |
 | What may a role see inside an enactment? | The protocol: templates expose only values the role has observed. |
 
 Initial direction (undesigned at founding): a shared policy statement format pairing an action with data for the first two questions.
@@ -131,22 +131,22 @@ Principles retained from platform experience: the log is primary and every other
 
 ## Open questions (in blocking order)
 
-1. **Package name and layout.** flint-lang uses distribution `flint` as a namespace package with no top-level module. Initially built on 2026-12-02 as `flint-lite` with one subpackage per component under `flint_lite` (enforced by `tests/test_components.py`), then renamed the same day to distribution `tinderbox` with subpackages under `tinderbox` and no top-level module. Entry schemas use `host.entry/1` (without the project name) so renames never invalidate logs.
+1. **Package name and layout.** charter uses distribution `charter` as a namespace package with no top-level module. Initially built on 2026-12-02 as `flint-lite` with one subpackage per component under `flint_lite` (enforced by `tests/test_components.py`), then renamed the same day to distribution `tinderbox` with subpackages under `tinderbox` and no top-level module. Entry schemas use `host.entry/1` (without the project name) so renames never invalidate logs.
 2. **One log or two.** Host entries and knowledge-base writes could be two independent streams connected by the bridge, or one combined log. **Settled 2026-12-02:** the knowledge base has no internal log—where source-of-truth lives is a broader system design question that the knowledge base does not own.
-3. **Schemas for entries, envelopes, and receipts.** These data contracts are the only coupling between components. Built on 2026-12-02 ([host.md](host.md)): `host.entry/1` contains `kind`, `role`, `seed`, and a flint-lang sent message; `envelope` is an opaque object stored unread by the host; receipts remain undesigned. A second schema, `host.turn/1`, records parked and released turns in the log (2026-12-02).
-4. **What an actor receives besides templates.** flint-lang's driver revealed that templates alone hide what a role previously sent. **Settled 2026-12-02:** an actor receives its role's record alongside enabled templates (chosen over templates-only and record-plus-ordered-messages). Because the host maintains per-role records containing only sent and received messages, the record exposes nothing the role has not seen. Implemented the same day as a `Turn` ([actors.md](actors.md)).
-5. **Declaring message-to-fact projections.** The platform used `project` blocks in charters, which flint-lang omitted.
+3. **Schemas for entries, envelopes, and receipts.** These data contracts are the only coupling between components. Built on 2026-12-02 ([host.md](host.md)): `host.entry/1` contains `kind`, `role`, `seed`, and a charter sent message; `envelope` is an opaque object stored unread by the host; receipts remain undesigned. A second schema, `host.turn/1`, records parked and released turns in the log (2026-12-02).
+4. **What an actor receives besides templates.** charter's driver revealed that templates alone hide what a role previously sent. **Settled 2026-12-02:** an actor receives its role's record alongside enabled templates (chosen over templates-only and record-plus-ordered-messages). Because the host maintains per-role records containing only sent and received messages, the record exposes nothing the role has not seen. Implemented the same day as a `Turn` ([actors.md](actors.md)).
+5. **Declaring message-to-fact projections.** The platform used `project` blocks in charters, which charter omitted.
 6. **Gate policy format** and whether the host shares it. **Design settled 2026-12-02:** protocol roles double as gate roles; grants pair `noun:verb` scopes with ontology types; the gate knows no principals (handled by an outer identity layer); it is purposefully scoped to working with protocols rather than acting as a general-purpose IAM system, with non-protocol scopes as a convenience. Own-data access was deferred because it leads toward row-level access control. **Built 2026-12-02** for the knowledge base; see "The gate, built" below and [gate.md](gate.md). Still open: sharing the format for host submit permissions, and own-data access. **The outer principal layer was also built 2026-12-02:** [identity.md](identity.md), behind the knowledge server ([server.md](server.md)).
 7. **Inter-host transport.** Initial versions can co-locate all roles on one host.
 8. **Porting the platform's rules engine** as a role actor.
-9. **License.** flint-lang uses Apache-2.0.
+9. **License.** charter uses Apache-2.0.
 10. **Remote repository.** Currently local-only with no remote configured.
 
 ## Order of work
 
 1. Repository setup, principles, and this founding note. Done 2026-12-02.
 2. Log port and SQLite implementation, tested standalone. Done 2026-12-02; see "The log, built".
-3. Host: log-folded records, submit, and receive. Verification: run flint-lang's returns desk with function actors, kill the process mid-enactment, and finish from the log alone in a fresh process. Done 2026-12-02; see "The host, built".
+3. Host: log-folded records, submit, and receive. Verification: run charter's returns desk with function actors, kill the process mid-enactment, and finish from the log alone in a fresh process. Done 2026-12-02; see "The host, built".
 4. Role actors: function, human form, and LLM. Turn structure and human form done 2026-12-02. LLM agent harness built and rebuilt on Pydantic AI the same day; see "The agent harness, built twice". Decision-model actor done 2026-12-02; see "The decision actor, built".
 5. Knowledge base: ontology-validated entities and relationships, filtered listing, trigram search, and REST API, tested without a host. Done 2026-12-02; see "The knowledge base, built". Scope narrowed beforehand to omit an internal log, receipts, and gate. Gate built separately 2026-12-02; see "The gate, built".
    Knowledge server (added outside the original sequence): done 2026-12-02; see "The knowledge server, built".
@@ -186,19 +186,19 @@ Rules and rationale live in [log.md](log.md).
 
 Rules, entry schema, choices, and limits live in [host.md](host.md).
 
-**What was built.** `tinderbox.host`: `Host` (`opening`, `submit`, `turns`, `receive`, `records`; `opening` and `turns` were named `openings` and `enabled` until the actors were built), plus `hop` and `run` helpers for function actors. `examples/returns-desk/desk.py` wires five roles on one host backed by a file log, using the returns-desk charter and protocol copied from flint-lang at `0955ceb`.
+**What was built.** `tinderbox.host`: `Host` (`opening`, `submit`, `turns`, `receive`, `records`; `opening` and `turns` were named `openings` and `enabled` until the actors were built), plus `hop` and `run` helpers for function actors. `examples/returns-desk/desk.py` wires five roles on one host backed by a file log, using the returns-desk charter and protocol copied from charter at `0955ceb`.
 
 **Step verification.** Ran the returns desk with two returns, killed the process after the fourth message, and started a fresh process with only the log file: it finished both returns without restarting either, recording each of the eight messages once as sent and once as received. A third process found no remaining work.
 
 **Test suite.** 18 tests for HOST-1 through HOST-17, including: two separate hosts manually exchanging messages producing records identical to a single combined host; out-of-order arrivals; a restarted host adding a new role and delivering queued messages; rejecting logs with conflicting parameter bindings. 65 tests total (~7 s); pyright clean. Two mutation checks failed tests as expected (skipping startup delivery: 1 failure; sharing one record across roles: 11 failures).
 
-**Key choice: one record per role even on a single host.** flint-lang allows sharing one record across co-located agents, while noting this changes semantics because a role can send earlier (specification section 9.3 note). Tinderbox uses per-role records so behaviour is identical whether roles share a host or run separately, at the cost of two log entries per local message (a shared-record host would be less code).
+**Key choice: one record per role even on a single host.** charter allows sharing one record across co-located agents, while noting this changes semantics because a role can send earlier (specification section 9.3 note). Tinderbox uses per-role records so behaviour is identical whether roles share a host or run separately, at the cost of two log entries per local message (a shared-record host would be less code).
 
 **Peer-model insight.** No single role's record shows that a return is complete except the customer's, because other roles have not observed every parameter. "Done" is therefore not a host method; the example derives it from the log.
 
-**Open questions touched.** Entry schema (question 3) settled. Compare-and-append was not added to the log: instead, the host checks each returned offset and aborts if another writer intervened (detects concurrent writers without locking). `flint` is omitted from `pyproject.toml` dependencies because the PyPI name is not ours; it is installed from the local checkout.
+**Open questions touched.** Entry schema (question 3) settled. Compare-and-append was not added to the log: instead, the host checks each returned offset and aborts if another writer intervened (detects concurrent writers without locking). `charter` is omitted from `pyproject.toml` dependencies because the PyPI name is not ours; it is installed from the local checkout.
 
-**Proposed flint-lang improvement (not made there).** The host computes a message's enactment key by combining three unspecified reference functions. Adding a single function there ("the enactment of this message") would provide a cleaner seam (raised rather than changed per tripwire 7).
+**Proposed charter improvement (not made there).** The host computes a message's enactment key by combining three unspecified reference functions. Adding a single function there ("the enactment of this message") would provide a cleaner seam (raised rather than changed per tripwire 7).
 
 **Lines.** 518 source (`host`), 178 example, 568 tests, 119 `host.md`, +1 line in `tests/test_components.py`. Nothing removed.
 
@@ -249,7 +249,7 @@ Dispatch seam decisions (full details in [actors.md](actors.md)):
 
 **First build (discarded).** Used only the standard library: `agent(...)` built from nested closures, inline prompt strings, and a custom `tinderbox.providers` module for chat completions. Passed 106 tests and completed four returns against a local model endpoint, but was rejected before commit for four architectural reasons:
 
-- **External dependencies are acceptable.** Unlike the pure flint-lang reference engine, Tinderbox does not aim for zero external dependencies; FastAPI, Pydantic, and Pydantic AI are standard tools suited to the runtime stack.
+- **External dependencies are acceptable.** Unlike the pure charter reference engine, Tinderbox does not aim for zero external dependencies; FastAPI, Pydantic, and Pydantic AI are standard tools suited to the runtime stack.
 - **Prompts must be customizable.** Inline prompt assembly forced editing source code to adjust prompts.
 - **Object-oriented structure and standard providers.** Prefer an object-oriented structure built on established provider libraries rather than nested closures and a hand-rolled OpenAI-compatible client.
 - **First-class async.** Async should be the primary model—calling synchronous functions from coroutines is straightforward, whereas the reverse is not.
@@ -260,7 +260,7 @@ Updated principle 10 accordingly (and principle 5, which previously stated actor
 
 | Component | Description |
 |---|---|
-| `tinderbox.actors.AgentActor` | Class built on Pydantic AI using two runs: `work` and `decide`. Pydantic AI handles the agent loop, tools, retries, usage limits, and model backends; `AgentActor` adds turn prompts, flint-lang JSON Schema constrained output, engine validation, and disabling tools during `decide`. Each step is an overridable method. |
+| `tinderbox.actors.AgentActor` | Class built on Pydantic AI using two runs: `work` and `decide`. Pydantic AI handles the agent loop, tools, retries, usage limits, and model backends; `AgentActor` adds turn prompts, charter JSON Schema constrained output, engine validation, and disabling tools during `decide`. Each step is an overridable method. |
 | `tinderbox.actors.Prompts` | Six Jinja templates in a directory, each exposed as an overridable method so deployments can customize individual templates, folders, or methods. |
 | `tinderbox.providers` | Removed; replaced by Pydantic AI's built-in OpenAI-compatible and other model providers. |
 | `Dispatcher.run` | Converted to an async generator supporting both async and sync actors (DISP-14) and reporting failed turns alongside outcomes (DISP-13). |
@@ -309,7 +309,7 @@ Updated principle 10 accordingly (and principle 5, which previously stated actor
 
 **Finding during implementation.** Pydantic AI's automatic agent-output mapping rejected the transaction JSON Schema, so `DecisionActor` invokes `model.decide` directly using questions rendered from templates.
 
-**Future idea (not yet pursued).** Using Pydantic and Python's `Protocol` to describe a Flint protocol entirely in Python via type annotations (e.g., `pydantic-ai-protocols`), runnable by the engine. Representing each message as a Pydantic model would allow Pydantic AI's native output mapping to serve both LLM and decision actors, shrinking both implementations.
+**Future idea (not yet pursued).** Using Pydantic and Python's `Protocol` to describe a Charter protocol entirely in Python via type annotations (e.g., `pydantic-ai-protocols`), runnable by the engine. Representing each message as a Pydantic model would allow Pydantic AI's native output mapping to serve both LLM and decision actors, shrinking both implementations.
 
 **Not yet built:** continuous/scale values, hybrid functions filling non-enum parameters, and probability receipts.
 
@@ -351,7 +351,7 @@ Design decisions live in [gate.md](gate.md): protocol roles double as gate roles
 
 **Lines.** 549 source across 6 files, 568 tests across 6 files, 144 `gate.md`.
 
-**Dependencies.** None added (flint-lang for protocol roles).
+**Dependencies.** None added (charter for protocol roles).
 
 **Not yet built:** own-data access (deferred); principals, sign-in, and keys (outer layer); host reuse of gate grants; HTTP API or CLI for grants; property-level scopes; agent tools reading the knowledge base. (Principals, sign-in, and HTTP/CLI grant management were added later the same day in the knowledge server below, where `Gated` moved out of the gate package.)
 
@@ -430,7 +430,7 @@ Wired log, host, and actors into the plugin kernel via a dedicated runtime servi
 
 **Consumer-owned offsets and CQRS state store (settled the same day).** At this point, the log tracked no consumers, the host scanned from offset 0 on startup (measured at 0.45 s for 9,336 entries / 1,000 completed returns), and the bridge would be the first consumer needing a persisted cursor. Comparing server-managed consumer groups against consumer-owned offsets settled on each downstream store tracking its own offset while the log remains stateless. For an append-only, full-retention log (no compaction) scaling to millions of entries under at-least-once delivery, consumer-owned offsets map cleanly onto Kafka (manual partition assignment plus `seek()` to the consumer's stored offset, with explicit `earliest`, `latest`, or offset-based positioning).
 
-Avoiding full startup scans and unbounded memory growth motivated moving the host's folded enactment state from in-memory structures to a disk-backed CQRS read model (`StateStore` port in `tinderbox.host`, with `MemoryState` and single-table `SqliteState`). Each row stores the full per-role enactment record, send-readiness flag, and parked turn keyed by `(protocol, role, enactment)`, alongside a cursor mark (next offset + previous entry digest). (Terminology note: Tinderbox uses *entry* for log items and *record* for flint-lang's per-role enactment state.) The host fetches single rows by key and updates state once per call after log appends, so restarts fold only the tail and crashes at any point recover cleanly; a store mismatched to the log is rejected rather than silently rebuilt (since that indicates log truncation). Because the server holds the single authoritative record, concurrent submissions from separate browser tabs immediately return `refused` on conflict, preserving flint-lang's single-copy-per-agent invariant.
+Avoiding full startup scans and unbounded memory growth motivated moving the host's folded enactment state from in-memory structures to a disk-backed CQRS read model (`StateStore` port in `tinderbox.host`, with `MemoryState` and single-table `SqliteState`). Each row stores the full per-role enactment record, send-readiness flag, and parked turn keyed by `(protocol, role, enactment)`, alongside a cursor mark (next offset + previous entry digest). (Terminology note: Tinderbox uses *entry* for log items and *record* for charter's per-role enactment state.) The host fetches single rows by key and updates state once per call after log appends, so restarts fold only the tail and crashes at any point recover cleanly; a store mismatched to the log is rejected rather than silently rebuilt (since that indicates log truncation). Because the server holds the single authoritative record, concurrent submissions from separate browser tabs immediately return `refused` on conflict, preserving charter's single-copy-per-agent invariant.
 
 **Plugin boundary rule.** Rather than configuring the state store as a `runtime` setting, `StateStore` is provided by dedicated plugins (`sqlite-state`, `memory-state`). Any swappable component is modeled as a plugin providing a service, even when it has only a single consumer, keeping the architecture composable like a toolkit rather than a monolithic control plane.
 
@@ -498,7 +498,7 @@ Migrated all six executable packages (`log`, `kernel`, `identity`, `service`, `r
 
 | Question | Decision |
 |---|---|
-| Where projection rules are declared | In the deployment file keyed by protocol and message (not in the protocol charter, keeping flint-lang untouched), backed by an overridable method for code projections. |
+| Where projection rules are declared | In the deployment file keyed by protocol and message (not in the protocol charter, keeping charter untouched), backed by an overridable method for code projections. |
 | Handling entries that fail to apply | Quarantine the entry (with its offset and error) alongside the cursor mark, continue processing the stream, and retry quarantined entries on startup or operator request. |
 
 **Consistency ADR.** Documented the eventual-consistency model explicitly in [ADR 0001](contributing/decisions/0001-the-dispatcher-does-not-wait-for-the-knowledge-base.md): agents may be dispatched before the bridge finishes projecting the triggering entry, and the ADR outlines how to strengthen consistency later if needed.
@@ -590,7 +590,7 @@ Executed `apps/kindling/docs/iteration-1.md` and resolved the three immediately 
 
 **Changes implemented.** Added `document_of(charter, name=None, budget=3000)` (with `NoSuchProtocol` and `NotShownSafe`) and the `compile` CLI command in `tinderbox.runtime`, reproducing `refund.protocol.json` byte-for-byte. Added `parse_quoted` to the query parser for `in` lists and groups. Configured `testpaths` in root `pyproject.toml` so Tinderbox's suite excludes `apps/`.
 
-**Proposed flint-lang cleanup (not made there).** `flint.verifier.verdict.verdict` returns a plain `dict` while `ProtocolDocument.with_verdict` expects a `Verdict`, forcing callers to cast.
+**Proposed charter cleanup (not made there).** `charter.verifier.verdict.verdict` returns a plain `dict` while `ProtocolDocument.with_verdict` expects a `Verdict`, forcing callers to cast.
 
 **Verification.** 377 Tinderbox tests (~36 s) + 6 Kindling tests; pyright clean. 2 new tests (FIND-9, RUNTIME-11). All 24 mutation checks failed; removed two unreachable code paths beforehand.
 

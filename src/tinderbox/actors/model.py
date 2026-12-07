@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from flint.adapters.schemas import Schemas
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.adapters.schemas import Schemas
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai.exceptions import ModelAPIError, ModelQuotaExceededError, ModelRequestRejectedError, UsageLimitExceeded
 
 from tinderbox.actors.prompts import Prompts
@@ -23,7 +23,7 @@ class Supply:
         name: Parameter name.
         kind: Human- and model-readable type summary.
         instruction: Optional deployment instruction for this parameter.
-        schema: JSON Schema published by flint-lang for this parameter.
+        schema: JSON Schema published by charter for this parameter.
     """
 
     name: str
@@ -61,7 +61,7 @@ class TurnContext:
     """Read-only turn context passed as Pydantic AI ``deps`` to prompts and tools.
 
     Attributes:
-        protocol: Flint protocol definition for the enactment.
+        protocol: Charter protocol definition for the enactment.
         turn: Validated ``Turn`` payload.
         brief: Deployment-supplied role brief.
         offers: One ``Offer`` per turn template, in template order.
@@ -159,7 +159,7 @@ class ModelActor:
     """Base class for model-driven actors.
 
     Args:
-        protocol: Flint protocol definition for the enactment.
+        protocol: Charter protocol definition for the enactment.
         brief: Deployment-specific description of the role shown to the model.
         instructions: Optional mapping of message names to message instructions
             (as in a protocol document header), and of ``Message.value`` or

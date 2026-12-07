@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from flint.ail import Charters
-from flint.document import ProtocolDocument
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.ail import Charters
+from charter.document import ProtocolDocument
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from runtime_data import DESK, DOCUMENT, ACTORS, QUICK, Flaky, Support, done, assigned, sent, until

@@ -75,7 +75,7 @@ async def roles(admin: Admin) -> list[str]:
 
 
 @router.post("/protocols", status_code=201)
-async def load(document: Annotated[dict[str, Any], Body(description="A protocol document of flint-lang, with a verdict that shows the protocol safe.")], admin: Admin) -> LoadedProtocolResponse:
+async def load(document: Annotated[dict[str, Any], Body(description="A protocol document of charter, with a verdict that shows the protocol safe.")], admin: Admin) -> LoadedProtocolResponse:
     """Load a verified protocol document so its roles can hold grants.
     Requires `gate.grants:write`."""
     return LoadedProtocolResponse(protocol=await admin.load(document))

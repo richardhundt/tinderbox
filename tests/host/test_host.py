@@ -10,9 +10,9 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from flint.engine import Engine
-from flint.engine.errors import InvalidSeed
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.engine.errors import InvalidSeed
+from charter.model.protocol import Protocol
 
 from tinderbox.host import FORM, ConcurrentWriterError, Dispatcher, DispatchResult, Host, InvalidLogEntryError
 from tinderbox.log import SqliteLog

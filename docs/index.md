@@ -1,6 +1,6 @@
 # Tinderbox
 
-A modular Python runtime stack for running [Agent Interaction Language (`flint-lang`)](https://richardhundt.github.io/flint-lang/) multi-agent protocols in production over [Firebox](https://richardhundt.github.io/firebox/).
+A modular Python runtime stack for running [Agent Interaction Language (`charter`)](https://richardhundt.github.io/charter/) multi-agent protocols in production over [Firebox](https://richardhundt.github.io/firebox/).
 
 Tinderbox turns pure protocol definitions into working applications without heavyweight platform infrastructure—combining a durable append-only log, pluggable human and LLM actors, an ontology-validated knowledge base, role-scoped RBAC, and composable YAML deployments.
 
@@ -33,7 +33,7 @@ Requires **Python 3.13+**.
 
 ```bash
 python3.13 -m venv _venv
-_venv/bin/pip install -e ../flint-lang          # protocol engine (local checkout)
+_venv/bin/pip install -e ../charter          # protocol engine (local checkout)
 _venv/bin/pip install -e '.[test]'
 _venv/bin/pip install -e ../firebox --no-deps   # plugin kernel (local checkout)
 _venv/bin/python -m pytest
@@ -79,7 +79,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | Package | Responsibility | Reference |
 |---|---|---|
 | <span class="tb-dot"></span>`tinderbox.log` | Durable append-only log of JSON entries (`Log` port, `SqliteLog`, CLI). | [log.md](log.md) |
-| <span class="tb-dot"></span>`tinderbox.host` | Folds log entries through `flint-lang`'s engine into per-role enactment records (`Host`, `StateStore`, `SqliteState`) and schedules single-flight turns (`Dispatcher`, `RetryPolicy`). | [host.md](host.md) |
+| <span class="tb-dot"></span>`tinderbox.host` | Folds log entries through `charter`'s engine into per-role enactment records (`Host`, `StateStore`, `SqliteState`) and schedules single-flight turns (`Dispatcher`, `RetryPolicy`). | [host.md](host.md) |
 | <span class="tb-dot"></span>`tinderbox.actors` | Role implementations: HTML `form`/`transaction` for humans, `AgentActor` (LLM work/decide harness), and `DecisionActor` (classification/enum model). | [actors.md](actors.md) |
 | <span class="tb-dot"></span>`tinderbox.knowledge` | Ontology-validated entities and links over SQLite with PostgREST filtering and trigram search (`KnowledgeBase`, `Store`, `SqliteStore`). | [knowledge.md](knowledge.md) |
 | <span class="tb-dot"></span>`tinderbox.gate` | Role-scoped `noun:verb` permissions (`Gate`, `Scopes`, `GrantStore`, `SqliteGrantStore`). | [gate.md](gate.md) |
@@ -106,7 +106,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 ## Scope boundaries
 
 - **No monolithic control plane:** Each deployment is a self-contained directory of SQLite files. Multi-tenancy is composed via isolated Firebox plugin groups (`MountedGroup` + `isolate: true`), never tenant columns.
-- **Engine lives upstream:** Protocol parsing, verification, and decision semantics live in [flint-lang](https://richardhundt.github.io/flint-lang/) and are consumed purely as a library.
+- **Engine lives upstream:** Protocol parsing, verification, and decision semantics live in [charter](https://richardhundt.github.io/charter/) and are consumed purely as a library.
 - **Kernel lives upstream:** Plugin lifecycle, dependency resolution, live reloading, supervision, and YAML patching live in [Firebox](https://richardhundt.github.io/firebox/).
 
 ## License

@@ -42,7 +42,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from pydantic_ai.models import Model
 from pydantic_ai.models.decision import DecisionModel, DecisionModelSettings
 from pydantic_ai.models.openai import OpenAIChatModel

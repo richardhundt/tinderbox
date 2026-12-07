@@ -1,6 +1,6 @@
 """Log-backed protocol host and reactive actor dispatcher.
 
-``flint-lang``'s engine is pure: it takes a record and returns an outcome.
+``charter``'s engine is pure: it takes a record and returns an outcome.
 ``Host`` persists every accepted message as a log entry and reconstructs each
 role's per-enactment record from those entries, preserving state across
 restarts.
@@ -35,7 +35,7 @@ and re-enable one with ``dispatcher.release(...)``.
 Full API contracts, entry schemas, and invariants are documented in
 ``docs/host.md``.
 
-Layer: component. Imports ``flint-lang`` and the standard library only. Does not
+Layer: component. Imports ``charter`` and the standard library only. Does not
 import ``tinderbox.log``; accepts any log implementing ``append`` and ``read``.
 """
 

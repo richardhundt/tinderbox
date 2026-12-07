@@ -19,7 +19,7 @@ access-control engine.
 built-in SQLite backend. See `docs/gate.md` for rules, design choices, and
 limits.
 
-Layer boundary: standalone component. Imports `flint-lang` (for protocol role
+Layer boundary: standalone component. Imports `charter` (for protocol role
 definitions) and no other `tinderbox` component.
 """
 

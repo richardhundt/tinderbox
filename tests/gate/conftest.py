@@ -7,9 +7,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from flint.ail import Charters
-from flint.document import ProtocolDocument
-from flint.model.protocol import Protocol
+from charter.ail import Charters
+from charter.document import ProtocolDocument
+from charter.model.protocol import Protocol
 
 from tinderbox.gate import Gate, SqliteGrantStore
 

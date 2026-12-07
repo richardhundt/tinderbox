@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from runtime_data import DESK
 
 from tinderbox.log import SqliteLog

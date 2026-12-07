@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from service_data import SHOP
-from flint.model.models import RuleBroken
+from charter.model.models import RuleBroken
 
 from tinderbox.gate import Gate, Scopes, SqliteGrantStore, UnknownNounError, UnknownRoleError
 from tinderbox.identity import Identity, InvalidCredentialsError, InvalidTokenError, RoleNotBoundError, SqlitePrincipalStore, Tokens

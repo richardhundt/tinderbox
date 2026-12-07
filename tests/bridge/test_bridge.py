@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from bridge_data import DESK, FACTS, QUICK, ROLES, SHOP, applied, desk_run, running, until, whole
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from pydantic import JsonValue, ValidationError
 
 from tinderbox.bridge import Bridge, EntityFact, Facts, InvalidFactsError, LinkFact, MarkMismatchError, Position, SetAside, digest

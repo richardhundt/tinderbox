@@ -13,11 +13,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import flint.verifier.verdict
-from flint.ail import Charters
-from flint.document import ProtocolDocument
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+import charter.verifier.verdict
+from charter.ail import Charters
+from charter.document import ProtocolDocument
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.decision import ChoiceAnswer, ChoiceQuestion, DecisionAnswer, DecisionModel, DecisionModelSettings, DecisionRequest, DecisionResponse, NoulAnswer
@@ -86,7 +86,7 @@ def triage_document() -> Any:
     shows it safe: a role that a decision model can act as."""
     source = (ROOT / "examples" / "triage" / "triage.charter").read_text(encoding="utf-8")
     document = ProtocolDocument.from_json(Charters().documents(source)["Triage"])
-    verdict: Any = flint.verifier.verdict.verdict(document.protocol, max_states=3000)
+    verdict: Any = charter.verifier.verdict.verdict(document.protocol, max_states=3000)
     return document.with_verdict(verdict).to_json()
 
 

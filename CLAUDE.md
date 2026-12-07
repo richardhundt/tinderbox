@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code when working in this repository. Drafted by Claude on 2026-12-02 from flint-lang's file. Richard owns this file and may change it.
+Guidance for Claude Code when working in this repository. Drafted by Claude on 2026-12-02 from charter's file. Richard owns this file and may change it.
 
 ## Read first
 
@@ -14,10 +14,10 @@ Richard decides the open questions in the founding note. Do not decide them by i
 
 | Checkout | Contents | Rule |
 |---|---|---|
-| `/Users/richard/Code/flint-lang` | the language, the engine and the verifier | A dependency. It is read-only from a session in this repository. If this project needs a change in it, raise the change with Richard. |
+| `/Users/richard/Code/charter` | the language, the engine and the verifier | A dependency. It is read-only from a session in this repository. If this project needs a change in it, raise the change with Richard. |
 | `/Users/richard/Projects/flint-platform` | the platform, a prototype | Read-only. Do not copy anything from it without Richard's approval. Its `CLAUDE.md` and `PRINCIPLES.md` do not apply here. |
 
-For a question about the engine's behaviour, read flint-lang's specification (`docs/specification.md`, section 9) and cite the rule.
+For a question about the engine's behaviour, read charter's specification (`docs/specification.md`, section 9) and cite the rule.
 
 ## Claims
 

@@ -4,9 +4,9 @@
     python -m tinderbox.runtime parked desk.sqlite refund.protocol.json --state desk.state
     python -m tinderbox.runtime release desk.sqlite refund.protocol.json Refund/support '{"returnId": "R-1"}' --state desk.state
 
-`compile` compiles a flint-lang charter into the JSON protocol document
-referenced under `protocols` in a deployment config, embedding the flint-lang
-verifier verdict required by flint-lang's loader.
+`compile` compiles a charter charter into the JSON protocol document
+referenced under `protocols` in a deployment config, embedding the charter
+verifier verdict required by charter's loader.
 
 `parked` and `release` open the log and register every role of the given
 protocols, mirroring the runtime. If `--state` is provided, parked turns are
@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from flint.ail import CharterError
+from charter.ail import CharterError
 
 from tinderbox.host import InvalidStateFileError, MemoryState, SqliteState, StateMismatchError, StateStore
 from tinderbox.log import SqliteLog

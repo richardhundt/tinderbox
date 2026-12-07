@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from flint.engine import Engine
+from charter.engine import Engine
 from bridge_data import DESK, DOCUMENT, FACTS, SHOP, until
 
 from tinderbox.bridge import Bridge, GatedBridge, InvalidFactsError

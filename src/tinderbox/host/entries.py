@@ -37,7 +37,7 @@ class HostEntry(TypedDict):
         kind: ``"sent"`` or ``"received"``.
         role: Local role whose record this entry updates.
         seed: Seed of the role's record.
-        message: Normalized ``flint-lang`` sent message.
+        message: Normalized ``charter`` sent message.
         envelope: Caller-owned metadata; opaque to the host.
     """
 

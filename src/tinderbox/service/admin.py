@@ -16,7 +16,7 @@ these dot-qualified nouns (entity-type labels never contain `.`).
 
 from __future__ import annotations
 
-import flint.document
+import charter.document
 
 from tinderbox.gate import READ, WRITE, Gate, Scopes
 from tinderbox.identity import Identity, Principal
@@ -72,14 +72,14 @@ class Administration:
     # -- roles and grants --------------------------------------------------------------
 
     async def load(self, document: object) -> str:
-        """Load a protocol document via `flint.document.load` and register its roles.
+        """Load a protocol document via `charter.document.load` and register its roles.
 
-        `flint.document.load` rejects documents without a passing safety verdict.
+        `charter.document.load` rejects documents without a passing safety verdict.
 
         Returns:
             The loaded protocol's name.
         """
-        protocol = flint.document.load(document)
+        protocol = charter.document.load(document)
         await self.gate.load(protocol)
         return protocol.name
 

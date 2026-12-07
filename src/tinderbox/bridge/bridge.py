@@ -32,7 +32,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from pydantic import JsonValue
 
 from tinderbox.bridge.facts import Facts

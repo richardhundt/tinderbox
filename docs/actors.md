@@ -28,10 +28,10 @@ Both model-driven actors are built on Pydantic AI, and any actor may be an async
 |---|---|
 | `protocol` | Content hash of the protocol. |
 | `role` | Name of the acting role. |
-| `templates` | Non-empty list of flint-lang message templates the role can currently send in this enactment. |
-| `record` | The role's local record for this enactment, in flint-lang's format. |
+| `templates` | Non-empty list of charter message templates the role can currently send in this enactment. |
+| `record` | The role's local record for this enactment, in charter's format. |
 
-**An actor receives its role's record alongside its templates.** flint-lang's driver passes a mapper its templates alone because flint-lang's record contains messages from every role. Tinderbox maintains a separate record per role containing only what that role sent or received, so passing the record shows the actor what its role has done without exposing messages it has not seen.
+**An actor receives its role's record alongside its templates.** charter's driver passes a mapper its templates alone because charter's record contains messages from every role. Tinderbox maintains a separate record per role containing only what that role sent or received, so passing the record shows the actor what its role has done without exposing messages it has not seen.
 
 A `Turn` is plain data: the host constructs it and `tinderbox.actors` consumes it without either package importing the other. The `tinderbox.actors` package (and `tinderbox.host` for the three value helpers) exports helper functions for working with turns and parameter schemas:
 
@@ -40,7 +40,7 @@ A `Turn` is plain data: the host constructs it and `tinderbox.actors` consumes i
 - `template_values(template)` merges `template["keys"]` and `template["in"]` into one dictionary so callers can read `@key` parameters and non-key `in` parameters uniformly without remembering which sub-mapping holds a given input.
 - `record_values(record)` merges `record["entry"]` (`@key` bindings) with all `cell["values"]` in `record["cells"]`.
 - `turn_values(turn, message=None)` returns `template_values(template)` for a named enabled message (raising `KeyError` if absent), or merges `record_values(turn["record"])` with every enabled template's `keys` and `in` bindings when `message` is omitted.
-- `is_nullable(schema)` reports whether a flint-lang parameter JSON Schema allows `null`.
+- `is_nullable(schema)` reports whether a charter parameter JSON Schema allows `null`.
 - `describe_schema(schema)` formats a concise human- and model-readable type description from a parameter JSON Schema.
 
 ## Human-driven roles (HTML forms)
@@ -72,7 +72,7 @@ given = transaction(protocol, turn, posted_fields)                # convert post
 | List, struct, or `JSON` | `<textarea>` accepting JSON text. |
 | Nullable parameter | Same input without `required`; a nullable `Boolean` renders as a `<select>` with empty (`null`), `true`, and `false` options. |
 
-Input selection is driven by the JSON Schema that flint-lang publishes for each message (`flint.adapters.schemas`), not by inspecting the protocol AST directly.
+Input selection is driven by the JSON Schema that charter publishes for each message (`charter.adapters.schemas`), not by inspecting the protocol AST directly.
 
 ### Example
 
@@ -96,12 +96,12 @@ python examples/returns-desk/counter.py desk.sqlite --role support --port 8765
 ### Known limits
 
 - **Lists, structs, and `JSON` values are entered as raw JSON text.** Structs are not expanded into per-field inputs.
-- **`DateTime` values are entered as text** in flint-lang's format, because the browser `<input type="datetime-local">` control omits time zones.
+- **`DateTime` values are entered as text** in charter's format, because the browser `<input type="datetime-local">` control omits time zones.
 - **No manual browser inspection.** Tests verify the rendered HTML using an HTML parser.
 
 ## The agent harness
 
-The agent harness is built on Pydantic AI (`>=2.77`) with an async-first, object-oriented design and externalized prompt templates. Unlike the minimal-dependency `flint-lang` engine, Tinderbox delegates model provider integration, tool loops, and usage tracking to Pydantic AI, keeps prompts overridable without editing source, and treats async coroutines as first-class (since synchronous functions can be called from coroutines, whereas the reverse is harder).
+The agent harness is built on Pydantic AI (`>=2.77`) with an async-first, object-oriented design and externalized prompt templates. Unlike the minimal-dependency `charter` engine, Tinderbox delegates model provider integration, tool loops, and usage tracking to Pydantic AI, keeps prompts overridable without editing source, and treats async coroutines as first-class (since synchronous functions can be called from coroutines, whereas the reverse is harder).
 
 ```python
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -137,7 +137,7 @@ From the outside, `support` is a standard async actor: it accepts a `Turn` and r
 | Owner | Responsibility |
 |---|---|
 | Pydantic AI | Request/tool-call loop, tool argument schemas, retries, `UsageLimits`, model/provider clients, and `FunctionModel` for tests. |
-| Tinderbox (`AgentActor`) | Rendering the turn as prompts, deriving decision schemas from flint-lang, validating answers with the engine, and closing tools during the decision stage. |
+| Tinderbox (`AgentActor`) | Rendering the turn as prompts, deriving decision schemas from charter, validating answers with the engine, and closing tools during the decision stage. |
 | Deployment | Prompt overrides (`Prompts`), tools and toolsets, usage limits, and model configuration. |
 
 Each turn executes two sequential Pydantic AI agent runs:
@@ -200,7 +200,7 @@ Templates have access to `role`, `protocol`, `brief`, `record`, `tools` (Boolean
 | AGENT-2 | The first request includes the role, brief, record, and every available message with its instruction, fixed `copy` fields, `reads`, and each `supply` parameter's type description. Identical turns produce identical requests. |
 | AGENT-3 | Tools are open during Work. Tool calls return their results to the model, and Work ends when the model responds without a tool call. |
 | AGENT-4 | `UsageLimits` bound Work, after which the model decides on the history gathered so far. `trim_incomplete_messages` drops any trailing model response whose tool calls were cut off by a limit before Decide runs. If a limit stops Work before the model has produced any complete response, `UsageLimitExceeded` is raised and the turn fails. When `request_limit == 0`, Work is skipped and the model decides in a single request. |
-| AGENT-5 | Decide constrains output to one flint-lang schema per available message, retains the same tool declarations with `tool_choice="none"`, and offers no option to send nothing. |
+| AGENT-5 | Decide constrains output to one charter schema per available message, retains the same tool declarations with `tool_choice="none"`, and offers no option to send nothing. |
 | AGENT-6 | Any tool call attempted during Decide does not execute; `ClosedToolset` responds with the `closed` prompt. |
 | AGENT-7 | Output that is not valid JSON, does not match an available message of the turn, or is rejected by the engine triggers a retry with the rejection reason. Exhausting `attempts` raises `NoMessageError`. |
 | AGENT-8 | Deployments can override prompts via inline strings (`templates=`), a directory (`directory=`), or subclass methods without modifying source. Unknown template names, missing directories, and undefined template variables raise errors. |
@@ -212,7 +212,7 @@ Templates have access to `role`, `protocol`, `brief`, `record`, `tools` (Boolean
 | AGENT-14 | Model-actor exceptions are partitioned into `TRANSIENT` and `PERMANENT`. A rejected endpoint request is permanent: over the wire, an HTTP 401 parks the turn on the first attempt. |
 | AGENT-15 | An `observe` callback receives AG-UI events in order for every step, system instruction, model request, tool call (arguments and result), model text/reasoning output, and rejected decision with its feedback. Every started step emits a matching step-finished event regardless of how it terminates. Omitting `observe` leaves turn behavior unchanged. Async `observe` callbacks are awaited before the next model request. |
 
-Over the wire, Pydantic AI formats a multi-message `NativeOutput` union as `{"result": {"kind": "Approve", "data": {...}}}`, where `data` conforms to flint-lang's transaction schema. When only one message is available in the turn, Pydantic AI does not add the `result` wrapper and expects the transaction object directly: `{"protocol": "sha256:...", "message": "Patch1", "keys": {...}, "out": {...}}`. Real model endpoints follow the schema automatically; test `FunctionModel` stubs can inspect `output_object` on the request parameters to see which form is requested.
+Over the wire, Pydantic AI formats a multi-message `NativeOutput` union as `{"result": {"kind": "Approve", "data": {...}}}`, where `data` conforms to charter's transaction schema. When only one message is available in the turn, Pydantic AI does not add the `result` wrapper and expects the transaction object directly: `{"protocol": "sha256:...", "message": "Patch1", "keys": {...}, "out": {...}}`. Real model endpoints follow the schema automatically; test `FunctionModel` stubs can inspect `output_object` on the request parameters to see which form is requested.
 
 ### Error classification and turn failures
 
@@ -385,7 +385,7 @@ All five turns completed in 4 seconds. With `--threshold 0.9`, two tickets were 
 |---|---|
 | Calls `DecisionModel.decide` directly instead of wrapping it in a Pydantic AI `Agent`. | Pydantic AI's agent wrapper rejected transaction schemas containing constants and keys and auto-generated question wording. `decide` is the public single-request API and keeps all prompt text in Tinderbox templates. Because decision models have no tools, loops, or retries, an agent wrapper adds no value. |
 | One request per turn asks for all offers' parameters alongside `message`. | Completes in a single model forward pass. Trade-off: answers for unselected messages are discarded. |
-| Matches ontology enumerations by exact value set rather than by name. | Flint charter enumerations are anonymous. Trade-off: an ontology cannot contain two distinct enumerations with identical value sets for the same role. |
+| Matches ontology enumerations by exact value set rather than by name. | Charter charter enumerations are anonymous. Trade-off: an ontology cannot contain two distinct enumerations with identical value sets for the same role. |
 | Confidence `threshold` is optional and disabled by default. | Uses the calibrated probabilities that decision models provide and LLMs lack. Trade-off: a single threshold applies to every question. |
 | Threshold checks the model's probability for the chosen option directly. | Clear semantics; the answer object's separate `confidence` field is ignored. |
 | `UndecidedError` (including `LowConfidenceError`) is classified as `PERMANENT`. | Decision models are deterministic for a given state, so retrying without human intervention produces the same result. A deployment using a stochastic decision model can move the class to `TRANSIENT`. |
@@ -394,7 +394,7 @@ All five turns completed in 4 seconds. With `--threshold 0.9`, two tickets were 
 
 ### Known limits
 
-- **Enumerations and Booleans only.** Scalar score questions supported by decision models are unused because Flint charters have no bounded-score type.
+- **Enumerations and Booleans only.** Scalar score questions supported by decision models are unused because Charter charters have no bounded-score type.
 - **No mixed value sourcing.** A decision model cannot drive a role that also needs a generated label or timestamp, even if a helper function could supply it.
 - **Per-question probabilities are not persisted separately.** Setting `confidence="<param>"` carries the turn's minimum calibrated probability (`min(probs)`) in-band on the outgoing message (`Float`, `Decimal`, or `String`), while full per-option distributions remain available in `LowConfidenceError` (and parked log entries) when `threshold` is set.
 - **Single threshold per actor** rather than per-question thresholds.

@@ -8,9 +8,9 @@ from collections.abc import Mapping
 from html import escape
 from typing import Any
 
-from flint.adapters.schemas import Schemas
-from flint.engine.types import Template, Transaction
-from flint.model.protocol import Protocol
+from charter.adapters.schemas import Schemas
+from charter.engine.types import Template, Transaction
+from charter.model.protocol import Protocol
 
 from tinderbox.actors.turns import describe_schema, is_nullable, template_of, validate_turn
 
@@ -86,7 +86,7 @@ def form(protocol: Protocol, turn: object, *, action: str = "", instructions: Ma
     or styles.
 
     Args:
-        protocol: Flint protocol definition for the turn.
+        protocol: Charter protocol definition for the turn.
         turn: Turn payload to validate and render.
         action: Target URL for each form's ``action`` attribute.
         instructions: Optional mapping from message name to descriptive text.
@@ -136,7 +136,7 @@ def transaction(protocol: Protocol, turn: object, fields: Mapping[str, str]) -> 
     trusting the posted values directly. Value validity is left to the engine.
 
     Args:
-        protocol: Flint protocol definition for the turn.
+        protocol: Charter protocol definition for the turn.
         turn: Turn payload to validate against.
         fields: Mapping of posted HTML form field names to string values.
 

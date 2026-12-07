@@ -39,7 +39,7 @@ class TurnResponse(BaseModel):
     keys: dict[str, JsonValue]
     """Enactment entry keys present in the record (empty for an opening turn)."""
     templates: list[dict[str, JsonValue]]
-    """Flint-lang message templates available to send, describing copied, read,
+    """Charter message templates available to send, describing copied, read,
     and supplied fields."""
     record: dict[str, JsonValue]
     """The role's local record of messages sent and received."""
@@ -49,7 +49,7 @@ class Message(BaseModel):
     """Filled message template submitted to the runtime."""
 
     transaction: dict[str, JsonValue]
-    """Flint-lang transaction with `protocol`, `message`, and `keys` from the
+    """Charter transaction with `protocol`, `message`, and `keys` from the
     template, plus values under `out` for every field the template supplies."""
     seed: dict[str, JsonValue] | None = None
     """Initial seed values when opening an enactment of a protocol with

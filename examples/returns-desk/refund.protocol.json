@@ -1,6 +1,6 @@
 {
   "body": {
-    "form": "flint.protocol/1",
+    "form": "charter.protocol/1",
     "messages": [
       {
         "in": [
@@ -308,7 +308,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:8ad5482c2e43c0d71c8bccb8a4bd5ffb15829b6f52e4d8baecf2901c2a425e2a",
+    "hash": "sha256:f89ec092117ba3d3392062db7fb7bb1b3f9d7b99fb4999e63b415f288f245599",
     "instructions": {
       "RequestReturn": "Open a return for an item on an order."
     },
@@ -321,14 +321,14 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:8ad5482c2e43c0d71c8bccb8a4bd5ffb15829b6f52e4d8baecf2901c2a425e2a",
+        "protocol": "sha256:f89ec092117ba3d3392062db7fb7bb1b3f9d7b99fb4999e63b415f288f245599",
         "safe": {
           "by": [
             "transfer"
           ],
           "shown": true
         },
-        "verifier": "flint-reference/0.1"
+        "verifier": "charter-reference/0.1"
       }
     ]
   }

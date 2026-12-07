@@ -13,7 +13,7 @@ from typing import Any
 from contextlib import asynccontextmanager
 
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from runtime_data import DESK, ACTORS, QUICK, Flaky, done, assigned, until
 from test_runtime import running
 

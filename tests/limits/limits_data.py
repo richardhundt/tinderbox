@@ -11,8 +11,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 
 from firebox import Context, Plugin, PluginConfig
 from tinderbox.host import StateStore, Turn

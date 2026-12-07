@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tinderbox"
 version = "0.0.1"
 requires-python = ">=3.13"
-description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for the protocols of flint-lang"
+description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for the protocols of charter"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -17,7 +17,7 @@ license-files = ["LICENSE"]
 # python-multipart for OAuth2's form and uvicorn to serve.  The kernel that
 # mounts all of it as plugins is firebox, a package of its own on PyPI
 # (github.com/richardhundt/firebox).
-# flint-lang is installed from its checkout (README.md) and is not named here yet.
+# charter is installed from its checkout (README.md) and is not named here yet.
 dependencies = [
   "ag-ui-protocol>=1.0",
   "fastapi>=0.115",

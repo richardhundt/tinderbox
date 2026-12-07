@@ -19,9 +19,9 @@ from typing import Any
 
 import jsonschema
 import pytest
-from flint.adapters.schemas import Schemas
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.adapters.schemas import Schemas
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.exceptions import (
     ModelAuthenticationError,
@@ -84,7 +84,7 @@ def reads(*names: str, tool: str = "order") -> ModelResponse:
 
 def alternatives(info: AgentInfo) -> dict[str, dict[str, Any]]:
     """For each message that a decision offers, the schema of its
-    transaction: what flint-lang published, inside Pydantic AI's union."""
+    transaction: what charter published, inside Pydantic AI's union."""
     held = info.model_request_parameters.output_object
     assert held is not None
     return {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
@@ -219,7 +219,7 @@ async def test_agent_5_the_decision_is_held_to_the_schema_of_the_messages_that_t
     assert decision.model_settings is not None and decision.model_settings.get("tool_choice") == "none"
     assert shape(conversation) == ["user", "text", "user"] and script.last_said(1).startswith("Now decide. Your tools are closed.")
     assert decision.instructions == work.instructions
-    # One alternative for each message, each the schema that flint-lang publishes, and none that sends nothing.
+    # One alternative for each message, each the schema that charter publishes, and none that sends nothing.
     published = Schemas(refund).transaction(turn["templates"])["anyOf"]
     assert decision.model_request_parameters.output_mode == "native"
     assert alternatives(decision) == {"Approve": published[0], "Reject": published[1]}

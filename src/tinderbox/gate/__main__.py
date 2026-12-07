@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Annotated
 
-import flint.document
+import charter.document
 import typer
 
 from tinderbox.gate.gate import Gate
@@ -58,7 +58,7 @@ def create(directory: Directory) -> None:
 @app.command()
 def load(directory: Directory, document: Annotated[Path, typer.Argument(help="The protocol document.")]) -> None:
     """Register a protocol's roles so they can hold grants."""
-    protocol = flint.document.load(json.loads(document.read_text(encoding="utf-8")))
+    protocol = charter.document.load(json.loads(document.read_text(encoding="utf-8")))
     _run_with_gate(directory, lambda gate: gate.load(protocol))
     print(protocol.name)
 

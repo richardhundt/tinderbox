@@ -14,13 +14,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Protocol as Port, TypedDict
 
-from flint.engine import Engine
-from flint.engine.types import ACCEPTED, Outcome, Record, Template
-from flint.model.check import type_problem
-from flint.model.identity import canonical_json
-from flint.model.models import MessageDefinition
-from flint.model.normal_form import normalize_value
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.engine.types import ACCEPTED, Outcome, Record, Template
+from charter.model.check import type_problem
+from charter.model.identity import canonical_json
+from charter.model.models import MessageDefinition
+from charter.model.normal_form import normalize_value
+from charter.model.protocol import Protocol
 
 from tinderbox.host.entries import PARKED, RECEIVED, SENT, TURN_FORM, InvalidLogEntryError, Parked, make_entry, parked_entry, released_entry, validate_entry, validate_turn_entry
 from tinderbox.host.state import Mark, MemoryState, Row, StateMismatchError, StateStore
@@ -54,7 +54,7 @@ class ConcurrentWriterError(Exception):
     """Raised when another writer has appended to this host's log.
 
     A log may have only one active host writer at a time so each agent sends
-    from a single copy of its record (``flint-lang`` principle 3). Once raised,
+    from a single copy of its record (``charter`` principle 3). Once raised,
     the host refuses all subsequent mutating calls.
     """
 
@@ -107,7 +107,7 @@ class Turn(TypedDict):
 def template_values(template: Template) -> dict[str, Any]:
     """Return all bound inputs of *template*: ``template["keys"]`` merged with ``template["in"]``.
 
-    In ``flint-lang`` templates, ``@key`` parameters live in ``template["keys"]``
+    In ``charter`` templates, ``@key`` parameters live in ``template["keys"]``
     while non-key ``in`` parameters live in ``template["in"]``. This helper
     exposes both in a single mapping so actors can read any input parameter
     uniformly.
@@ -161,7 +161,7 @@ class Host:
     """Manages per-role enactment records as a fold over an append-only log.
 
     Maintains an isolated record per ``(protocol, role, enactment)`` matching
-    ``flint-lang``'s peer model. Even when both sender and receiver are roles
+    ``charter``'s peer model. Even when both sender and receiver are roles
     on the same ``Host``, a message is sent from the sender's record and
     delivered into the receiver's record, ensuring identical behavior to
     separate hosts.
@@ -622,7 +622,7 @@ class Host:
     def _enactment(self, engine: Engine, values: Mapping[str, Any]) -> bytes | None:
         """Encode *values*'s entry-key values into normalized canonical JSON bytes, or return ``None``.
 
-        Every valid message carries all entry keys (``flint-lang`` ``MSG-9``).
+        Every valid message carries all entry keys (``charter`` ``MSG-9``).
         Returns ``None`` if any entry key is missing or fails type checking.
         """
         types = self._types[engine.protocol.content_hash]

@@ -79,22 +79,22 @@ For deployments without a knowledge service, standalone `identity` and `gate` pl
 | Package | Tier | Concern | Port and built-in store | Third-party imports (besides stdlib) |
 |---|---|---|---|---|
 | `tinderbox.log` | Component | Append-only durable log of JSON entries: append, read from offset, wait | `Log`, `SqliteLog` | None |
-| `tinderbox.host` | Component | Per-role enactment records folded from the log via `flint-lang`; log-driven dispatch, retries, and parked turns | Uses `Log` port; `StateStore`, `MemoryState`, `SqliteState` | `flint-lang` |
-| `tinderbox.actors` | Component | Protocol role implementations: HTML forms, LLM agent harness, discrete decision actor, Jinja prompts | None | `flint-lang`, Pydantic AI, Jinja2, AG-UI |
+| `tinderbox.host` | Component | Per-role enactment records folded from the log via `charter`; log-driven dispatch, retries, and parked turns | Uses `Log` port; `StateStore`, `MemoryState`, `SqliteState` | `charter` |
+| `tinderbox.actors` | Component | Protocol role implementations: HTML forms, LLM agent harness, discrete decision actor, Jinja prompts | None | `charter`, Pydantic AI, Jinja2, AG-UI |
 | `tinderbox.knowledge` | Component | Ontology-validated entities and relationships, PostgREST query syntax, trigram full-text search | `Store`, `SqliteStore` | Pydantic |
-| `tinderbox.gate` | Component | Role-to-scope (`noun:verb`) authorization for loaded protocols and deployment roles | `GrantStore`, `SqliteGrantStore` | `flint-lang` |
+| `tinderbox.gate` | Component | Role-to-scope (`noun:verb`) authorization for loaded protocols and deployment roles | `GrantStore`, `SqliteGrantStore` | `charter` |
 | `tinderbox.identity` | Component | Principals, Argon2-hashed keys, role bindings, stateless JWT tokens | `PrincipalStore`, `SqlitePrincipalStore` | PyJWT, `pwdlib` |
 | `tinderbox.trajectory` | Component | Per-turn agent activity stored as AG-UI `StoredEvent` records; telemetry only, never read for protocol decisions | `Trajectories`, `SqliteTrajectories` | AG-UI |
 | `firebox` | External package (PyPI) | Plugin kernel: dependency-ordered mounting, isolated groups, typed events, live updates, supervision, YAML deployment files | None | Pydantic, PyYAML, Typer |
-| `tinderbox.service` | Service | Composes `KnowledgeBase`, `Gate`, and `Identity`; `KnowledgeServer` plugin | None | `flint-lang`, Pydantic, `firebox` |
-| `tinderbox.runtime` | Service | Composes `Log`, `Host`, `Actors`, `Gate`, and `Trajectories`; runs protocols, manages `Recorder`, exposes runtime plugins | None | `flint-lang`, Pydantic AI, `firebox` |
-| `tinderbox.rest` | Surface | HTTP API over both services: knowledge routes, runtime routes, SSE streams, auth, sessions, CORS, mounted sub-apps | None | FastAPI, Starlette, Pydantic, `flint-lang`, Uvicorn, `firebox` |
+| `tinderbox.service` | Service | Composes `KnowledgeBase`, `Gate`, and `Identity`; `KnowledgeServer` plugin | None | `charter`, Pydantic, `firebox` |
+| `tinderbox.runtime` | Service | Composes `Log`, `Host`, `Actors`, `Gate`, and `Trajectories`; runs protocols, manages `Recorder`, exposes runtime plugins | None | `charter`, Pydantic AI, `firebox` |
+| `tinderbox.rest` | Surface | HTTP API over both services: knowledge routes, runtime routes, SSE streams, auth, sessions, CORS, mounted sub-apps | None | FastAPI, Starlette, Pydantic, `charter`, Uvicorn, `firebox` |
 | `tinderbox.tools` | Surface | Read-only Pydantic AI knowledge tools (`KnowledgeTools`) and `knowledge-tools` plugin | None | Pydantic AI, `firebox` |
 | `tinderbox.mcp` | Surface | Exposes external MCP server tools to runtime roles with turn metadata (`mcp` plugin) | None | Pydantic AI, Pydantic, `fastmcp`, `firebox` |
-| `tinderbox.bridge` | Surface | Projects facts from sent log messages into `KnowledgeService` through the gate (`bridge` plugin) | None (stores its cursor mark in the knowledge store) | `flint-lang`, Pydantic, `firebox` |
+| `tinderbox.bridge` | Surface | Projects facts from sent log messages into `KnowledgeService` through the gate (`bridge` plugin) | None (stores its cursor mark in the knowledge store) | `charter`, Pydantic, `firebox` |
 | `tinderbox.limits` | Surface | Enforces per-role and global concurrency caps on `Dispatching` events (`concurrency-limits` plugin) | None | Pydantic, `firebox` |
 
-The protocol language, engine, and verifier belong to `flint-lang`, which Tinderbox imports as a library and never duplicates.
+The protocol language, engine, and verifier belong to `charter`, which Tinderbox imports as a library and never duplicates.
 
 Package CLI entry points live in `__main__.py` and use Typer (adopted 2026-12-03). Typer is omitted from the table above because only `__main__.py` may import it; library consumers of a package never pull in Typer.
 
@@ -125,7 +125,7 @@ Components decouple through shared data shapes rather than cross-component impor
 
 | Data shape | Owner | Shared between |
 |---|---|---|
-| Protocol document, record, transaction, outcome, template, sent message | `flint-lang` | Host, actors, and gate (role names) |
+| Protocol document, record, transaction, outcome, template, sent message | `charter` | Host, actors, and gate (role names) |
 | Log entries `host.entry/1` (`FORM`) and `host.turn/1` (`TURN_FORM`) | `tinderbox.host` | Host, log, and log consumers |
 | `Turn` (role templates and current record) | Produced by `tinderbox.host` | Dispatcher and actors (each component declares the schema without importing the other) |
 | Ontology, entity, link, change, `ParsedQuery` | `tinderbox.knowledge` | Knowledge service and surfaces |
@@ -143,7 +143,7 @@ Components decouple through shared data shapes rather than cross-component impor
                                    Actor (function, human, LLM, decision model)
                                                     │ one transaction, or None
                                                     ▼
-                    Host: flint-lang engine decides ──accepted──▶ log
+                    Host: charter engine decides ──accepted──▶ log
 ```
 
 - **Actors propose; the engine decides.** An actor receives a `Turn` (enabled templates and the role's current record) and produces a transaction or `None`. It has no direct protocol side effects.

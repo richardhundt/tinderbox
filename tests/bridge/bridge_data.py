@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 
 from tinderbox.bridge import Bridge, BridgePlugin, Facts, GatedBridge
 from tinderbox.host import Dispatcher, Host

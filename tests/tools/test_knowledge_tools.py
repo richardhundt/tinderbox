@@ -7,7 +7,7 @@ import dataclasses
 from typing import Any
 
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from tools_data import Script, called, calls, says, sends

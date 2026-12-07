@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from bridge_data import DESK, SHOP
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 
 from tinderbox.knowledge import KnowledgeBase, Ontology, SqliteStore
 from tinderbox.log import SqliteLog

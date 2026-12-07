@@ -35,8 +35,8 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol as Port, TypedDict
 
-from flint.model.identity import canonical_json
-from flint.model.protocol import Protocol
+from charter.model.identity import canonical_json
+from charter.model.protocol import Protocol
 
 from tinderbox.host.entries import FORM, Parked
 from tinderbox.host.host import Host, LogEntry, SubmitResult, Turn

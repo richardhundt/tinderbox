@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from bridge_data import DESK, DOCUMENT, FACTS, until, whole
-from flint.engine import Engine
+from charter.engine import Engine
 from test_bridge_plugin import shop
 
 from tinderbox.bridge import Bridge

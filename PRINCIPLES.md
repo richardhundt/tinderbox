@@ -3,10 +3,10 @@
 Read this before any design discussion or behavioral change.
 
 1. **One synchronous write.** Every stateful component has one authoritative append-only log, and appending to it is the only synchronous write. All other stores are derived projections that can be deleted and rebuilt from the log.
-2. **Components couple through data, not imports.** Shared contracts are small, explicit data structures: `flint-lang`'s protocol document, record, transaction, outcome, message template, and sent message; plus Tinderbox's entry, envelope, fact, and receipt. No component imports another component; each may import `flint-lang`.
+2. **Components couple through data, not imports.** Shared contracts are small, explicit data structures: `charter`'s protocol document, record, transaction, outcome, message template, and sent message; plus Tinderbox's entry, envelope, fact, and receipt. No component imports another component; each may import `charter`.
    **Three-tier package hierarchy:** A **component** owns a single concern and at most one store, importing no other Tinderbox package. A **service** composes components, owns no store, and knows nothing about HTTP. A **surface** exposes a service to external callers (HTTP, tools, MCP, bridge, limits), owns no store, and makes no domain authorization decisions. Nothing imports upward; `tests/test_components.py` enforces every boundary.
 3. **Each component runs standalone.** Every component can be executed and tested in isolation with files or JSON in and out, without any other Tinderbox package.
-4. **The engine is `flint-lang`.** Used strictly as a library—never forked or modified from this repository. Engine requirements are raised upstream in `flint-lang`.
+4. **The engine is `charter`.** Used strictly as a library—never forked or modified from this repository. Engine requirements are raised upstream in `charter`.
 5. **An actor proposes; the engine decides.** A role actor receives a `Turn` (its enabled templates and its own per-role record) and returns one transaction or `None`. Side effects in the external world happen asynchronously in log consumers after an entry is committed.
 6. **The knowledge base never changes protocol enablement.** Only a role's protocol record determines which messages it may send.
 7. **One access gate.** Every read and write to the knowledge base passes through `Gate`. Who may submit as a role belongs to the host/runtime; what a role knows belongs to the protocol. These three concerns are never mixed.
@@ -25,9 +25,9 @@ Check every design change against these questions. A "yes" means stop and discus
 1. Does it add a second synchronous write, or require two stores to commit atomically together?
 2. Does it make a component import another Tinderbox package, give a service or surface its own store, or put domain refusals in a Tinderbox surface?
 3. Does Tinderbox's own code allow anything other than the protocol record to change what a role may send? (Providing an interception hook for deployment plugins does not violate this—see Principle 13.)
-4. Does it assume global ordering between two agents, or a single place holding an entire enactment? (`flint-lang` has neither.)
+4. Does it assume global ordering between two agents, or a single place holding an entire enactment? (`charter` has neither.)
 5. Does it persist state in a projection that cannot be rebuilt from the log?
 6. Does it add a tenant column or tenant filter?
-7. Does it require a change in `flint-lang`?
+7. Does it require a change in `charter`?
 8. Does it pull in legacy platform complexity that nothing asked for?
 9. Does any built-in Tinderbox component require an interception listener to function, or change behavior when no listener is attached?

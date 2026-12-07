@@ -8,9 +8,9 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-import flint.document
+import charter.document
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from tools_data import SHOP, support_turn
 
 from tinderbox.actors import ModelActor, TurnContext
@@ -27,7 +27,7 @@ def document() -> Any:
 
 @pytest.fixture(scope="session")
 def refund(document: Any) -> Protocol:
-    return flint.document.load(document)
+    return charter.document.load(document)
 
 
 @pytest.fixture

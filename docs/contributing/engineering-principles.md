@@ -91,9 +91,9 @@ Carried over from the platform as principle 12.
 - Document open design choices with their trade-offs and maintain a "Known limits" list in each package doc.
 - Distinguish settled decisions, open proposals, and verified behavior clearly in docs and ADRs.
 
-## 12. Protocol semantics belong to `flint-lang`
+## 12. Protocol semantics belong to `charter`
 
-`flint-lang` provides the language, engine, and verifier as an external library (principle 4). Request needed changes in `flint-lang` rather than copying or re-implementing protocol semantics in Tinderbox. Answer questions about engine behavior by citing the relevant rule in `flint-lang`'s specification.
+`charter` provides the language, engine, and verifier as an external library (principle 4). Request needed changes in `charter` rather than copying or re-implementing protocol semantics in Tinderbox. Answer questions about engine behavior by citing the relevant rule in `charter`'s specification.
 
 ## 13. Decisions precede implementation
 

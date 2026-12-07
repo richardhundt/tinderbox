@@ -8,8 +8,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import Model

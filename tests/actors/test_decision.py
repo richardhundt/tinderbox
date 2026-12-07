@@ -17,10 +17,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
-from flint.ail import Charters
-from flint.document import ProtocolDocument
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.ail import Charters
+from charter.document import ProtocolDocument
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 from pydantic_ai.exceptions import ModelAuthenticationError
 from pydantic_ai.models.decision import (
     ChoiceAnswer,

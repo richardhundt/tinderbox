@@ -18,8 +18,8 @@ from typing import Any
 import httpx
 import pytest
 import rest_data
-from flint.ail import Charters
-from flint.document import ProtocolDocument
+from charter.ail import Charters
+from charter.document import ProtocolDocument
 from rest_data import request
 
 from tinderbox.gate import Gate, SqliteGrantStore, UnknownNounError
@@ -408,7 +408,7 @@ async def test_wildcard_all_roles_session_unions_scopes_and_preserves_sender_rol
         sent_app = await client.post("/messages", headers=alice_all, json={"transaction": approve})
         assert sent_app.status_code == 201, sent_app.text
 
-        # Verify the Flint log recorded exact protocol sender roles + by="alice".
+        # Verify the Charter log recorded exact protocol sender roles + by="alice".
         entries = [e.value for e in log.read(0, 50) if e.value.get("kind") == "sent"]
         by_msg = {e["message"]["message"]: (e["role"], e["envelope"]["by"]) for e in entries}
         assert by_msg["RequestReturn"] == ("customer", "alice")

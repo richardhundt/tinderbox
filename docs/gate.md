@@ -17,7 +17,7 @@ Maps protocol roles and deployment-defined roles to `noun:verb` scopes. Standalo
 | Component | Responsibility | Dependencies |
 |---|---|---|
 | `Scopes` | Immutable set of `Scope` (`noun:verb`) rules; answers whether a verb is allowed on a noun. | None. |
-| `Gate` | Persists loaded protocol roles and scope grants in a `GrantStore`; validates roles via `validate_role` / `check_role` and scopes via `validate_scope`. | `flint-lang` protocols and caller-supplied nouns. No principals, no entities. |
+| `Gate` | Persists loaded protocol roles and scope grants in a `GrantStore`; validates roles via `validate_role` / `check_role` and scopes via `validate_scope`. | `charter` protocols and caller-supplied nouns. No principals, no entities. |
 
 ```python
 gate = Gate(SqliteGrantStore.create("grants.sqlite"), nouns=["Order", "Customer"])

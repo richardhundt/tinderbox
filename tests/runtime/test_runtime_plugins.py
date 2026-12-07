@@ -14,9 +14,9 @@ import sqlite3
 from pathlib import Path
 import pytest
 import runtime_data
-from flint.engine import Engine
-from flint.model.models import RuleBroken
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.model.models import RuleBroken
+from charter.model.protocol import Protocol
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.usage import UsageLimits
@@ -96,7 +96,7 @@ async def test_role_2_the_runtime_plugin_makes_the_runtime_of_its_protocols_and_
         await until(lambda: runtime.dispatcher is not None)
     assert runtime.dispatcher is None
 
-    # A document that no verdict shows safe is refused when the plugin is mounted, by flint-lang's loader.
+    # A document that no verdict shows safe is refused when the plugin is mounted, by charter's loader.
     unsafe = json.loads(DOCUMENT.read_text(encoding="utf-8"))
     unsafe["head"]["verdicts"] = []
     (tmp_path / "unsafe.json").write_text(json.dumps(unsafe))

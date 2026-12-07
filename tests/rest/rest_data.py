@@ -6,8 +6,8 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi.testclient import TestClient
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 
 from tinderbox.actors import NoMessageError
 from tinderbox.host import StateStore

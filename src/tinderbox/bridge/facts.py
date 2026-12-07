@@ -22,8 +22,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from flint.model.models import Adornment
-from flint.model.protocol import Protocol
+from charter.model.models import Adornment
+from charter.model.protocol import Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tinderbox.knowledge import Change, Join, Merge, Ontology, Ref

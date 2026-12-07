@@ -10,7 +10,7 @@ line for each return that says whether it is done.
 Stop the process at any moment and start it again with the same file: it
 goes on from the log.  It keeps nothing else.
 
-This file puts two components together, the log and the host, with flint-lang.
+This file puts two components together, the log and the host, with charter.
 The components do not know each other.
 """
 
@@ -25,10 +25,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import flint.document
-from flint.engine import Engine
-from flint.engine.types import Record, Template
-from flint.model.protocol import Protocol
+import charter.document
+from charter.engine import Engine
+from charter.engine.types import Record, Template
+from charter.model.protocol import Protocol
 
 from tinderbox.host import FORM, Dispatcher, Host, Registration, Turn
 from tinderbox.log import Log, SqliteLog
@@ -40,7 +40,7 @@ ROLES = ("customer", "support", "carrier", "payments", "finance")
 def protocol() -> Protocol:
     """The protocol of the returns desk.  The loader refuses the document
     unless a verdict in it shows the protocol safe."""
-    return flint.document.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
+    return charter.document.load(json.loads(DOCUMENT.read_text(encoding="utf-8")))
 
 
 # -- the actors: one function for each role ---------------------------------------

@@ -20,7 +20,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 
 from tinderbox.gate.scopes import ANY, OWN, Scope, Scopes
 from tinderbox.gate.sqlite import SqliteGrantStore

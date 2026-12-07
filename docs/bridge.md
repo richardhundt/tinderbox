@@ -38,14 +38,14 @@ along with an `of_order` link from `Return` `R-1` to `Order` `O-1`. Agents read 
 
 ## Declaring message facts
 
-Message-to-fact mappings are declared in the deployment file, keyed by protocol and message name (`Facts.from_mapping`). Keeping fact mappings in the deployment leaves flint-lang protocols untouched and keeps the ontology deployment-specific.
+Message-to-fact mappings are declared in the deployment file, keyed by protocol and message name (`Facts.from_mapping`). Keeping fact mappings in the deployment leaves charter protocols untouched and keeps the ontology deployment-specific.
 
 | Fact type | Model | Behavior |
 |---|---|---|
 | `entity`, `id`, `set` | `EntityFact` | Creates the entity with the given type and identity if it does not exist, and merges each property in `set` from the named message parameter without erasing other existing properties. |
 | `link`, `from`, `to` | `LinkFact` | Adds a directed link of type `link` between two existing entities, each specified as `{EntityType: parameter_name}`. Both endpoints must exist. |
 
-**Fact values come strictly from message parameters, never literal constants.** A Flint protocol binds each message parameter at most once per enactment. Because every projected property value comes from a bound parameter, re-applying an entry or applying entries out of order produces the exact same knowledge base state. Literal constants (such as `status: approved`) are disallowed because two messages setting the same property to different constants would depend on application order.
+**Fact values come strictly from message parameters, never literal constants.** A Charter protocol binds each message parameter at most once per enactment. Because every projected property value comes from a bound parameter, re-applying an entry or applying entries out of order produces the exact same knowledge base state. Literal constants (such as `status: approved`) are disallowed because two messages setting the same property to different constants would depend on application order.
 
 **Startup validation (`Facts.validate`):** before the bridge runs, `Bridge.check()` calls `Facts.validate(protocols, ontology)` and raises `InvalidFactsError` if any declaration is invalid: an unknown protocol or message, a parameter not bound by the message (e.g. `NIL`-adorned), an unknown entity type or property, an identity property duplicated inside `set`, or a relationship that does not connect the declared source and target entity types.
 

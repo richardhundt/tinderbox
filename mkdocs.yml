@@ -1,5 +1,5 @@
 site_name: Tinderbox
-site_description: A modular Python runtime stack for running Agent Interaction Language (flint-lang) multi-agent protocols in production over Firebox.
+site_description: A modular Python runtime stack for running Agent Interaction Language (charter) multi-agent protocols in production over Firebox.
 site_url: https://richardhundt.github.io/tinderbox/
 repo_url: https://github.com/richardhundt/tinderbox
 repo_name: richardhundt/tinderbox

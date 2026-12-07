@@ -28,11 +28,11 @@ import json
 from collections.abc import Mapping
 from typing import Any, cast
 
-from flint.adapters.json_schema import message_schema
-from flint.engine import Engine
-from flint.engine.types import Transaction
-from flint.model.models import Adornment
-from flint.model.protocol import Protocol
+from charter.adapters.json_schema import message_schema
+from charter.engine import Engine
+from charter.engine.types import Transaction
+from charter.model.models import Adornment
+from charter.model.protocol import Protocol
 from pydantic_ai.models.decision import ChoiceAnswer, ChoiceQuestion, DecisionAnswer, DecisionModel, DecisionModelSettings, DecisionQuestion, DecisionRequest, NoulAnswer, NoulQuestion
 
 from tinderbox.actors.model import LowConfidenceError, ModelActor, Offer, Supply, TurnContext, UndecidedError
@@ -101,7 +101,7 @@ class DecisionActor(ModelActor):
     """Actor driven by a Pydantic AI ``DecisionModel`` for discrete-choice roles.
 
     Args:
-        protocol: Flint protocol definition for the enactment.
+        protocol: Charter protocol definition for the enactment.
         model: Pydantic AI ``DecisionModel`` instance.
         role: Name of the protocol role this actor drives. Every ``OUT``
             parameter of the role's messages must be a discrete choice or

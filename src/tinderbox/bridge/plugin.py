@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from pydantic import Field
 
 from tinderbox.bridge.bridge import MARK, Bridge

@@ -35,8 +35,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import agent_desk  # noqa: E402  # the module beside this file
 import desk  # noqa: E402  # the module beside this file
 
-from flint.engine import Engine  # noqa: E402
-from flint.model.protocol import Protocol  # noqa: E402
+from charter.engine import Engine  # noqa: E402
+from charter.model.protocol import Protocol  # noqa: E402
 
 from firebox import Context, Plugin, PluginConfig  # noqa: E402
 from tinderbox.runtime import Runtime  # noqa: E402

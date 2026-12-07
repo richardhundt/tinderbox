@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 
 from tinderbox.gate import GRANTS, Gate, InvalidScopeError, Scopes, SqliteGrantStore, UnknownNounError, UnknownRoleError
 from tinderbox.gate.__main__ import main

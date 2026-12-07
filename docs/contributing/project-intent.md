@@ -14,7 +14,7 @@ Three terms anchor the design:
 | **Extensible** | Features outside the core can be added easily as external plugins without modifying core source code. |
 | **Useful** | Built for real applications rather than engine demos: models constrained to protocol-valid messages, humans in the loop, tools, access control, and agent-accessible knowledge. |
 
-The hosted artifact is fixed: protocols written in Agent Interaction Language, compiled to `flint-lang` protocol documents, and evaluated by `flint-lang`'s engine. Tinderbox is the runtime stack around that engine.
+The hosted artifact is fixed: protocols written in Agent Interaction Language, compiled to `charter` protocol documents, and evaluated by `charter`'s engine. Tinderbox is the runtime stack around that engine.
 
 ## Core capabilities
 
@@ -22,7 +22,7 @@ Core capabilities and their current status:
 
 | Capability | Implementation in Tinderbox | Status |
 |---|---|---|
-| Protocol hosting | `Host` reconstructs each role's per-enactment record by folding a durable append-only log through the `flint-lang` engine. Dispatch is driven by the log. | Built: [log](../log.md), [host](../host.md) |
+| Protocol hosting | `Host` reconstructs each role's per-enactment record by folding a durable append-only log through the `charter` engine. Dispatch is driven by the log. | Built: [log](../log.md), [host](../host.md) |
 | Two-phase propose-dispose | Actors propose a single message; the engine decides whether to accept it. In `AgentActor`, the LLM first gathers context using read-only knowledge tools and then outputs one engine-valid message. This invariant protects the knowledge base (writes come only from protocol messages via the bridge) while still permitting external-effect tools via MCP servers ([tools](../tools.md)). | Built: [actors](../actors.md) |
 | Agent loop | Pydantic AI-based `AgentActor` with usage limits, retry policies, and parked turns escalated to operators when a turn cannot proceed. | Built |
 | Human in the loop | Humans participate as protocol roles: with a role-scoped token over HTTP, a client lists pending turns and submits a filled template; the engine's decision becomes the HTTP response. Operators release parked turns at runtime. HTML forms (`form`, `transaction`) are generated from the same templates. | Built: [runtime](../runtime.md). Cookie sessions (`session`) and `cors` are built; no bundled web UI page yet. |
@@ -66,8 +66,8 @@ These boundaries apply to the core; extensions may still introduce these capabil
 | General-purpose RBAC | Built-in access control is scoped specifically to loaded protocols; deployments needing general-purpose RBAC can integrate an external system such as Keycloak. |
 | Bi-temporal data model | Simple timestamps are sufficient for the core knowledge store. |
 | Per-type DDL tables | Entities and relationships are stored in fixed tables without projecting the ontology into per-type DDL schemas. |
-| Duplicate protocol rules | `flint-lang` is the sole authority on valid messages; neither Tinderbox nor the knowledge base re-evaluates protocol rules. |
-| Global consensus or central enactment coordinator | `flint-lang` requires neither. |
+| Duplicate protocol rules | `charter` is the sole authority on valid messages; neither Tinderbox nor the knowledge base re-evaluates protocol rules. |
+| Global consensus or central enactment coordinator | `charter` requires neither. |
 
 ## What keeps the stack minimal and extensible
 

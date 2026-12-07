@@ -32,8 +32,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from flint.engine.types import Record
-from flint.model.protocol import Protocol
+from charter.engine.types import Record
+from charter.model.protocol import Protocol
 
 from tinderbox.gate import READ, WRITE, Scopes
 from tinderbox.host import Parked, SubmitResult, Turn

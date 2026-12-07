@@ -15,7 +15,7 @@ from typing import Any
 
 import limits_data
 import pytest
-from flint.model.protocol import Protocol
+from charter.model.protocol import Protocol
 from limits_data import DESK, DOCUMENT, QUICK, done, of, sent, until
 
 from firebox import BadEntry, Entry, Kernel, Next, NotActive, plugins

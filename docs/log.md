@@ -1,6 +1,6 @@
 # The log
 
-A log is an append-only, durable sequence of JSON values. It is the first component of Tinderbox and has no internal dependencies: it imports neither `flint-lang` nor any other Tinderbox package (only the CLI entry point `tinderbox.log.__main__` imports Typer).
+A log is an append-only, durable sequence of JSON values. It is the first component of Tinderbox and has no internal dependencies: it imports neither `charter` nor any other Tinderbox package (only the CLI entry point `tinderbox.log.__main__` imports Typer).
 
 ## The port
 
@@ -71,7 +71,7 @@ python -m tinderbox.log follow log.sqlite --from 0 --timeout 5   # exits after 5
 
 Each feature below is omitted until a higher layer requires it:
 
-- **Compare-and-swap (conditional) append:** an append that succeeds only if the log end still matches an expected offset. The host serializes sends per record (`flint-lang` principle 3); whether to enforce this in the log or in a single host process was deferred to the host design (see [host.md](host.md)).
+- **Compare-and-swap (conditional) append:** an append that succeeds only if the log end still matches an expected offset. The host serializes sends per record (`charter` principle 3); whether to enforce this in the log or in a single host process was deferred to the host design (see [host.md](host.md)).
 - **Entry keys or partitions:** indexing entries by record key to avoid scanning unrelated entries.
 - **Batch append:** appending multiple entries in a single call.
 - **Native `asyncio` methods:** the four `Log` methods are short blocking calls; async callers offload blocking waits to a worker thread.
