@@ -11,14 +11,20 @@ Tinderbox turns pure `charter` protocol definitions into working applications wi
 
 ## Quickstart
 
-Requires Python 3.13+.
+Requires **Python 3.13+**.
 
 ```bash
-python3.13 -m venv _venv
-_venv/bin/pip install -e ../charter          # protocol engine (local checkout)
-_venv/bin/pip install -e '.[test]'
-_venv/bin/pip install -e ../firebox --no-deps   # plugin kernel (local checkout)
-_venv/bin/python -m pytest
+pip install tinderbox-runtime
+# Or with MCP server support:
+pip install 'tinderbox-runtime[mcp]'
+```
+
+For local development and running the test suite:
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+.venv/bin/python -m pytest
 ```
 
 ### Run a protocol from a durable log
@@ -81,7 +87,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 |---|---|
 | `tinderbox.rest` | FastAPI HTTP/SSE surface over `KnowledgeService` and `Runtime`: OAuth2 bearer auth, browser cookie sessions, CORS, dynamic sub-app mounting (`MountedGroup`), and typed OpenAPI `*Response` models. |
 | `tinderbox.tools` | Exposes `KnowledgeService` to `AgentActor` as five read-only Pydantic AI tools (`KnowledgeTools`, `KnowledgeToolsPlugin`), scoped to the active turn's role. |
-| `tinderbox.mcp` | Exposes external MCP server tools to protocol roles (`McpTools`), propagating turn context in MCP `_meta`. Optional extra: `pip install 'tinderbox[mcp]'`. |
+| `tinderbox.mcp` | Exposes external MCP server tools to protocol roles (`McpTools`), propagating turn context in MCP `_meta`. Optional extra: `pip install 'tinderbox-runtime[mcp]'`. |
 | `tinderbox.limits` | Global and per-role concurrency caps via `Dispatching` middleware (`ConcurrencyLimits` / `concurrency-limits` plugin with `max_concurrent` and `roles`). |
 | `tinderbox.bridge` | Tails the host log and projects sent-message parameters into `KnowledgeService` as entities and links (`Bridge`, `GatedBridge`, `BridgePlugin`), tracking its offset atomically via a knowledge mark. |
 
@@ -99,7 +105,7 @@ Tinderbox enforces a strict three-tier package hierarchy (verified by [tests/tes
 | Component references | [log](docs/log.md), [host](docs/host.md), [actors](docs/actors.md), [knowledge](docs/knowledge.md), [gate](docs/gate.md), [identity](docs/identity.md), [trajectory](docs/trajectory.md) |
 | Service & surface references | [runtime](docs/runtime.md), [server](docs/server.md), [plugins](docs/plugins.md), [tools](docs/tools.md), [mcp](docs/mcp.md), [bridge](docs/bridge.md), [limits](docs/limits.md) |
 | Design notes | [founding](docs/founding.md), [dispatch-concurrency](docs/dispatch-concurrency.md), `docs/firebox-*.md` |
-| Examples & reference app | `examples/returns-desk/`, `examples/knowledge-server/`, `examples/triage/`, `apps/kindling/` |
+| Examples & reference app | `examples/returns-desk/`, `examples/knowledge-server/`, `examples/triage/`, [Kindling](https://github.com/richardhundt/kindling) |
 | Tests | `tests/` (mirroring `src/tinderbox/` plus `tests/test_components.py` and `tests/test_primitives.py`) |
 
 ## License

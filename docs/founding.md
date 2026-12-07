@@ -573,7 +573,7 @@ Applications such as `knap` (`~/Projects/agents/knap`) rely on treating the prot
 
 Executed `apps/kindling/docs/iteration-1.md` and resolved the three immediately actionable findings.
 
-**Iteration 1 deliverable (confined to `apps/kindling/`).** Implemented the `Work` protocol (assign, up to three patch/review rounds, outcome), a function worker, a deployment using only built-in Tinderbox plugins (zero custom plugins required), and a Lit + Web Awesome UI using session cookies. Completed without blockers and filed six friction notes ([apps/kindling/docs/friction/](../apps/kindling/docs/friction/README.md)).
+**Iteration 1 deliverable (originally in `apps/kindling/`, since hoisted to [richardhundt/kindling](https://github.com/richardhundt/kindling)).** Implemented the `Work` protocol (assign, up to three patch/review rounds, outcome), a function worker, a deployment using only built-in Tinderbox plugins (zero custom plugins required), and a Lit + Web Awesome UI using session cookies. Completed without blockers and filed six friction notes ([kindling/docs/friction/](https://github.com/richardhundt/kindling/tree/main/docs/friction)).
 
 **Verification.** Re-ran Kindling's 6 tests and pyright (all passing), verified zero edits outside `apps/kindling/`, confirmed the four required frontend packages, and walked the full workflow manually in the browser (creating project/task, assigning, receiving patch via live SSE without reload, requesting revision, approving second patch, and inspecting operator view). Not manually tested: concurrent users and task dependency blocking in the UI.
 

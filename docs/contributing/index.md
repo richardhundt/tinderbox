@@ -21,18 +21,11 @@ Each package has its own specification under `docs/` covering its rules, design 
 ## Setup
 
 ```bash
-python3.13 -m venv _venv
-_venv/bin/pip install -e ../charter          # protocol engine, from its local checkout
-_venv/bin/pip install -e '.[test]'
-_venv/bin/pip install -e ../firebox --no-deps   # plugin kernel, from its local checkout while ahead of PyPI
+python3.13 -m venv .venv
+.venv/bin/pip install -e '.[test]'
 ```
 
-`charter` is consumed as a library from its checkout; do not modify it from a Tinderbox session.
-
-**Using unreleased `firebox`.** `pyproject.toml` pins the latest `firebox` release that Tinderbox targets. While the local `firebox` checkout is ahead of PyPI, install it in editable mode with the last line above. Releases of `firebox` are batched rather than cut for individual Tinderbox changes. Two rules keep the dependency traceable:
-
-- Any Tinderbox commit that depends on unreleased `firebox` changes must name the tested `firebox` commit in its commit message (for example: `Tested on firebox 9f07f92.`).
-- The commit following a `firebox` release bumps the minimum version in `pyproject.toml`, and local environments switch back to the published package: `_venv/bin/pip uninstall -y firebox && _venv/bin/pip install 'firebox>=X.Y'`.
+`charter-protocol` and `firebox` are installed from PyPI via `pyproject.toml`. When co-developing against unreleased upstream changes, overlay them with `.venv/bin/pip install -e <path> --no-deps` and record the tested upstream commit in your commit message.
 
 ## Development loop
 

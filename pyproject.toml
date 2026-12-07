@@ -3,23 +3,34 @@ requires = ["setuptools >= 77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tinderbox"
-version = "0.0.1"
+name = "tinderbox-runtime"
+version = "0.1.0"
 requires-python = ">=3.13"
-description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for the protocols of charter"
+description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for Charter protocols"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["protocols", "multi-agent", "runtime", "charter", "firebox", "pydantic-ai"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Framework :: AsyncIO",
+  "Typing :: Typed",
+]
 # The log needs nothing but the standard library.  The agent harness is on
 # Pydantic AI, and its prompts are Jinja templates.  The knowledge base is on
 # Pydantic.  Identity is what FastAPI's guide to security names: PyJWT for
 # tokens and pwdlib (Argon2) for keys.  The HTTP surface is on FastAPI, with
 # python-multipart for OAuth2's form and uvicorn to serve.  The kernel that
-# mounts all of it as plugins is firebox, a package of its own on PyPI
-# (github.com/richardhundt/firebox).
-# charter is installed from its checkout (README.md) and is not named here yet.
+# mounts all of it as plugins is firebox (github.com/richardhundt/firebox),
+# and the protocol engine & verifier live in charter-protocol
+# (github.com/richardhundt/charter).
 dependencies = [
   "ag-ui-protocol>=1.0",
+  "charter-protocol>=0.1",
   "fastapi>=0.115",
   "firebox>=0.6",
   "jinja2>=3.1",
@@ -91,6 +102,7 @@ where = ["src"]
 namespaces = true
 
 [tool.setuptools.package-data]
+"*" = ["py.typed"]
 "tinderbox.actors" = ["templates/*.jinja"]
 
 [tool.pytest.ini_options]

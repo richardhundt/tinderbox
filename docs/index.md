@@ -32,11 +32,15 @@ Tinderbox turns pure protocol definitions into working applications without heav
 Requires **Python 3.13+**.
 
 ```bash
-python3.13 -m venv _venv
-_venv/bin/pip install -e ../charter          # protocol engine (local checkout)
-_venv/bin/pip install -e '.[test]'
-_venv/bin/pip install -e ../firebox --no-deps   # plugin kernel (local checkout)
-_venv/bin/python -m pytest
+pip install tinderbox-runtime
+```
+
+For local development and running the test suite:
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+.venv/bin/python -m pytest
 ```
 
 ### Run a protocol from a durable log
