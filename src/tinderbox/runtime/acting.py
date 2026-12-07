@@ -72,41 +72,68 @@ class ParkedTurn(TypedDict):
 
 
 class RoleClient:
-    """Facade exposing runtime operations scoped to a single protocol role."""
+    """Facade exposing runtime operations scoped to a single protocol role across active and draining versions."""
 
-    def __init__(self, runtime: Runtime, name: str, protocol: Protocol, role: str) -> None:
+    def __init__(
+        self,
+        runtime: Runtime,
+        name: str,
+        protocol: Protocol,
+        role: str,
+        *,
+        versions: tuple[Protocol, ...] = (),
+        active: bool = True,
+    ) -> None:
         self.runtime = runtime
         self.name = name
         """Protocol-qualified role name (e.g., `Refund/support`)."""
         self.protocol = protocol
+        self.protocols: tuple[Protocol, ...] = versions if versions else (protocol,)
+        """All hosted versions of this protocol carrying `role` (active first, then draining)."""
+        self._by_hash: dict[str, Protocol] = {proto.content_hash: proto for proto in self.protocols}
+        self._active = active
         self.role = role
 
     def turns(self, limit: int = 50) -> list[Turn]:
-        """Return actionable turns for this role, up to `limit`, oldest enactment first.
-
-        One turn is returned per enactment where the role can currently send,
-        ordered by when each enactment started on this host.
+        """Return actionable turns for this role across active and draining versions, up to `limit`.
 
         Raises:
             ValueError: If `limit` is less than 1.
         """
         if limit < 1:
             raise ValueError("a limit is 1 or more")
-        return self.runtime.host.turns(self.protocol.content_hash, self.role)[:limit]
+        collected: list[Turn] = []
+        for proto in self.protocols:
+            remaining = limit - len(collected)
+            if remaining <= 0:
+                break
+            collected.extend(self.runtime.host.turns(proto.content_hash, self.role)[:remaining])
+        return collected
 
     def opening(self, seed: Mapping[str, Any] | None = None) -> Turn | None:
-        """Return the opening turn that starts a new enactment, or `None` if this role cannot initiate one."""
+        """Return the opening turn that starts a new enactment on the active protocol version, or `None`."""
+        if not self._active:
+            return None
         return self.runtime.host.opening(self.protocol.content_hash, self.role, seed)
 
-    def record(self, keys: Mapping[str, Any]) -> Record | None:
+    def record(self, keys: Mapping[str, Any], *, protocol: str | None = None) -> Record | None:
         """Return this role's record for the enactment identified by `keys`, or `None` if absent."""
-        return self.runtime.host.record(self.protocol.content_hash, self.role, keys)
+        if protocol is not None:
+            if protocol not in self._by_hash:
+                return None
+            return self.runtime.host.record(protocol, self.role, keys)
+        for proto in self.protocols:
+            found = self.runtime.host.record(proto.content_hash, self.role, keys)
+            if found is not None:
+                return found
+        return None
 
     def keys(self, turn: Turn) -> dict[str, Any]:
         """Return the enactment-identifying entry keys present in `turn`'s record."""
         record = turn["record"]
         held = {**record["seed"], **record["entry"]}
-        return {key: held[key] for key in sorted(self.protocol.entry_keys()) if key in held}
+        proto = self._by_hash.get(turn["protocol"], self.protocol)
+        return {key: held[key] for key in sorted(proto.entry_keys()) if key in held}
 
     def submit(self, transaction: object, *, by: str, seed: Mapping[str, Any] | None = None) -> SubmitResult:
         """Submit a filled transaction template as this role and return the engine's decision.
@@ -114,24 +141,24 @@ class RoleClient:
         If accepted, the appended log entry records `{"by": by}` in its envelope.
 
         Raises:
-            ValueError: If `transaction` does not match this role's protocol.
+            ValueError: If `transaction` does not match any hosted version of this role's protocol.
         """
-        if not isinstance(transaction, Mapping) or transaction.get("protocol") != self.protocol.content_hash:
+        if not isinstance(transaction, Mapping) or transaction.get("protocol") not in self._by_hash:
             raise ValueError(f"a message of '{self.name}' is of protocol '{self.protocol.name}': its 'protocol' is {self.protocol.content_hash}")
         return self.runtime.host.submit(self.role, transaction, seed=seed, envelope={"by": by})
 
     def can_see(self, entry: Entry) -> bool:
         """Return whether this role may see log entry `entry`.
 
-        Admits entries for messages sent or received by this role in its
-        protocol. Excludes other roles and parked-turn entries (which carry no
-        message).
+        Admits entries for messages sent or received by this role in any hosted
+        version of its protocol. Excludes other roles, protocol definition
+        entries, and parked-turn entries.
         """
         value = entry.value
         if not isinstance(value, Mapping) or value.get("role") != self.role:
             return False
         message = value.get("message")
-        return isinstance(message, Mapping) and message.get("protocol") == self.protocol.content_hash
+        return isinstance(message, Mapping) and message.get("protocol") in self._by_hash
 
 
 class MultiRoleWatcher:
@@ -185,11 +212,12 @@ class OperatorClient:
             "attempts": parked["attempts"],
         }
 
-    def release(self, role: str, keys: Mapping[str, Any]) -> bool:
+    def release(self, role: str, keys: Mapping[str, Any], *, protocol: str | None = None) -> bool:
         """Release the parked turn for `role` in enactment `keys` for re-dispatch.
 
         If the runtime is running, the turn is dispatched immediately. Requires
-        `runtime.parked:write`.
+        `runtime.parked:write`. Pass a protocol content hash in `protocol` to
+        restrict the release to one version of `role`.
 
         Returns:
             `True` if a matching parked turn was released, `False` otherwise.
@@ -198,7 +226,7 @@ class OperatorClient:
             UnknownRoleError: If `role` is not registered on the runtime.
         """
         self.scopes.require(WRITE, PARKED)
-        return self.runtime.release(role, keys)
+        return self.runtime.release(role, keys, protocol=protocol)
 
     async def consumers(self) -> list[ConsumerStatus]:
         """Return all attached consumers in attachment order with their progress and set-aside entries.

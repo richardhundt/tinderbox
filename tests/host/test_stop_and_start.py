@@ -47,19 +47,19 @@ def test_a_new_process_ends_from_the_log_what_a_killed_process_began(tmp_path: P
         first.wait(LIMIT)
     assert seen == ["started at offset 0", "R-1 RequestReturn", "R-2 RequestReturn", "R-1 Approve", "R-2 Reject"]
     before = entries(log)
-    assert len(before) == 8
-    assert {(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in before} != EVERY
+    assert len(before) == 9
+    assert {(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in before if e["form"] == "host.entry/1"} != EVERY
 
     second = subprocess.run(desk(log), capture_output=True, text=True, timeout=LIMIT, env=environment())
     assert second.returncode == 0, second.stderr
     lines = second.stdout.splitlines()
-    assert lines[0] == "started at offset 8"
+    assert lines[0] == "started at offset 9"
     # It begins no return again, and it sends each message that was left, once.
     assert lines[1:-2] == ["R-1 Ship", "R-1 Received", "R-1 Refund", "R-1 Refunded"]
     assert lines[-2:] == ["done R-1 true", "done R-2 true"]
 
     after = entries(log)
-    assert after[:8] == before
+    assert after[:9] == before
     sent = [(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in after if e["kind"] == "sent"]
     received = [(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in after if e["kind"] == "received"]
     assert len(sent) == len(set(sent)) == 8 and set(sent) == EVERY
@@ -67,5 +67,5 @@ def test_a_new_process_ends_from_the_log_what_a_killed_process_began(tmp_path: P
 
     # A third process finds nothing to do.
     third = subprocess.run(desk(log), capture_output=True, text=True, timeout=LIMIT, env=environment())
-    assert (third.returncode, third.stdout.splitlines()) == (0, ["started at offset 16", "done R-1 true", "done R-2 true"])
+    assert (third.returncode, third.stdout.splitlines()) == (0, ["started at offset 17", "done R-1 true", "done R-2 true"])
     assert entries(log) == after

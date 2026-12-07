@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -109,9 +109,17 @@ class Passing:
         self.before("parked")
         return self._state.parked()
 
-    def write(self, rows: Sequence[Row], mark: Mark) -> None:
+    def protocols(self) -> dict[str, dict[str, Any]]:
+        self.before("protocols")
+        return self._state.protocols()
+
+    def has_rows(self, protocol: str) -> bool:
+        self.before("has_rows")
+        return self._state.has_rows(protocol)
+
+    def write(self, rows: Sequence[Row], mark: Mark, protocols: Sequence[tuple[str, Mapping[str, Any]]] = ()) -> None:
         self.before("write")
-        self._state.write(rows, mark)
+        self._state.write(rows, mark, protocols)
 
     def close(self) -> None:
         self._state.close()
@@ -138,7 +146,7 @@ class Counting(Passing):
 
     def __init__(self, state: StateStore) -> None:
         super().__init__(state)
-        self.calls: dict[str, int] = dict.fromkeys(("get", "rows", "open_rows", "parked", "write", "mark"), 0)
+        self.calls: dict[str, int] = dict.fromkeys(("get", "rows", "open_rows", "parked", "protocols", "has_rows", "write", "mark"), 0)
 
     def before(self, call: str) -> None:
         self.calls[call] += 1
@@ -274,24 +282,25 @@ async def test_host_21_a_host_that_is_killed_at_any_point_comes_back_to_what_an_
 async def test_host_22_a_host_that_dies_between_a_send_and_its_delivery_owes_the_delivery(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
     found = refund.content_hash
     with SqliteLog.create(tmp_path / "desk.sqlite") as log, SqliteState.create(tmp_path / "desk.state") as state:
-        # The second append of the first call is the delivery of the customer's request to support.  The log
-        # refuses it, and the process lives: the state is written with what the host has, and says what is owed.
-        dying = Dying(log, state, appends=1, dies=False)
+        # The third append of the first call is the delivery of the customer's request to support (offset 0 is
+        # the protocol entry, offset 1 is the send). The log refuses delivery and the process lives: the state
+        # is written with what the host has, and says what is owed.
+        dying = Dying(log, state, appends=2, dies=False)
         host = Host(dying.log, roles(refund), dying.state)
         with pytest.raises(Killed):
             desk.begin(host, refund, 1)
         mark = state.mark()
-        assert mark is not None and (mark.offset, mark.delivered) == (1, 0)
-        assert [kept.value["kind"] for kept in log.read(0, 10)] == ["sent"] and state.rows(found, "support") == []
+        assert mark is not None and (mark.offset, mark.delivered) == (2, 1)
+        assert [kept.value["kind"] for kept in log.read(0, 10)] == ["defined", "sent"] and state.rows(found, "support") == []
         # The next start offers the send again, and writes the entry of its delivery.
         again = Host(log, roles(refund), state)
         mark = state.mark()
-        assert mark is not None and (mark.offset, mark.delivered) == (2, 2)
-        assert [(kept.value["kind"], kept.value["envelope"]) for kept in log.read(0, 10)] == [("sent", {"by": "desk.py"}), ("received", {"sent_at": 0})]
+        assert mark is not None and (mark.offset, mark.delivered) == (3, 3)
+        assert [(kept.value["kind"], kept.value["envelope"]) for kept in log.read(0, 10) if kept.value["form"] == "host.entry/1"] == [("sent", {"by": "desk.py"}), ("received", {"sent_at": 1})]
         assert len(again.turns(found, "support")) == 1
         # A third start has nothing to offer, and writes nothing.
         Host(log, roles(refund), state)
-        assert log.end() == 2
+        assert log.end() == 3
 
 
 async def test_host_22_what_is_owed_is_kept_while_a_host_catches_its_state_up_in_steps(tmp_path: Path, refund: Protocol, desk: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +309,7 @@ async def test_host_22_what_is_owed_is_kept_while_a_host_catches_its_state_up_in
     with SqliteLog.create(tmp_path / "desk.sqlite") as log:
         # A host that takes the customer alone sends five requests, and none is delivered: support is not here.
         desk.begin(Host(log, roles(refund, ["customer"])), refund, 5)
-        assert [kept.value["kind"] for kept in log.read(0, 10)] == ["sent"] * 5
+        assert [kept.value["kind"] for kept in log.read(0, 10)] == ["defined"] + ["sent"] * 5
         # A host with every role starts on a new state, and is killed when it has written the first step of it.
         with SqliteState.create(tmp_path / "desk.state") as state:
             dying = Dying(log, state, writes=1)
@@ -311,21 +320,21 @@ async def test_host_22_what_is_owed_is_kept_while_a_host_catches_its_state_up_in
             assert mark is not None and (mark.offset, mark.delivered) == (3, 0) and state.rows(found, "support") == []
             # The next start folds the rest and offers each of the five, not only the ones after its mark.
             host = Host(log, roles(refund), state)
-            assert len(host.turns(found, "support")) == 5 and log.end() == 10
+            assert len(host.turns(found, "support")) == 5 and log.end() == 11
             mark = state.mark()
-            assert mark is not None and (mark.offset, mark.delivered) == (10, 10)
+            assert mark is not None and (mark.offset, mark.delivered) == (11, 11)
             # Killed in the middle of the offering: what was offered is not offered again, and the rest is.
         with SqliteState.create(tmp_path / "second.state") as state, SqliteLog.create(tmp_path / "second.sqlite") as second:
             desk.begin(Host(second, roles(refund, ["customer"])), refund, 5)
             dying = Dying(second, state, appends=4)
             with pytest.raises(Killed):
                 Host(dying.log, roles(refund), dying.state)
-            # Three of the five were offered and that step was written, with the entries of their delivery; the fourth was offered, and not written.
+            # Batch 1 covered offset 0 (protocol) plus two sends, writing two deliveries; batch 2 wrote two more before dying on the fifth.
             mark = state.mark()
-            assert second.end() == 9 and mark is not None and (mark.offset, mark.delivered) == (8, 3)
+            assert second.end() == 10 and mark is not None and (mark.offset, mark.delivered) == (8, 3)
             host = Host(second, roles(refund), state)
-            assert len(host.turns(found, "support")) == 5 and second.end() == 10
-            assert sorted(kept.value["envelope"]["sent_at"] for kept in second.read(5, 10)) == [0, 1, 2, 3, 4]
+            assert len(host.turns(found, "support")) == 5 and second.end() == 11
+            assert sorted(kept.value["envelope"]["sent_at"] for kept in second.read(6, 10)) == [1, 2, 3, 4, 5]
 
 
 async def test_host_23_a_state_that_is_not_of_this_log_and_these_roles_is_refused(tmp_path: Path, refund: Protocol, order: Protocol, desk: ModuleType) -> None:
@@ -442,9 +451,15 @@ async def test_host_23_additive_new_protocol_preserves_state_while_existing_prot
         assert whole(state, refund) == before_rows
         assert host3.opening(order.content_hash, "buyer", seed=order_seed) is not None
 
-        # Removing a protocol is still refused.
+        # Removing an in-use protocol (`refund`, which has rows) is still refused.
         with pytest.raises(StateMismatchError, match="takes other roles"):
-            Host(log, roles(refund), state)
+            Host(log, order_roles, state)
+
+        # Removing an unused protocol (`order`, which has 0 rows) succeeds cleanly without losing `refund` rows.
+        Host(log, roles(refund), state)
+        assert whole(state, refund) == before_rows
+        # Re-add `order` for the truncated-log check below.
+        Host(log, roles(refund) + order_roles, state)
 
         # Additive new protocol against a truncated log is still refused without mutating state.
         with SqliteLog.create(tmp_path / "short.sqlite") as short:

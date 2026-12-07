@@ -314,7 +314,7 @@ async def test_role_7_a_decision_model_acts_as_a_role(tmp_path: Path) -> None:
         opening = runtime.host.opening(protocol.content_hash, "intake")
         assert opening is not None
         runtime.host.submit("intake", Engine.fill(opening["templates"][0], {"ticket": "T-1", "text": "I was charged twice."}))
-        await until(lambda: any(kept.value["role"] == "triage" and kept.value["kind"] == "sent" for kept in log.read(0, 100)))
+        await until(lambda: any(kept.value.get("role") == "triage" and kept.value["kind"] == "sent" for kept in log.read(0, 100)))
     [actor] = runtime_data.MADE
     assert type(actor) is DecisionActor and actor.role == "triage" and actor.brief == "You sort tickets." and actor.threshold == 0.5 and actor.settings == {"timeout": 5}
     # The descriptions of the values are the ontology's, from a file that is taken from the root.

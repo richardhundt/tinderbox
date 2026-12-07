@@ -93,7 +93,7 @@ async def test_bridge_9_a_deployment_writes_the_facts_of_its_messages_through_th
         runtime, log, service, bridge = kernel.get(Runtime), kernel.get(Log), kernel.get(KnowledgeService), kernel.get(Bridge)
         DESK.begin(runtime.host, runtime.role("Refund/support")[0], 3)
         end = log.end()
-        assert end == 6 and bridge.offset in (None, 0)
+        assert end == 7 and bridge.offset in (None, 0)
     assert bridge.offset == end
     with KnowledgeService.open(tmp_path / "stops" / "kb") as service:
         assert [one.id for one in await service.knowledge.find("Return")] == ["R-1", "R-2", "R-3"]

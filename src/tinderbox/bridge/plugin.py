@@ -109,7 +109,7 @@ class BridgePlugin(Plugin[BridgeConfig]):
 
     async def mount(self, ctx: Context) -> None:
         runtime = ctx.get(Runtime)
-        bridge = self.bridge(ctx.get(Log), ctx.get(KnowledgeService), list(runtime.protocols.values()))
+        bridge = self.bridge(ctx.get(Log), ctx.get(KnowledgeService), list(runtime.all_protocols().values()))
         await bridge.check()
         ctx.provide(Bridge, bridge)
         # Register as a runtime log consumer under this plugin entry's ID for operator visibility.

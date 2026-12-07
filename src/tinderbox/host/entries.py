@@ -28,6 +28,14 @@ RELEASED = "released"
 RELEASED_MEMBERS = frozenset({"form", "kind", "protocol", "role", "keys"})
 PARKED_MEMBERS = RELEASED_MEMBERS | {"cause", "error", "why", "reason", "attempts"}
 
+PROTOCOL_FORM = "host.protocol/1"
+"""Schema identifier for self-describing protocol definition entries (``"host.protocol/1"``)."""
+
+DEFINED = "defined"
+"""Entry kind for a protocol definition recorded in the log."""
+
+PROTOCOL_MEMBERS = frozenset({"form", "kind", "protocol", "body"})
+
 
 class HostEntry(TypedDict):
     """Log entry representing a single sent or received message in a role's record.
@@ -147,4 +155,27 @@ def validate_turn_entry(value: Mapping[str, Any], offset: int) -> Mapping[str, A
         )
         if not fits:
             raise InvalidLogEntryError(f"{where}: a parked turn has a cause, an error, why, a reason and a count of attempts")
+    return value
+
+
+def protocol_entry(protocol: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a ``host.protocol/1`` log entry recording a protocol's canonical body."""
+    return {"form": PROTOCOL_FORM, "kind": DEFINED, "protocol": protocol, "body": dict(body)}
+
+
+def validate_protocol_entry(value: Mapping[str, Any], offset: int) -> Mapping[str, Any]:
+    """Validate that *value* at *offset* matches the ``host.protocol/1`` schema.
+
+    Raises:
+        InvalidLogEntryError: If *value* does not match the ``host.protocol/1`` schema.
+    """
+    where = f"the entry at offset {offset}"
+    if set(value) != PROTOCOL_MEMBERS:
+        raise InvalidLogEntryError(f"{where} is not a protocol entry: an object with exactly {sorted(PROTOCOL_MEMBERS)} is expected")
+    if value["form"] != PROTOCOL_FORM:
+        raise InvalidLogEntryError(f"{where} has the form {value['form']!r}, not {PROTOCOL_FORM!r}")
+    if value["kind"] != DEFINED:
+        raise InvalidLogEntryError(f"{where} has the kind {value['kind']!r}, not 'defined'")
+    if not isinstance(value["protocol"], str) or not isinstance(value["body"], Mapping):
+        raise InvalidLogEntryError(f"{where}: a protocol entry names a protocol hash and a canonical body object")
     return value

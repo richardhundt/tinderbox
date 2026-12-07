@@ -21,9 +21,9 @@ mark. Contract rules are specified in ``docs/host.md`` and verified by
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol as Port
+from typing import Any, Protocol as Port
 
 from charter.engine.types import Record
 
@@ -120,8 +120,16 @@ class StateStore(Port):
         """Return all rows with a parked turn, ordered by ``parked_at`` (STATE-2)."""
         ...
 
-    def write(self, rows: Sequence[Row], mark: Mark) -> None:
-        """Atomically upsert *rows* by key and replace the stored mark with *mark* (STATE-3)."""
+    def protocols(self) -> dict[str, dict[str, Any]]:
+        """Return cached canonical protocol bodies keyed by content hash."""
+        ...
+
+    def has_rows(self, protocol: str) -> bool:
+        """Return ``True`` if any enactment row exists for *protocol* hash."""
+        ...
+
+    def write(self, rows: Sequence[Row], mark: Mark, protocols: Sequence[tuple[str, Mapping[str, Any]]] = ()) -> None:
+        """Atomically upsert *rows* and *protocols* and replace the stored mark with *mark* (STATE-3)."""
         ...
 
     def close(self) -> None:
@@ -137,6 +145,7 @@ class MemoryState:
 
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str, bytes], Row] = {}
+        self._protocols: dict[str, dict[str, Any]] = {}
         self._mark: Mark | None = None
 
     def mark(self) -> Mark | None:
@@ -155,10 +164,18 @@ class MemoryState:
     def parked(self) -> list[Row]:
         return sorted((row for row in self._rows.values() if row.parked is not None), key=lambda row: row.parked_at or 0)
 
-    def write(self, rows: Sequence[Row], mark: Mark) -> None:
+    def protocols(self) -> dict[str, dict[str, Any]]:
+        return {key: dict(body) for key, body in self._protocols.items()}
+
+    def has_rows(self, protocol: str) -> bool:
+        return any(row.protocol == protocol for row in self._rows.values())
+
+    def write(self, rows: Sequence[Row], mark: Mark, protocols: Sequence[tuple[str, Mapping[str, Any]]] = ()) -> None:
         for row in rows:
             # Copy each row so later caller mutations do not affect stored state.
             self._rows[row.key] = replace(row)
+        for protocol_hash, body in protocols:
+            self._protocols[protocol_hash] = dict(body)
         self._mark = mark
 
     def close(self) -> None:

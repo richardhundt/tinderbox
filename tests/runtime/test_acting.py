@@ -63,13 +63,13 @@ def test_act_3_a_message_is_sent_as_the_role_and_the_entry_says_who_sent_it(log:
     reject = Engine.fill(named(turn, "Reject"), {"decision": "rejected", "rejection": "worn", "settlement": "none"})
 
     first = support.submit(approve, by="alice")
-    assert first["outcome"]["outcome"] == "accepted" and first["offset"] == 2
+    assert first["outcome"]["outcome"] == "accepted" and first["offset"] == 3
     # The entry of the message says who sent it; the entry of its delivery says which entry it delivers.
-    assert [kept.value["envelope"] for kept in log.read(2, 2)] == [{"by": "alice"}, {"sent_at": 2}]
+    assert [kept.value["envelope"] for kept in log.read(3, 2)] == [{"by": "alice"}, {"sent_at": 3}]
     # The same message again is the engine's ``duplicate``; one that the record does not allow any more is ``refused``.  Nothing is written.
     assert support.submit(approve, by="alice")["outcome"] == {"outcome": "duplicate"}
     second = support.submit(reject, by="bob")
-    assert second["outcome"]["outcome"] == "refused" and second["offset"] is None and log.end() == 4
+    assert second["outcome"]["outcome"] == "refused" and second["offset"] is None and log.end() == 5
     # What is no transaction is the engine's ``malformed``.
     assert support.submit({**approve, "out": "nothing"}, by="alice")["outcome"]["outcome"] == "malformed"
 
@@ -79,7 +79,7 @@ def test_act_3_a_message_is_sent_as_the_role_and_the_entry_says_who_sent_it(log:
     for wrong in ({**approve, "protocol": "sha256:another"}, {"message": "Approve"}, "Approve", None):
         with pytest.raises(ValueError, match="a message of 'Refund/support' is of protocol 'Refund'"):
             support.submit(wrong, by="alice")
-    assert log.end() == 4
+    assert log.end() == 5
 
 
 async def test_act_4_an_operator_sees_the_parked_turns_and_releases_one_while_the_runtime_runs(log: SqliteLog, refund: Protocol) -> None:

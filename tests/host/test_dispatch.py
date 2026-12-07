@@ -92,8 +92,8 @@ async def test_disp_2_after_that_each_entry_asks_its_role_and_the_message_names_
     asks = await asked_by(dispatcher)
     # The whole return, from the one message that began it.  Each cause is the entry that the role received.
     assert [sent(asked) for asked in asks] == [
-        (1, "support", "Approve"), (3, "customer", "Ship"), (5, "carrier", "Received"), (7, "support", "Refund"),
-        (9, "payments", "Refunded"),
+        (2, "support", "Approve"), (4, "customer", "Ship"), (6, "carrier", "Received"), (8, "support", "Refund"),
+        (10, "payments", "Refunded"),
     ]
     written = entries(log)
     for asked in asks:
@@ -119,7 +119,7 @@ async def test_disp_3_a_actor_that_gives_nothing_is_asked_once_for_each_change_o
     desk.begin(host, refund, 1)
     asks = await asked_by(dispatcher)
     # Support approved; the customer can ship, was asked once, and sent nothing.  The log ends there.
-    assert [sent(asked) for asked in asks] == [(1, "support", "Approve"), (3, "customer", None)]
+    assert [sent(asked) for asked in asks] == [(2, "support", "Approve"), (4, "customer", None)]
     assert seen == [["Ship"]]
     assert await asked_by(dispatcher) == [] and await asked_by(dispatcher) == []
     assert seen == [["Ship"]]
@@ -135,7 +135,7 @@ async def test_disp_4_a_role_with_no_actor_is_not_asked_and_what_is_submitted_fo
     # A person decides for support, by another way than the dispatcher.
     (turn,) = host.turns(refund.content_hash, "support")
     host.submit("support", Engine.fill(turn["templates"][0], {"decision": "approved", "label": "L-1"}), envelope={"by": "a person"})
-    assert [sent(asked) for asked in await asked_by(dispatcher)] == [(3, "customer", "Ship"), (5, "carrier", "Received")]
+    assert [sent(asked) for asked in await asked_by(dispatcher)] == [(4, "customer", "Ship"), (6, "carrier", "Received")]
     assert [[t["message"] for t in turn["templates"]] for turn in host.turns(refund.content_hash, "support")] == [["Escalate", "Refund"]]
 
 
@@ -168,11 +168,11 @@ async def test_disp_6_a_role_that_can_send_again_after_its_own_message_is_asked_
     host.submit("a", Engine.fill(opening["templates"][0], {"id": "p-1", "hello": "hello"}))
     # Each ping is caused by the entry of the one before: the role's own message changed its record.
     asks = await asked_by(dispatcher, 5)
-    assert [sent(asked) for asked in asks] == [(0, "a", "Ping"), (2, "a", "Ping"), (4, "a", "Ping"), (6, "a", "Ping"), (8, "a", "Ping")]
+    assert [sent(asked) for asked in asks] == [(1, "a", "Ping"), (3, "a", "Ping"), (5, "a", "Ping"), (7, "a", "Ping"), (9, "a", "Ping")]
     assert [e["message"]["keys"]["n"] for e in entries(log) if e["kind"] == "sent" and e["message"]["message"] == "Ping"] == [1, 2, 3, 4, 5]
     # It does not stop by itself: the protocol lets the role send, so it is asked.  Three more.
-    assert [asked["cause"] for asked in await asked_by(dispatcher, 3)] == [10, 12, 14]
-    assert log.end() == 18
+    assert [asked["cause"] for asked in await asked_by(dispatcher, 3)] == [11, 13, 15]
+    assert log.end() == 19
 
 
 async def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, refund: Protocol, desk: ModuleType) -> None:
@@ -181,13 +181,13 @@ async def test_disp_7_a_new_dispatcher_on_the_same_log_goes_on(tmp_path: Path, r
         host = desk_host(log, refund)
         dispatcher = Dispatcher(host, log, desk.actors(refund))
         desk.begin(host, refund, 2)
-        assert [sent(asked) for asked in await asked_by(dispatcher, 2)] == [(1, "support", "Approve"), (3, "support", "Reject")]
+        assert [sent(asked) for asked in await asked_by(dispatcher, 2)] == [(2, "support", "Approve"), (4, "support", "Reject")]
         # The process ends here, with the customer of R-1 not yet asked to ship.
     with SqliteLog.open(path) as log:
         host = desk_host(log, refund)
         again = Dispatcher(host, log, desk.actors(refund))
         assert [sent(asked) for asked in await asked_by(again)] == [
-            (None, "customer", "Ship"), (9, "carrier", "Received"), (11, "support", "Refund"), (13, "payments", "Refunded"),
+            (None, "customer", "Ship"), (10, "carrier", "Received"), (12, "support", "Refund"), (14, "payments", "Refunded"),
         ]
         messages = [(e["message"]["keys"]["returnId"], e["message"]["message"]) for e in entries(log) if e["kind"] == "sent"]
         assert len(messages) == len(set(messages)) == 8
@@ -213,7 +213,7 @@ async def test_disp_8_what_the_engine_does_not_accept_is_reported_and_the_actor_
         "outcome": {"outcome": "malformed", "problems": [{"problem": "wrong type", "at": ["out", "decision"]}]}, "offset": None, "delivery": None,
     }
     # Nothing was written, so no record changed, so nobody is asked.
-    assert await asked_by(dispatcher) == [] and calls == 1 and log.end() == 2
+    assert await asked_by(dispatcher) == [] and calls == 1 and log.end() == 3
 
 
 async def test_disp_9_a_actor_is_given_for_a_role_that_the_host_takes_and_once(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
@@ -276,10 +276,10 @@ async def test_disp_12_a_actor_is_asked_once_for_a_record_that_two_entries_made(
         back = Host(log, [(refund, "support")])
         dispatcher = Dispatcher(back, log, [(refund, "support", watcher)])
         # Two messages for support arrive from another host before the dispatcher runs.
-        assert [back.receive(message)["offset"] for message in to_support] == [0, 1]
+        assert [back.receive(message)["offset"] for message in to_support] == [1, 2]
         asks = await asked_by(dispatcher)
     # At the first entry the record has both messages already.  The second entry asks nobody again.
-    assert [asked["cause"] for asked in asks] == [0]
+    assert [asked["cause"] for asked in asks] == [1]
     assert seen == [["Received", "RequestReturn"]]
 
 
@@ -323,7 +323,7 @@ async def test_disp_13_an_error_that_the_policy_does_not_name_comes_out_of_run_a
     desk.begin(host, refund, 1)
     with pytest.raises(Down):
         await asked_by(careless)
-    assert await asked_by(careless) == [] and careless.parked() == [] and log.end() == 2
+    assert await asked_by(careless) == [] and careless.parked() == [] and log.end() == 3
 
 
 async def test_disp_14_a_actor_is_a_coroutine_function_or_a_plain_one(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
@@ -357,11 +357,11 @@ async def test_disp_15_a_transient_failure_is_asked_again_under_the_policy_later
     assert second["failed"] == {"error": "Down", "why": "still not reached", "kind": "transient", "retry_after": 0.02}
     assert [asked["attempt"] for asked in (first, second, third)] == [1, 2, 3] and third["failed"] is None
     # Each ask is of the same turn, with the same cause, and each wait is as long as the policy says or longer.
-    assert {(asked["cause"], asked["role"], asked["keys"]["returnId"]) for asked in (first, second, third)} == {(1, "support", "R-1")}
+    assert {(asked["cause"], asked["role"], asked["keys"]["returnId"]) for asked in (first, second, third)} == {(2, "support", "R-1")}
     assert times[1] - times[0] >= 0.01 and times[2] - times[1] >= 0.02
     # The message that came at the third ask says so, and the return goes to its end: run did not end while a turn waited.
     assert third["submitted"] is not None and third["submitted"]["offset"] is not None
-    assert entries(log)[third["submitted"]["offset"]]["envelope"] == {"cause": 1, "attempt": 3}
+    assert entries(log)[third["submitted"]["offset"]]["envelope"] == {"cause": 2, "attempt": 3}
     assert Engine(refund).done(desk.whole(refund, log)["R-1"]) and dispatcher.parked() == []
 
 
@@ -377,11 +377,11 @@ async def test_disp_16_a_transient_failure_that_the_policy_gives_up_is_parked_an
     # Three asks, as the policy says, and no fourth.
     assert [(asked["attempt"], asked["failed"]["retry_after"]) for asked in asks if asked["failed"] is not None] == [(1, 0.01), (2, 0.02), (3, None)]
     assert len(times) == 3
-    parked = {"protocol": refund.content_hash, "role": "support", "keys": {"returnId": "R-1"}, "cause": 1,
+    parked = {"protocol": refund.content_hash, "role": "support", "keys": {"returnId": "R-1"}, "cause": 2,
               "error": "Down", "why": "not reached, 3", "reason": "exhausted", "attempts": 3}  # fmt: skip
     assert told == [parked] and dispatcher.parked() == [parked]
     # That the turn is parked is an entry in the log, after the opening, and the host wrote it.
-    assert entries(log)[2] == {"form": "host.turn/1", "kind": "parked", **parked} and log.end() == 3
+    assert entries(log)[3] == {"form": "host.turn/1", "kind": "parked", **parked} and log.end() == 4
     # A parked turn is not asked again by this dispatcher.
     assert await asked_by(dispatcher) == [] and len(times) == 3
 
@@ -423,7 +423,7 @@ async def test_disp_18_the_operator_releases_a_parked_turn_and_it_is_asked_as_on
     assert not dispatcher.release(found, "support", {"returnId": "R-2"}) and not dispatcher.release(found, "customer", {"returnId": "R-1"})
     # The operator has changed what was wrong, and releases the turn.
     assert dispatcher.release(found, "support", {"returnId": "R-1"}) and dispatcher.parked() == []
-    assert entries(log)[3] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-1"}}
+    assert entries(log)[4] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-1"}}
     asks = await asked_by(dispatcher)
     assert (asks[0]["role"], asks[0]["cause"], asks[0]["attempt"], asks[0]["failed"]) == ("support", None, 1, None)
     assert Engine(refund).done(desk.whole(refund, log)["R-1"])

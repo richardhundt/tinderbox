@@ -109,17 +109,17 @@ async def test_consumer_2_an_operator_sees_how_far_each_consumer_has_come(log: S
         operator = runtime.operating(Scopes(["runtime.consumers:read"]))
         assert await operator.consumers() == [{"name": "ahead", "offset": 0, "end": 0, "set_aside": []}, {"name": "behind", "offset": 0, "end": 0, "set_aside": []}]
 
-        # Two returns are two entries each.  One consumer applies them; the other has not looked yet.
+        # Protocol definition (offset 0) plus two returns (two entries each) = 5 entries.
         DESK.begin(runtime.host, refund, 2)
         ahead.take()
-        assert await operator.consumers() == [{"name": "ahead", "offset": 4, "end": 4, "set_aside": []}, {"name": "behind", "offset": 0, "end": 4, "set_aside": []}]
+        assert await operator.consumers() == [{"name": "ahead", "offset": 5, "end": 5, "set_aside": []}, {"name": "behind", "offset": 0, "end": 5, "set_aside": []}]
 
         # What a consumer could not apply is shown with its offset, the name of the error, and what it said.
         behind.broken = True
         behind.take()
         shown = (await operator.consumers())[1]
-        assert (shown["name"], shown["offset"], shown["end"]) == ("behind", 4, 4)
-        assert shown["set_aside"] == [{"offset": offset, "error": "Broken", "why": "the tally is broken"} for offset in range(4)]
+        assert (shown["name"], shown["offset"], shown["end"]) == ("behind", 5, 5)
+        assert shown["set_aside"] == [{"offset": offset, "error": "Broken", "why": "the tally is broken"} for offset in range(5)]
         assert json.dumps(await operator.consumers())  # what an operator is shown is JSON
     assert await runtime.operating(Scopes(["runtime.consumers:read"])).consumers() == []
 
@@ -137,31 +137,31 @@ async def test_consumer_3_an_operator_has_a_consumer_retry_and_rewind(log: Sqlit
         for refused in (looking.retry("tally"), looking.rewind("tally", 0)):
             with pytest.raises(PermissionDeniedError, match="no scope lets a caller write runtime.consumers: it takes runtime.consumers:write"):
                 await refused
-        assert len(tally.at.set_aside) == 4 and tally.applied == []
+        assert len(tally.at.set_aside) == 5 and tally.applied == []
         # A retry while what was wrong is still wrong: nothing is applied, and what stays is shown as it was said this time.
         again = await operator.retry("tally")
-        assert again["applied"] == [] and [(one["offset"], one["why"]) for one in again["set_aside"]] == [(offset, "the tally is still broken") for offset in range(4)]
+        assert again["applied"] == [] and [(one["offset"], one["why"]) for one in again["set_aside"]] == [(offset, "the tally is still broken") for offset in range(5)]
         # Mended: the offsets that are applied now, and nothing stays.
         tally.broken = False
-        assert await operator.retry("tally") == {"applied": [0, 1, 2, 3], "set_aside": []}
-        assert tally.applied == [0, 1, 2, 3] and await operator.retry("tally") == {"applied": [], "set_aside": []}
+        assert await operator.retry("tally") == {"applied": [0, 1, 2, 3, 4], "set_aside": []}
+        assert tally.applied == [0, 1, 2, 3, 4] and await operator.retry("tally") == {"applied": [], "set_aside": []}
         # It is the consumer of that name, and no other.
         assert other.applied == [] and other.at == At()
 
         # A rewind puts the consumer at an offset, and it applies the log again from there.
-        await operator.rewind("tally", 2)
-        assert (await operator.consumers())[0]["offset"] == 2
+        await operator.rewind("tally", 3)
+        assert (await operator.consumers())[0]["offset"] == 3
         tally.take()
-        assert tally.applied == [0, 1, 2, 3, 2, 3]
+        assert tally.applied == [0, 1, 2, 3, 4, 3, 4]
         # With no offset, from the start of the log.
         await operator.rewind("tally")
         assert tally.at == At() and other.at == At()
         # An offset that the log does not have is the consumer's to refuse, and moves nothing.
         tally.take()
-        for wrong in (5, -1):
+        for wrong in (6, -1):
             with pytest.raises(ValueError, match=f"the log has no offset {wrong}"):
                 await operator.rewind("tally", wrong)
-        assert tally.at.offset == 4
+        assert tally.at.offset == 5
 
         # A name that no consumer has.
         with pytest.raises(UnknownConsumerError, match="there is no consumer 'nobody'"):

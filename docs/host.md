@@ -78,6 +78,16 @@ A `Turn` is the input handed to an actor for one enactment: the protocol hash, t
 
 Turn lifecycle entries never modify a role's protocol record.
 
+### Protocol definition entries (`host.protocol/1`)
+
+```json
+{"form": "host.protocol/1", "kind": "defined",
+ "protocol": "sha256:8ad5…",
+ "body": {"name": "Refund", "roles": [...], "bindings": [...], "messages": [...]}}
+```
+
+Before appending the first accepted message for a protocol content hash, the host lazily writes one `host.protocol/1` entry carrying the protocol's canonical body (`Protocol.to_body()`). This makes the log self-describing for protocol upgrades: when a deployment restarts with a newly compiled version (`v2`) of the same protocol name, the host recovers any previously enacted version (`v1`) directly from the log (and caches it in the state store's `protocol` table, `SqliteState.FORM = 2`) as a **draining protocol** (`host.draining_protocols`). In-flight `v1` enactments drain cleanly alongside new `v2` enactments without needing to keep the `v1` JSON file on disk, while logs containing unrelated protocol names remain rejected (`HOST-13`).
+
 ## The state store
 
 The log is an append-only source of truth with full retention and no compaction, expected to grow to millions of records. Holding all enactment records in memory does not scale and scanning the entire log on startup is unacceptable. Persisting the read model on disk avoids both limits without changing protocol semantics.
@@ -113,7 +123,7 @@ The log is ordered by time, whereas host queries look up records by enactment ke
 | `roles` | Canonical JSON of the host's `(protocol_hash, role)` pairs. |
 | `delivered` | Offset below which all local-to-local sends have been offered to their local receiver. Equals `offset` except when a process crashed between a send and its delivery or mid-startup. |
 
-The storage port is `StateStore`, defining `mark`, `get`, `rows`, `open_rows`, `parked`, `write`, and `close`. Two implementations ship with Tinderbox:
+The storage port is `StateStore`, defining `mark`, `get`, `rows`, `open_rows`, `parked`, `protocols`, `has_rows`, `write`, and `close`. Two implementations ship with Tinderbox:
 
 | Implementation | Storage | Startup behavior |
 |---|---|---|
@@ -133,7 +143,12 @@ The storage port is `StateStore`, defining `mark`, `get`, `rows`, `open_rows`, `
 
 `tests/host/test_host_state.py` injects crashes before every log append and every state write and verifies identical resulting rows.
 
-**State validation (`StateMismatchError`).** If a state store does not match the host—removed or replaced roles, a role added to a protocol already present in the store, `mark.offset` ahead of the log end, or mismatched digest at `mark.offset - 1`—the host raises `StateMismatchError` instead of silently rebuilding. Adding strictly new protocols (whose content hashes do not appear in `mark.roles`) is permitted: because the previous host folded `log[0 .. mark.offset - 1]` and rejected unknown protocols, no entries for the newly added protocols can exist before `mark.offset`, so the host keeps existing rows, updates `mark.roles` atomically, and continues from `mark.offset`. A state store ahead of the log indicates log data loss, which silent reconstruction would mask. When an operator intentionally replaces a log (e.g., from backup), they delete the state file so the next startup rebuilds it from the log. Opening a file that is not a valid SQLite state file raises `InvalidStateFileError`.
+**State validation (`StateMismatchError`).** If a state store does not match the host—removed or replaced roles on an in-use protocol, a role added to a protocol already present in the store, `mark.offset` ahead of the log end, or mismatched digest at `mark.offset - 1`—the host raises `StateMismatchError` instead of silently rebuilding. Several safe configuration upgrades preserve state automatically:
+- **Empty log (`mark.offset == 0`) or unused protocol (`not state.has_rows(hash)`):** replacing or removing a protocol that has zero enactments updates `mark.roles` atomically without error.
+- **Additive protocols:** adding strictly new protocol hashes not present in `mark.roles` preserves existing rows and updates `mark.roles` atomically.
+- **Zero-downtime protocol upgrades (`v1` → `v2`):** replacing an in-use protocol with a new version sharing the same `protocol.name` restores `v1` from `state.protocols()` (or `host.protocol/1` on full replay) as a draining protocol alongside active `v2`.
+
+A state store ahead of the log still indicates log data loss and raises `StateMismatchError`. When an operator intentionally replaces a log (e.g., from backup), they delete the state file so the next startup rebuilds it from the log. Opening a file that is not a valid SQLite state file (or an older schema version) raises `InvalidStateFileError`.
 
 **Manual benchmark (2026-12-03):** 1,000 completed returns (9,336 log entries; 3.4 MB log file, 2.5 MB state file):
 

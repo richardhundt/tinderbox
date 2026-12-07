@@ -99,7 +99,7 @@ async def test_mount_1_an_app_is_served_under_a_path_of_another_with_its_own_sig
         sent = await client.post("/acme/messages", headers=carl, json={"transaction": filled(opening, "RequestReturn", request(1))})
         assert sent.status_code == 201, sent.text
         assert [one["keys"] for one in (await client.get("/acme/turns", headers=alice)).json()] == [{"returnId": "R-1"}]
-        assert acme.get(Log).end() == 2 and globex.get(Log).end() == 0
+        assert acme.get(Log).end() == 3 and globex.get(Log).end() == 0
         other = await token(client, "/clients/globex", "alice", keys["globex"]["alice"])
         assert (await client.get("/clients/globex/turns", headers=other)).json() == []
         # Each desk signs its own people in: a key and a token of one are nothing to the other, or to the top.
@@ -212,7 +212,7 @@ async def test_mount_5_a_stream_of_a_mounted_app_ends_when_the_deployment_stops(
             async with client.stream("GET", "/acme/events", params={"from": "earliest"}, headers=carl) as response:
                 assert response.status_code == 200
                 stream = Stream(response)
-                assert [id for id, _ in await stream.take(1)] == ["0"]
+                assert [id for id, _ in await stream.take(1)] == ["1"]
                 # The tasks of a group end before those of the group above: the desk's feed has stopped before the
                 # server at the top is asked to, so the stream ends and the server does not wait for it.
                 before = time.monotonic()

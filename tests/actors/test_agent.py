@@ -456,9 +456,9 @@ async def test_agent_13_a_model_that_gives_no_message_is_asked_again_and_then_it
     assert all(one["failed"] is not None and (one["failed"]["error"], one["failed"]["kind"]) == ("NoMessageError", "transient") for one in asks)
     assert sorted((one["keys"]["returnId"], one["reason"], one["attempts"]) for one in told) == [("R-1", "exhausted", 2), ("R-2", "exhausted", 2)]
     assert all("'support' gave no message that it can send" in one["why"] for one in told)
-    # No message was written for support.  The log has the two openings, each sent and received, and the two parked turns.
+    # No message was written for support.  The log has the protocol entry, the two openings (sent and received), and the two parked turns.
     kept = [entry.value for entry in log.read(0, 100)]
-    assert [(one["form"], one["kind"]) for one in kept[4:]] == [("host.turn/1", "parked")] * 2 and len(kept) == 6
+    assert [(one["form"], one["kind"]) for one in kept[5:]] == [("host.turn/1", "parked")] * 2 and len(kept) == 7
 
 
 async def test_agent_14_the_errors_of_the_actor_are_of_two_kinds_and_a_request_that_the_endpoint_refuses_is_permanent(

@@ -88,6 +88,8 @@ class Release(BaseModel):
     """Protocol-qualified role name (for example, ``Refund/support``)."""
     keys: dict[str, JsonValue]
     """Enactment entry keys."""
+    protocol: str | None = None
+    """Optional protocol content hash restricting the release to one version of `role`."""
 
 
 def to_turn_response(role: RoleClient, turn: Turn) -> TurnResponse:
@@ -132,13 +134,13 @@ def _sender_role_of(runtime: Runtime, transaction: dict[str, Any]) -> str:
     message_name = transaction.get("message")
     if not isinstance(protocol_hash, str) or not isinstance(message_name, str):
         raise ValueError("transaction must include 'protocol' and 'message'")
-    for proto_name, proto in runtime.protocols.items():
-        if proto.content_hash == protocol_hash:
-            for msg in proto.messages:
-                if msg.name == message_name:
-                    return f"{proto_name}/{msg.sender}"
-            raise ValueError(f"'{message_name}' is not a message of protocol '{proto_name}'")
-    raise ValueError(f"unknown protocol '{protocol_hash}'")
+    proto = runtime.all_protocols().get(protocol_hash)
+    if proto is None:
+        raise ValueError(f"unknown protocol '{protocol_hash}'")
+    for msg in proto.messages:
+        if msg.name == message_name:
+            return f"{proto.name}/{msg.sender}"
+    raise ValueError(f"'{message_name}' is not a message of protocol '{proto.name}'")
 
 
 @router.get("/turns")
@@ -192,10 +194,11 @@ async def record(
     runtime: TheRuntime,
     keys: Annotated[str, Query(description='The enactment: a JSON object of its entry keys, such as `{"returnId": "R-1"}`.')],
     role: Annotated[str | None, Query(description="Protocol role whose record to read (required for an all-roles session).")] = None,
+    protocol: Annotated[str | None, Query(description="Optional protocol content hash to disambiguate across versions.")] = None,
 ) -> dict[str, JsonValue]:
     """Return the message record of the caller's role for a specific enactment."""
     client = _resolve_role_client(runtime, caller, role)
-    found: Any = client.record(parse_json_object(keys, "the keys of an enactment") or {})
+    found: Any = client.record(parse_json_object(keys, "the keys of an enactment") or {}, protocol=protocol)
     if found is None:
         raise ResourceNotFoundError(f"'{client.name}' has no record of {keys}")
     return found
@@ -229,5 +232,5 @@ async def parked(operator: OperatorDep) -> list[ParkedTurnResponse]:
 async def release(body: Release, operator: OperatorDep) -> None:
     """Release a parked turn so its actor is immediately eligible for dispatch
     again. Requires `runtime.parked:write`."""
-    if not operator.release(body.role, body.keys):
+    if not operator.release(body.role, body.keys, protocol=body.protocol):
         raise ResourceNotFoundError(f"no turn of '{body.role}' is parked for {json.dumps(body.keys, ensure_ascii=False)}")

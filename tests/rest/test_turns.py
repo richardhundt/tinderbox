@@ -158,8 +158,8 @@ async def test_turn_2_a_filled_template_is_sent_as_the_role_and_the_engines_word
 
         # Accepted: 201, with where the entry is; and the entry says who sent it.
         sent = await client.post("/messages", headers=headers["alice"], json={"transaction": approve})
-        assert sent.status_code == 201 and sent.json()["outcome"]["outcome"] == "accepted" and sent.json()["offset"] == 2 and sent.json()["delivery"]["outcome"] == "accepted"
-        assert log.read(2, 1)[0].value["envelope"] == {"by": "alice"}
+        assert sent.status_code == 201 and sent.json()["outcome"]["outcome"] == "accepted" and sent.json()["offset"] == 3 and sent.json()["delivery"]["outcome"] == "accepted"
+        assert log.read(3, 1)[0].value["envelope"] == {"by": "alice"}
         # The same message again, a second click: 200, and nothing is written.
         again = await client.post("/messages", headers=headers["alice"], json={"transaction": approve})
         assert again.status_code == 200 and again.json() == {"outcome": {"outcome": "duplicate"}, "offset": None, "delivery": None}
@@ -362,7 +362,7 @@ async def test_turn_7_an_enactment_with_a_seed_is_begun_with_it(tmp_path: Path, 
             # Sent with its seed: accepted, and the entry has the seed.  Sent without: the engine does not take it.
             assert (await client.post("/messages", headers=eve, json={"transaction": ask})).status_code != 201
             sent = await client.post("/messages", headers=eve, json={"transaction": ask, "seed": seed})
-            assert sent.status_code == 201 and log.read(0, 1)[0].value["seed"] == {"budget": "100.00", "orderId": "O-1"}
+            assert sent.status_code == 201 and log.read(1, 1)[0].value["seed"] == {"budget": "100.00", "orderId": "O-1"}
             record = await client.get("/record", headers=eve, params={"keys": json.dumps({"orderId": "O-1"})})
             assert record.status_code == 200 and record.json()["seed"] == {"budget": "100.00", "orderId": "O-1"}
 

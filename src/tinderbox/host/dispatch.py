@@ -228,8 +228,11 @@ class Dispatcher:
         parked_keys = self._parked_keys()
         for protocol, role, actor in actors:
             self._register_actor(protocol, role, actor, None, parked_keys)
-            if faults is not None and (protocol.name, role) in faults:
-                self._faults[(protocol.content_hash, role)] = faults[(protocol.name, role)]
+            if faults is not None:
+                if (protocol.content_hash, role) in faults:
+                    self._faults[(protocol.content_hash, role)] = faults[(protocol.content_hash, role)]
+                elif (protocol.name, role) in faults:
+                    self._faults[(protocol.content_hash, role)] = faults[(protocol.name, role)]
 
     # -- Actor registration ------------------------------------------------------------
 

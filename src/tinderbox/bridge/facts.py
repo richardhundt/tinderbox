@@ -101,15 +101,18 @@ class Facts(BaseModel):
                 type, property, or relationship is missing or invalid (including
                 assigning the identity property inside ``set``).
         """
-        known = {protocol.name: protocol for protocol in protocols}
+        known: dict[str, list[Protocol]] = {}
+        for protocol in protocols:
+            known.setdefault(protocol.name, []).append(protocol)
         for name, by_message in self.by_protocol.items():
             if name not in known:
                 raise InvalidFactsError(f"there is no protocol '{name}': the protocols are {', '.join(known) or 'none'}")
-            messages = {message.name: message for message in known[name].messages}
+            versions = known[name]
             for message, facts in by_message.items():
-                if message not in messages:
+                matching = [found for version in versions for found in version.messages if found.name == message]
+                if not matching:
                     raise InvalidFactsError(f"'{message}' is no message of protocol '{name}'")
-                bound = {parameter.name for parameter in messages[message].parameters if parameter.adornment is not Adornment.NIL}
+                bound = {parameter.name for found in matching for parameter in found.parameters if parameter.adornment is not Adornment.NIL}
                 location = f"{name}.{message}"
                 for fact in facts:
                     self._validate_fact(fact, location, bound, ontology)

@@ -36,8 +36,9 @@ class EntryEvent(BaseModel):
     offset: int
     """Entry offset in the log (also emitted as the SSE ``id``)."""
     entry: dict[str, Any]
-    """Raw host log entry: a sent/received message (``host.entry/1``) or a
-    parked/released turn (``host.turn/1``)."""
+    """Raw host log entry: a protocol definition (``host.protocol/1``), a
+    sent/received message (``host.entry/1``), or a parked/released turn
+    (``host.turn/1``)."""
 
 
 EVENT = {
@@ -88,16 +89,16 @@ def _entry_keys(entry: dict[str, Any]) -> dict[str, Any]:
 
 def event_filter(
     feed: TheFeed,
-    protocol: Annotated[str | None, Query(description="Filter to entries of one protocol, by protocol name or content hash.")] = None,
+    protocol: Annotated[str | None, Query(description="Filter to entries of one protocol, by protocol name (all hosted versions) or content hash.")] = None,
     keys: Annotated[str | None, Query(description="Filter to entries whose enactment keys match every member of this JSON object.")] = None,
 ) -> Callable[[dict[str, Any]], bool]:
     """Validate optional stream filters before opening the SSE stream."""
-    target_hash: str | None = None
+    target_hashes: set[str] | None = None
     if protocol is not None:
-        matched = [p.content_hash for p in feed.runtime.protocols.values() if p.name == protocol or p.content_hash == protocol]
+        matched = {p.content_hash for p in feed.runtime.all_protocols().values() if p.name == protocol or p.content_hash == protocol}
         if not matched:
             raise ValueError(f"unknown protocol '{protocol}'")
-        target_hash = matched[0]
+        target_hashes = matched
 
     wanted_keys: dict[str, Any] | None = None
     if keys is not None:
@@ -110,7 +111,7 @@ def event_filter(
         wanted_keys = parsed
 
     def matches(entry: dict[str, Any]) -> bool:
-        if target_hash is not None and _entry_protocol(entry) != target_hash:
+        if target_hashes is not None and _entry_protocol(entry) not in target_hashes:
             return False
         if wanted_keys is not None:
             held = _entry_keys(entry)

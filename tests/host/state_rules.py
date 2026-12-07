@@ -79,3 +79,14 @@ class StateRules:
         assert found.mark() == mark(2, delivered=1)
         assert found.rows(P, "a") == [row("a", "one", open=True, parked_at=1, x=1), row("a", "two")]
         assert [one.enactment for one in found.open_rows(P, "a")] == [b"one"] and [one.enactment for one in found.parked()] == [b"one"]
+
+    def test_state_5_protocols_and_has_rows_are_persisted_with_writes(self, state: StateStore, again: Callable[[], StateStore]) -> None:
+        assert state.protocols() == {} and not state.has_rows(P) and not state.has_rows(Q)
+        body = {"name": "Work", "roles": [{"name": "a", "type": "Agent"}]}
+        state.write([row("a", "one", open=True)], mark(1), protocols=[(P, body)])
+        assert state.protocols() == {P: body} and state.has_rows(P) and not state.has_rows(Q)
+        # Returned dict is a copy; mutating it does not affect stored state.
+        state.protocols()[P]["name"] = "Mutated"
+        assert state.protocols() == {P: body}
+        found = again()
+        assert found.protocols() == {P: body} and found.has_rows(P) and not found.has_rows(Q)

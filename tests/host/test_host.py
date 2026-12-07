@@ -70,7 +70,9 @@ def test_host_1_each_accepted_message_is_an_entry_for_its_sender_and_one_for_its
 ) -> None:
     one_return(log, refund, desk)
     entries = values(log)
-    assert [(e["kind"], e["role"], e["message"]["message"]) for e in entries] == [
+    assert entries[0]["form"] == "host.protocol/1" and entries[0]["kind"] == "defined" and entries[0]["protocol"] == refund.content_hash
+    messages = entries[1:]
+    assert [(e["kind"], e["role"], e["message"]["message"]) for e in messages] == [
         ("sent", "customer", "RequestReturn"), ("received", "support", "RequestReturn"),
         ("sent", "support", "Approve"), ("received", "customer", "Approve"),
         ("sent", "customer", "Ship"), ("received", "carrier", "Ship"),
@@ -78,11 +80,11 @@ def test_host_1_each_accepted_message_is_an_entry_for_its_sender_and_one_for_its
         ("sent", "support", "Refund"), ("received", "payments", "Refund"),
         ("sent", "payments", "Refunded"), ("received", "customer", "Refunded"),
     ]
-    assert all(set(e) == {"form", "kind", "role", "seed", "message", "envelope"} and e["form"] == FORM for e in entries)
+    assert all(set(e) == {"form", "kind", "role", "seed", "message", "envelope"} and e["form"] == FORM for e in messages)
     # The entry of a delivery says where the entry of the send is.
-    assert [e["envelope"] for e in entries if e["kind"] == "received"] == [{"sent_at": offset} for offset in range(0, 12, 2)]
-    assert entries[0]["envelope"] == {"by": "desk.py"}
-    assert entries[2]["message"] == {
+    assert [e["envelope"] for e in messages if e["kind"] == "received"] == [{"sent_at": offset} for offset in range(1, 13, 2)]
+    assert messages[0]["envelope"] == {"by": "desk.py"}
+    assert messages[2]["message"] == {
         "protocol": refund.content_hash, "message": "Approve", "keys": {"returnId": "R-1"},
         "in": {"item": "Trail Runner shoes, size 44", "reason": "A full size too small"},
         "out": {"decision": "approved", "label": "DHL-RET-R-1"},
@@ -115,12 +117,12 @@ def test_host_3_a_host_that_starts_again_has_the_same_records_and_writes_nothing
     with SqliteLog.open(tmp_path / "log.sqlite") as log:
         again = Host(log, all_roles(refund))
         assert records(again, refund) == before
-        assert log.end() == 12
+        assert log.end() == 13
         assert again.undelivered == []
         # It goes on: nothing is left to send, and a new return begins.
         assert asked_by(Dispatcher(again, log, desk.actors(refund))) == []
         assert desk.begin(again, refund, 2) == ["R-2"]
-        assert log.end() == 14
+        assert log.end() == 15
 
 
 def test_host_4_a_turn_has_the_templates_and_the_record_of_one_enactment_and_an_opening_begins_one(
@@ -167,12 +169,12 @@ def test_host_5_what_the_engine_does_not_accept_is_an_outcome_and_nothing_is_wri
 
     accepted = host.submit("customer", request)
     assert accepted["delivery"] is not None
-    assert (accepted["outcome"]["outcome"], accepted["offset"], accepted["delivery"]["outcome"]) == ("accepted", 0, "accepted")
+    assert (accepted["outcome"]["outcome"], accepted["offset"], accepted["delivery"]["outcome"]) == ("accepted", 1, "accepted")
     assert host.submit("customer", request) == {"outcome": {"outcome": "duplicate"}, "offset": None, "delivery": None}
     # The customer has no label yet: support has not approved.
     early = host.submit("customer", {"protocol": found, "message": "Ship", "keys": {"returnId": "R-1"}, "out": {"shippedAt": "2026-11-04T09:00:00Z"}})
     assert early["outcome"] == {"outcome": "refused", "reasons": [{"parameter": "label", "reason": "unknown"}]}
-    assert log.end() == 2
+    assert log.end() == 3
 
 
 def test_host_6_submit_refuses_a_call_that_is_not_the_roles(log: SqliteLog, refund: Protocol, order: Protocol, desk: ModuleType) -> None:
@@ -209,8 +211,8 @@ def test_host_7_an_envelope_is_kept_as_it_is_given_and_one_that_is_not_json_chan
     assert log.end() == 0 and host.records(found, "customer") == []
 
     envelope = {"by": "alice", "receipts": [{"query": "orders of C-7", "offset": 48112, "hash": "sha256:ab12"}]}
-    assert host.submit("customer", request, envelope=envelope)["offset"] == 0
-    assert values(log)[0]["envelope"] == envelope
+    assert host.submit("customer", request, envelope=envelope)["offset"] == 1
+    assert values(log)[1]["envelope"] == envelope
 
 
 # -- two hosts -------------------------------------------------------------------------
@@ -260,7 +262,7 @@ def test_host_8_two_hosts_with_a_log_each_have_the_records_that_one_host_has(tmp
         two = {role: (front_host if role in front else back_host).records(refund.content_hash, role) for role in ROLES}
         assert two == one
         # A message between two roles of one host is delivered there; one to the other host is sent only.
-        assert [(e["kind"], e["message"]["message"]) for e in values(front_log)] == [
+        assert [(e["kind"], e["message"]["message"]) for e in values(front_log) if e["form"] == FORM] == [
             ("sent", "RequestReturn"), ("received", "Approve"), ("sent", "Ship"), ("received", "Ship"), ("sent", "Received"),
             ("received", "Refunded"),
         ]
@@ -312,14 +314,14 @@ def test_host_11_a_host_delivers_at_its_start_what_was_sent_and_not_delivered(tm
         alone = Host(log, [(refund, "customer")])
         desk.begin(alone, refund, 1)
         # Support is not a role of this host: the message is sent, and it is not delivered.
-        assert [(e["kind"], e["role"]) for e in values(log)] == [("sent", "customer")]
+        assert [(e["kind"], e["role"]) for e in values(log) if e["form"] == FORM] == [("sent", "customer")]
     with SqliteLog.open(path) as log:
         both = Host(log, [(refund, "customer"), (refund, "support")])
-        assert [(e["kind"], e["role"], e["envelope"]) for e in values(log)] == [("sent", "customer", {"by": "desk.py"}), ("received", "support", {"sent_at": 0})]
+        assert [(e["kind"], e["role"], e["envelope"]) for e in values(log) if e["form"] == FORM] == [("sent", "customer", {"by": "desk.py"}), ("received", "support", {"sent_at": 1})]
         assert [[t["message"] for t in turn["templates"]] for turn in both.turns(refund.content_hash, "support")] == [["Approve", "Reject"]]
     with SqliteLog.open(path) as log:
         Host(log, [(refund, "customer"), (refund, "support")])
-        assert log.end() == 2
+        assert log.end() == 3
 
 
 def test_host_12_a_host_stops_when_another_writer_appends_to_its_log(log: SqliteLog, refund: Protocol, desk: ModuleType) -> None:
@@ -327,9 +329,9 @@ def test_host_12_a_host_stops_when_another_writer_appends_to_its_log(log: Sqlite
     found = refund.content_hash
     one = Engine.fill(first(host, found, "customer"), desk.request(1))
     two = Engine.fill(first(host, found, "customer"), desk.request(2))
-    assert host.submit("customer", one)["offset"] == 0
+    assert host.submit("customer", one)["offset"] == 1
     log.append({"written": "by another"})
-    with pytest.raises(ConcurrentWriterError, match="went to offset 2.*expected offset 1"):
+    with pytest.raises(ConcurrentWriterError, match="went to offset 3.*expected offset 2"):
         host.submit("customer", two)
     # It takes no further call, and the record does not have the message.
     with pytest.raises(ConcurrentWriterError):
@@ -343,8 +345,8 @@ def test_host_13_a_host_refuses_a_log_that_does_not_fit(tmp_path: Path, refund: 
     path = tmp_path / "log.sqlite"
     with SqliteLog.create(path) as log:
         one_return(log, refund, desk)
-        entries = values(log)
-        with pytest.raises(InvalidLogEntryError, match="offset 1 is of the role 'support' of protocol 'Refund', which this host does not take"):
+        entries = [e for e in values(log) if e["form"] == FORM]
+        with pytest.raises(InvalidLogEntryError, match="offset 2 is of the role 'support' of protocol 'Refund', which this host does not take"):
             Host(log, [(refund, "customer")])
         with pytest.raises(InvalidLogEntryError, match="offset 0 is of the protocol sha256:.*which this host was not given"):
             Host(log, [(order, "buyer")])
@@ -392,7 +394,7 @@ def test_host_14_a_seed_begins_an_enactment_and_is_kept_with_each_entry(tmp_path
         assert host.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed=seed)["delivery"] == {
             "outcome": "accepted", "message": "Ask", "keys": {"orderId": "O-1"}, "in": {"budget": "50.00"}, "out": {"item": "lamp"},
         }
-        assert [e["seed"] for e in values(log)] == [{"orderId": "O-1", "budget": "50.00"}] * 2
+        assert [e["seed"] for e in values(log) if e["form"] == FORM] == [{"orderId": "O-1", "budget": "50.00"}] * 2
         # The enactment has begun: nothing opens it again, and the seed is not needed any more.
         assert host.opening(found, "buyer", seed) is None
         (quote,) = host.turns(found, "seller")[0]["templates"]
@@ -419,13 +421,13 @@ def test_host_15_a_message_from_another_host_needs_the_seed_of_its_enactment(tmp
         buyer, seller = Host(buyer_log, [(order, "buyer")]), Host(seller_log, [(order, "seller")])
         ask = first(buyer, found, "buyer", seed)
         assert buyer.submit("buyer", Engine.fill(ask, {"item": "lamp"}), seed=seed)["delivery"] is None
-        (sent,) = values(buyer_log)
+        (sent,) = [e for e in values(buyer_log) if e["form"] == FORM]
         with pytest.raises(InvalidSeed):
             seller.receive(sent["message"])
         # `Ask` reads the budget.  With another budget in the seed, it is of another record.
         wrong = seller.receive(sent["message"], seed={"orderId": "O-1", "budget": "60"})
         assert wrong == {"outcome": {"outcome": "refused", "reasons": [{"parameter": "budget", "reason": "another seed"}]}, "offset": None}
-        assert seller.receive(sent["message"], seed=sent["seed"])["offset"] == 0
+        assert seller.receive(sent["message"], seed=sent["seed"])["offset"] == 1
         (quote,) = seller.turns(found, "seller")[0]["templates"]
         assert quote["in"] == {"item": "lamp"}
 
@@ -449,9 +451,9 @@ def test_host_17_several_threads_can_submit_and_each_message_has_an_offset_of_it
         thread.start()
     for thread in threads:
         thread.join(30.0)
-    # A send and its delivery are two entries, one after the other.
-    assert sorted(offsets) == list(range(0, 80, 2))
-    assert [e["kind"] for e in values(log)] == ["sent", "received"] * 40
+    # A send and its delivery are two entries, one after the other (after the initial protocol entry at offset 0).
+    assert sorted(offsets) == list(range(1, 81, 2))
+    assert [e["kind"] for e in values(log) if e["form"] == FORM] == ["sent", "received"] * 40
     assert len(host.records(found, "support")) == 40
     assert json.dumps(Host(log, [(refund, "customer"), (refund, "support")]).records(found, "support")) == json.dumps(host.records(found, "support"))
 
@@ -472,12 +474,12 @@ def test_host_18_a_parked_turn_and_its_release_are_entries_and_a_host_that_start
         host = Host(log, all_roles(refund))
         desk.begin(host, refund, 2)
         assert host.parked() == [] and host.release(found, "support", {"returnId": "R-1"}) is None
-        assert host.park(parked) == 4 and host.park(with_(keys={"returnId": "R-2"})) == 5
-        assert values(log)[4] == {"form": "host.turn/1", "kind": "parked", **parked}
+        assert host.park(parked) == 5 and host.park(with_(keys={"returnId": "R-2"})) == 6
+        assert values(log)[5] == {"form": "host.turn/1", "kind": "parked", **parked}
         assert [one["keys"]["returnId"] for one in host.parked()] == ["R-1", "R-2"]
         # A release is an entry too, and it ends the one turn.
-        assert host.release(found, "support", {"returnId": "R-2"}) == 6 and host.release(found, "support", {"returnId": "R-2"}) is None
-        assert values(log)[6] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-2"}}
+        assert host.release(found, "support", {"returnId": "R-2"}) == 7 and host.release(found, "support", {"returnId": "R-2"}) is None
+        assert values(log)[7] == {"form": "host.turn/1", "kind": "released", "protocol": found, "role": "support", "keys": {"returnId": "R-2"}}
         assert host.parked() == [parked]
         # A turn of an enactment that the role has no record of is not parked, nor one of a role that the host does not take.
         with pytest.raises(ValueError, match="an enactment that this host has no record of"):
@@ -486,12 +488,12 @@ def test_host_18_a_parked_turn_and_its_release_are_entries_and_a_host_that_start
             host.park(with_(protocol="sha256:0"))
         with pytest.raises(InvalidLogEntryError, match="a parked turn has a cause"):
             host.park(with_(reason="tired"))
-        assert log.end() == 7
+        assert log.end() == 8
         records_before = records(host, refund)
     with SqliteLog.open(tmp_path / "log.sqlite") as log:
         again = Host(log, all_roles(refund))
         # The same parked turns, the same records, and nothing written.
-        assert again.parked() == [parked] and records(again, refund) == records_before and log.end() == 7
+        assert again.parked() == [parked] and records(again, refund) == records_before and log.end() == 8
         # A message in the record of the role ends the parked turn, whether the role sends it or receives it: it is a new turn.
         again.park(with_(role="customer"))
         assert [one["role"] for one in again.parked()] == ["support", "customer"]

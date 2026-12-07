@@ -226,8 +226,20 @@ class Runtime:
         self.host = Host(log, self._roles.values(), state)
         self.dispatcher: Dispatcher | None = None
         """Active `Dispatcher` while the runtime is running, or `None` when stopped."""
-        self._names = {protocol.content_hash: name for name, protocol in self.protocols.items()}
-        self._actors: dict[str, tuple[Actor, Fault | None]] = {}
+        self._all_protocols: dict[str, Protocol] = self.host.protocols
+        self._names: dict[str, str] = {h: p.name for h, p in self._all_protocols.items()}
+        self._versions: dict[str, list[Protocol]] = {name: [proto] for name, proto in self.protocols.items()}
+        self._role_versions: dict[str, list[tuple[Protocol, str]]] = {name: [pair] for name, pair in self._roles.items()}
+        self._active_roles: set[str] = set(self._roles)
+        for proto_hash, proto in self._all_protocols.items():
+            if proto_hash in self.host.draining_protocols:
+                self._versions.setdefault(proto.name, []).append(proto)
+                for role in proto.roles:
+                    qualified = f"{proto.name}/{role.name}"
+                    self._role_versions.setdefault(qualified, []).append((proto, role.name))
+                    if qualified not in self._roles:
+                        self._roles[qualified] = (proto, role.name)
+        self._actors: dict[tuple[str, str], tuple[str, Protocol, Actor, Fault | None]] = {}
         self._consumers: dict[str, Consumer] = {}
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
@@ -235,7 +247,23 @@ class Runtime:
         self._active: dict[asyncio.Task[None], _ActiveDispatch] = {}
         self._fault: Exception | None = None
 
-    # -- roles -------------------------------------------------------------------------
+    # -- roles & protocol versions -----------------------------------------------------
+
+    def all_protocols(self) -> dict[str, Protocol]:
+        """Return all hosted protocols (active and draining), keyed by content hash."""
+        return dict(self._all_protocols)
+
+    def draining(self) -> dict[str, Protocol]:
+        """Return historical protocol versions recovered from the log for draining, keyed by content hash."""
+        return {h: p for h, p in self._all_protocols.items() if h in self.host.draining_protocols}
+
+    def versions(self, name: str) -> list[Protocol]:
+        """Return all hosted versions of protocol `name` (active first, then draining)."""
+        return list(self._versions.get(name, ()))
+
+    def protocol_name(self, protocol: str) -> str | None:
+        """Return the human protocol name for content hash `protocol`, or `None` if unknown."""
+        return self._names.get(protocol)
 
     def roles(self) -> list[str]:
         """Return all protocol-qualified role names in protocol registration order."""
@@ -244,12 +272,25 @@ class Runtime:
     def role(self, name: str) -> tuple[Protocol, str]:
         """Resolve a protocol-qualified role name (e.g., `Refund/support`) to `(Protocol, role_name)`.
 
+        Returns the active protocol version if present, or a draining version if
+        the role only exists on a historical version.
+
         Raises:
             UnknownRoleError: If `name` does not match any registered role.
         """
         if name not in self._roles:
             raise UnknownRoleError(f"there is no role '{name}': the roles are {', '.join(self._roles) or 'none'}")
         return self._roles[name]
+
+    def role_versions(self, name: str) -> list[tuple[Protocol, str]]:
+        """Return all `(Protocol, role_name)` pairs for `name` (active first, then draining).
+
+        Raises:
+            UnknownRoleError: If `name` does not match any registered role.
+        """
+        if name not in self._role_versions:
+            raise UnknownRoleError(f"there is no role '{name}': the roles are {', '.join(self._roles) or 'none'}")
+        return list(self._role_versions[name])
 
     def name(self, protocol: str, role: str) -> str:
         """Format a `(protocol_hash, role)` pair into its protocol-qualified name (e.g., `Refund/support`).
@@ -261,14 +302,16 @@ class Runtime:
     # -- external clients --------------------------------------------------------------
 
     def acting(self, role: str) -> RoleClient:
-        """Return a `RoleClient` facade scoped to `role`.
+        """Return a `RoleClient` facade scoped to `role` across its active and draining versions.
 
         Raises:
             UnauthorizedRoleError: If `role` is not a role of any protocol in this runtime.
         """
         if role not in self._roles:
             raise UnauthorizedRoleError(f"'{role}' is no role of a protocol here, so nobody acts as it")
-        return RoleClient(self, role, *self._roles[role])
+        primary, local = self._roles[role]
+        versions = tuple(proto for proto, _ in self._role_versions[role])
+        return RoleClient(self, role, primary, local, versions=versions, active=role in self._active_roles)
 
     def operating(self, scopes: Scopes) -> OperatorClient:
         """Return an `OperatorClient` facade bound to `scopes` (each operation checks a runtime noun scope)."""
@@ -310,13 +353,13 @@ class Runtime:
     # -- actor assignment --------------------------------------------------------------
 
     @contextmanager
-    def assign(self, role: str, actor: Actor, *, fault: Fault | None = None) -> Iterator[None]:
+    def assign(self, role: str, actor: Actor, *, fault: Fault | None = None, protocol: str | None = None) -> Iterator[None]:
         """Bind `actor` to `role` for the duration of the context manager.
 
-        May be entered and exited while the runtime is running. A newly assigned
-        actor is dispatched immediately for all pending turns of `role`; once
-        withdrawn, no further dispatches occur and pending turns wait until
-        another actor is assigned.
+        May be entered and exited while the runtime is running. By default
+        (`protocol=None`), binds `actor` to all hosted versions of `role`
+        (active and draining). Pass a specific protocol content hash in
+        `protocol` to bind `actor` to one version only.
 
         Args:
             role: Protocol-qualified role name.
@@ -325,30 +368,45 @@ class Runtime:
                 provided, such errors do not terminate `run()`; instead, the
                 runtime withdraws the actor, invokes `fault(error)`, and leaves
                 the turn pending.
+            protocol: Optional protocol content hash restricting this binding to
+                a single version of `role`.
 
         Raises:
-            UnknownRoleError: If `role` is not registered on the runtime.
+            UnknownRoleError: If `role` (or the requested `protocol` version) is
+                not registered on the runtime.
             ValueError: If `actor` is not callable.
-            DuplicateActorError: If `role` already has an assigned actor.
+            DuplicateActorError: If any targeted `(protocol, role)` already has
+                an assigned actor.
         """
-        protocol, name = self.role(role)
+        targets = self.role_versions(role)
+        if protocol is not None:
+            targets = [pair for pair in targets if pair[0].content_hash == protocol]
+            if not targets:
+                raise UnknownRoleError(f"there is no role '{role}' on protocol {protocol}")
         if not callable(actor):
             raise ValueError(f"the actor of '{role}' is not a function")
-        if role in self._actors:
-            raise DuplicateActorError(f"'{role}' has an actor already")
-        self._actors[role] = (actor, fault)
-        if self.dispatcher is not None:
-            self.dispatcher.assign(protocol, name, self._wrap_actor(role, actor), fault=fault)
+        keys = [(proto.content_hash, local) for proto, local in targets]
+        for key in keys:
+            if key in self._actors:
+                raise DuplicateActorError(f"'{role}' has an actor already")
+        for (proto, local), key in zip(targets, keys, strict=True):
+            self._actors[key] = (role, proto, actor, fault)
+            if self.dispatcher is not None:
+                self.dispatcher.assign(proto, local, self._wrap_actor(role, actor), fault=fault)
         try:
             yield
         finally:
-            self._actors.pop(role, None)
-            if self.dispatcher is not None:
-                self.dispatcher.unassign(protocol, name)
+            for (proto, local), key in zip(targets, keys, strict=True):
+                self._actors.pop(key, None)
+                if self.dispatcher is not None:
+                    self.dispatcher.unassign(proto, local)
 
     def assigned(self) -> list[str]:
         """Return the protocol-qualified names of roles with an assigned actor."""
-        return list(self._actors)
+        seen: dict[str, None] = {}
+        for role_name, _, _, _ in self._actors.values():
+            seen[role_name] = None
+        return list(seen)
 
     # -- log consumers -----------------------------------------------------------------
 
@@ -402,7 +460,7 @@ class Runtime:
         """Return the canonical `TurnName` (protocol hash, role, and present entry keys) for `turn`."""
         record = turn["record"]
         held = {**record["seed"], **record["entry"]}
-        protocol = self.protocols[self._names[turn["protocol"]]]
+        protocol = self._all_protocols[turn["protocol"]]
         return TurnName(turn["protocol"], turn["role"], {key: held[key] for key in sorted(protocol.entry_keys()) if key in held})
 
     # -- dispatch loop -----------------------------------------------------------------
@@ -415,8 +473,15 @@ class Runtime:
         """
         if self.dispatcher is not None:
             raise AlreadyRunningError("the runtime runs already")
-        registrations: list[Registration] = [(*self._roles[name], self._wrap_actor(name, actor)) for name, (actor, _) in self._actors.items()]
-        faults = {(self._roles[name][0].name, self._roles[name][1]): fault for name, (_, fault) in self._actors.items() if fault is not None}
+        registrations: list[Registration] = [
+            (proto, local, self._wrap_actor(role_name, actor))
+            for (_, local), (role_name, proto, actor, _) in self._actors.items()
+        ]
+        faults = {
+            (proto.content_hash, local): fault
+            for (_, local), (_, proto, _, fault) in self._actors.items()
+            if fault is not None
+        }
         self.dispatcher = dispatcher = Dispatcher(self.host, self.log, registrations, policy=self.policy, escalate=self._handle_parked, faults=faults)
         self._task = asyncio.current_task()
         try:
@@ -584,11 +649,12 @@ class Runtime:
         """Return currently parked turns recorded in the host log."""
         return self.host.parked()
 
-    def release(self, role: str, keys: Mapping[str, Any]) -> bool:
+    def release(self, role: str, keys: Mapping[str, Any], *, protocol: str | None = None) -> bool:
         """Release the parked turn for `role` in enactment `keys` for fresh re-dispatch.
 
         Writes the release to the log via the host, so a stopped runtime will
-        dispatch the turn on next startup.
+        dispatch the turn on next startup. Searches active and draining versions
+        of `role` unless a specific `protocol` content hash is given.
 
         Returns:
             `True` if a matching parked turn was released, `False` otherwise.
@@ -596,8 +662,14 @@ class Runtime:
         Raises:
             UnknownRoleError: If `role` is not registered on the runtime.
         """
-        protocol, name = self.role(role)
-        if self.dispatcher is not None:
-            return self.dispatcher.release(protocol.content_hash, name, keys)
-        return self.host.release(protocol.content_hash, name, keys) is not None
+        targets = self.role_versions(role)
+        if protocol is not None:
+            targets = [pair for pair in targets if pair[0].content_hash == protocol]
+        for proto, name in targets:
+            if self.dispatcher is not None:
+                if self.dispatcher.release(proto.content_hash, name, keys):
+                    return True
+            elif self.host.release(proto.content_hash, name, keys) is not None:
+                return True
+        return False
 

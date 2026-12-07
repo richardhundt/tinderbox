@@ -55,7 +55,7 @@ Message-to-fact mappings are declared in the deployment file, keyed by protocol 
 
 | Aspect | Behavior |
 |---|---|
-| Eligible entries | Only entries recording a **sent** message (`form == FORM` and `kind == SENT`) for a configured protocol produce facts. Receipt entries, parked/released turn entries, and unconfigured protocols/messages are skipped so each message produces its facts once. |
+| Eligible entries | Only entries recording a **sent** message (`form == FORM` and `kind == SENT`) for a configured protocol (including draining versions of that protocol name, learned from `runtime.all_protocols()` and `host.protocol/1` entries) produce facts. Receipt entries, protocol definition entries, parked/released turn entries, and unconfigured protocols/messages are skipped so each message produces its facts once. |
 | Parameter lookup | Parameters are collected from the message's `keys`, `in`, and `out` mappings. |
 | Atomic commit | Each entry's changes and the updated cursor mark are committed in a single knowledge-base transaction (`KnowledgeBase.apply(..., mark=...)`). |
 | No-op entries | Entries that produce no facts advance the cursor in memory and flush on the next write or at the end of the batch. |

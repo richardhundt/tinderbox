@@ -87,12 +87,12 @@ def test_event_1_a_reader_starts_at_an_offset_at_the_start_or_at_the_end(log: Sq
     # An empty log: the start and the end are one offset.
     assert (feed.start("earliest"), feed.start("latest"), feed.start(0), feed.start("0")) == (0, 0, 0, 0)
     DESK.begin(runtime.host, refund, 2)
-    assert log.end() == 4
+    assert log.end() == 5
     # The start of the log; its end now; an offset of it, as a number or as its digits.  The end is an offset to start at.
-    assert (feed.start("earliest"), feed.start("latest")) == (0, 4)
-    assert [feed.start(given) for given in (0, 3, 4, "0", "3", "4", "004")] == [0, 3, 4, 0, 3, 4, 4]
+    assert (feed.start("earliest"), feed.start("latest")) == (0, 5)
+    assert [feed.start(given) for given in (0, 3, 5, "0", "3", "5", "005")] == [0, 3, 5, 0, 3, 5, 5]
     # An offset that the log does not have.
-    for wrong in (5, "5", -1, 400):
+    for wrong in (6, "6", -1, 400):
         with pytest.raises(ValueError, match=f"the log has no offset {wrong}"):
             feed.start(wrong)
     # What is no place to start.
@@ -101,9 +101,9 @@ def test_event_1_a_reader_starts_at_an_offset_at_the_start_or_at_the_end(log: Sq
             feed.start(wrong)  # type: ignore[arg-type]
 
     # A reader that comes back goes on after the last entry that it had.
-    assert [feed.after(last) for last in ("0", "2", "3")] == [1, 3, 4]
+    assert [feed.after(last) for last in ("0", "2", "4")] == [1, 3, 5]
     # An entry that the log does not have: the reader was reading another log.
-    for wrong in ("4", "40", "-1", "", "three", "٣", "1.0"):
+    for wrong in ("5", "40", "-1", "", "three", "٣", "1.0"):
         with pytest.raises(ValueError, match="the log has no entry at offset"):
             feed.after(wrong)
 
@@ -113,40 +113,40 @@ async def test_event_2_each_reader_reads_from_its_own_offset_what_is_there_and_w
     runtime = Runtime(watched, [refund])
     feed = Feed(runtime, idle=QUICK, batch=3)
     DESK.begin(runtime.host, refund, 4)
-    assert log.end() == 8
-    # A reader reads a batch at a time: eight entries in batches of three are three reads, and one that finds the end.
+    assert log.end() == 9
+    # A reader reads a batch at a time: nine entries in batches of three are three reads.
     watched.reads.clear()
-    assert [kept.offset async for kept in until_the_end(feed, 0, 8)] == list(range(8))
+    assert [kept.offset async for kept in until_the_end(feed, 0, 9)] == list(range(9))
     assert [read for read in watched.reads if read[1] == 3] == [(0, 3), (3, 3), (6, 3)]
     async with fed(feed):
         # Three readers, each from its own offset: the start, the middle, and the end.
-        whole, middle, last = Reader(feed, feed.start("earliest")), Reader(feed, feed.start(5)), Reader(feed, feed.start("latest"))
+        whole, middle, last = Reader(feed, feed.start("earliest")), Reader(feed, feed.start(6)), Reader(feed, feed.start("latest"))
         # What the log has, in order, across more than one batch; the reader at the end has nothing yet.
-        await whole.has(list(range(8)))
-        await middle.has([5, 6, 7])
+        await whole.has(list(range(9)))
+        await middle.has([6, 7, 8])
         assert last.offsets == []
-        assert [kept.value for kept in whole.entries] == [kept.value for kept in log.read(0, 8)]
+        assert [kept.value for kept in whole.entries] == [kept.value for kept in log.read(0, 9)]
         # What comes while they follow reaches each of them, once.
         DESK.begin(runtime.host, refund, 5)
-        await whole.has(list(range(10)))
-        await middle.has([5, 6, 7, 8, 9])
-        await last.has([8, 9])
+        await whole.has(list(range(11)))
+        await middle.has([6, 7, 8, 9, 10])
+        await last.has([9, 10])
         # A reader that was away comes back after the last entry that it had, and misses nothing.
         last.task.cancel()
         DESK.begin(runtime.host, refund, 6)
-        back = Reader(feed, feed.after("9"))
-        await back.has([10, 11])
-        await whole.has(list(range(12)))
+        back = Reader(feed, feed.after("10"))
+        await back.has([11, 12])
+        await whole.has(list(range(13)))
         # One that comes back at the end misses what was added while it was away.
         late = Reader(feed, feed.start("latest"))
         DESK.begin(runtime.host, refund, 7)
-        await late.has([12, 13])
+        await late.has([13, 14])
         # A reader that left takes nothing with it: the others go on.
         middle.task.cancel()
         await asyncio.wait({middle.task})
         DESK.begin(runtime.host, refund, 8)
-        await whole.has(list(range(16)))
-        await back.has([10, 11, 12, 13, 14, 15])
+        await whole.has(list(range(17)))
+        await back.has([11, 12, 13, 14, 15, 16])
 
 
 async def until_the_end(feed: Feed, start: int, end: int) -> AsyncIterator[Entry]:
@@ -204,9 +204,10 @@ async def test_event_3_an_operator_sees_each_entry_and_a_role_the_entries_of_its
         # Finance takes no part in a return that is not escalated; each of the others sees something.
         assert (len(seen) > 0) == (name != "finance")
         assert [one.offset for one in seen] == [one.offset for one in kept if one.value.get("role") == name and one.value["form"] == "host.entry/1"]
-    # Each entry of a message is seen by exactly one role: its sender, or its receiver.
+    # Each entry of a message is seen by exactly one role: its sender, or its receiver (turn and protocol entries by none).
+    non_messages = {one.offset for one in kept if one.value["form"] != "host.entry/1"}
     roles = [runtime.acting(f"Refund/{name}") for name in ("support", "customer", "carrier", "payments", "finance")]
-    assert all(sum(role.can_see(one) for role in roles) == (0 if one.offset in turns else 1) for one in kept)
+    assert all(sum(role.can_see(one) for role in roles) == (0 if one.offset in non_messages else 1) for one in kept)
     # What is no entry of a host is seen by no role.
     assert not support.can_see(Entry(0, "a line of text")) and not support.can_see(Entry(0, {"form": "host.entry/1", "role": "support"}))
     assert not support.can_see(Entry(0, {"form": "host.entry/1", "role": "support", "message": {"protocol": "sha256:another"}}))
@@ -234,7 +235,7 @@ async def test_event_4_one_task_waits_for_every_reader_and_a_stop_ends_them_at_o
         assert threading.active_count() == threads
         DESK.begin(runtime.host, refund, 2)
         for reader in (one, *many):
-            await reader.has([2, 3])
+            await reader.has([3, 4])
 
         # A stop ends each reader at once, well within the ``idle`` of the feed; the run ends within it.
         before = time.monotonic()
@@ -267,9 +268,9 @@ async def test_event_4_one_task_waits_for_every_reader_and_a_stop_ends_them_at_o
     # Run again, the feed gives what the log has and what comes.
     async with fed(feed):
         again = Reader(feed, 0)
-        await again.has([0, 1, 2, 3])
+        await again.has([0, 1, 2, 3, 4])
         DESK.begin(runtime.host, refund, 3)
-        await again.has([0, 1, 2, 3, 4, 5])
+        await again.has([0, 1, 2, 3, 4, 5, 6])
     # An entry that is added right after a reader found none is not missed: the reader looks again.  Here the entry
     # is added, and the readers woken, at the moment after the read; no task runs, so nothing else wakes the reader.
     watched = Watched(log)
@@ -281,7 +282,7 @@ async def test_event_4_one_task_waits_for_every_reader_and_a_stop_ends_them_at_o
 
     watched.then = another_writer
     prompt = Reader(still, still.start("latest"))
-    await prompt.has([6, 7])
+    await prompt.has([7, 8])
     prompt.task.cancel()
     # A reader that began before the feed ran is woken when it runs.
     feed = Feed(runtime, idle=QUICK)
@@ -289,4 +290,4 @@ async def test_event_4_one_task_waits_for_every_reader_and_a_stop_ends_them_at_o
     await asyncio.sleep(0.02)
     async with fed(feed):
         DESK.begin(runtime.host, refund, 5)
-        await early.has([8, 9])
+        await early.has([9, 10])

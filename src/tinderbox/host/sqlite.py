@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
@@ -27,7 +27,7 @@ from tinderbox.host.state import Mark, Row
 APPLICATION_ID = 0x544B5354
 """SQLite ``application_id`` identifying a Tinderbox host state file (ASCII ``"TKST"``)."""
 
-FORM = 1
+FORM = 2
 """Schema format version stored in SQLite ``user_version``; ``open()`` raises ``InvalidStateFileError`` on mismatch."""
 
 _TABLES = (
@@ -37,6 +37,7 @@ _TABLES = (
     # Partial indexes for startup scans: only open rows (enabled roles) and parked rows are queried.
     "CREATE INDEX open_rows ON row (protocol, role, began) WHERE open = 1",
     "CREATE INDEX parked_rows ON row (parked_at) WHERE parked_at IS NOT NULL",
+    "CREATE TABLE protocol (hash TEXT PRIMARY KEY, body TEXT NOT NULL)",
     "CREATE TABLE mark (one INTEGER PRIMARY KEY CHECK (one = 1), offset INTEGER NOT NULL, digest TEXT, roles TEXT NOT NULL, delivered INTEGER NOT NULL)",
 )
 
@@ -137,17 +138,38 @@ class SqliteState:
             found = self._connection.execute(f"SELECT {_COLUMNS} FROM row WHERE parked_at IS NOT NULL ORDER BY parked_at").fetchall()
         return [self._deserialize_row(one) for one in found]
 
-    def write(self, rows: Sequence[Row], mark: Mark) -> None:
+    def protocols(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            found = self._connection.execute("SELECT hash, body FROM protocol").fetchall()
+        return {protocol_hash: json.loads(body) for protocol_hash, body in found}
+
+    def has_rows(self, protocol: str) -> bool:
+        with self._lock:
+            found = self._connection.execute("SELECT 1 FROM row WHERE protocol = ? LIMIT 1", (protocol,)).fetchone()
+        return found is not None
+
+    def write(self, rows: Sequence[Row], mark: Mark, protocols: Sequence[tuple[str, Mapping[str, Any]]] = ()) -> None:
         values = [
             (row.protocol, row.role, row.enactment, json.dumps(row.record, ensure_ascii=False, separators=(",", ":")), int(row.open), self._dump_json(row.parked), row.parked_at)
             for row in rows
         ]
+        protocol_values = [
+            (protocol_hash, json.dumps(body, ensure_ascii=False, separators=(",", ":")))
+            for protocol_hash, body in protocols
+        ]
         with self._lock, self._connection as connection:
-            connection.executemany(
-                f"INSERT INTO row ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT (protocol, role, enactment) DO UPDATE SET record = excluded.record, open = excluded.open, parked = excluded.parked, parked_at = excluded.parked_at",
-                values,
-            )
+            if values:
+                connection.executemany(
+                    f"INSERT INTO row ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (protocol, role, enactment) DO UPDATE SET record = excluded.record, open = excluded.open, parked = excluded.parked, parked_at = excluded.parked_at",
+                    values,
+                )
+            if protocol_values:
+                connection.executemany(
+                    "INSERT INTO protocol (hash, body) VALUES (?, ?) "
+                    "ON CONFLICT (hash) DO UPDATE SET body = excluded.body",
+                    protocol_values,
+                )
             connection.execute(
                 "INSERT INTO mark (one, offset, digest, roles, delivered) VALUES (1, ?, ?, ?, ?) "
                 "ON CONFLICT (one) DO UPDATE SET offset = excluded.offset, digest = excluded.digest, roles = excluded.roles, delivered = excluded.delivered",

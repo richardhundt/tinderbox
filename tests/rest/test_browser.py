@@ -99,7 +99,7 @@ async def test_session_2_the_cookie_signs_a_request_that_has_no_header(tmp_path:
         # Each route takes the cookie where it took the header: who is asking, a read, and a write.
         assert (await client.get("/me")).json()["principal"] == "carl"
         assert (await client.get("/opening")).status_code == 200
-        assert (await sent(client, 1)).status_code == 201 and log.end() == 2
+        assert (await sent(client, 1)).status_code == 201 and log.end() == 3
         # A request with a header is signed by the header, whatever the cookie says.
         assert (await client.get("/me", headers=headers["olga"])).json()["principal"] == "olga"
         refused = await client.get("/me", headers={"Authorization": "Bearer not-a-token"})
@@ -134,9 +134,9 @@ async def test_session_2_the_stream_of_events_takes_the_cookie_as_an_event_sourc
                 assert response.status_code == 200 and response.headers["content-type"].startswith("text/event-stream")
                 assert response.headers["access-control-allow-origin"] == UI and response.headers["access-control-allow-credentials"] == "true"
                 assert (await sent(client, 1)).status_code == 201
-                # The customer's own entry, as the token in the cookie says who is reading.
+                # The customer's own entry, as the token in the cookie says who is reading (offset 0 is host.protocol/1).
                 (id, data), = await Stream(response).take(1)
-                assert id == "0" and (data["entry"]["kind"], data["entry"]["role"]) == ("sent", "customer")
+                assert id == "1" and (data["entry"]["kind"], data["entry"]["role"]) == ("sent", "customer")
 
 
 async def test_session_3_a_write_by_cookie_is_taken_from_a_page_that_the_deployment_trusts(tmp_path: Path, keys: dict[str, str]) -> None:  # noqa: F811
@@ -167,7 +167,8 @@ async def test_session_3_a_write_by_cookie_is_taken_from_a_page_that_the_deploym
             number, before = number + 1, log.end()
             answer = await sent(client, number, **said)
             if taken:
-                assert answer.status_code == 201 and log.end() == before + 2, said
+                expected = before + (3 if before == 0 else 2)
+                assert answer.status_code == 201 and log.end() == expected, said
             else:
                 # Refused, in words that name the page, and nothing is written.
                 assert answer.status_code == 403 and answer.json()["error"] == "CrossSiteRequestError" and log.end() == before, said

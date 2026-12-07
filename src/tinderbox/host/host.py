@@ -22,7 +22,24 @@ from charter.model.models import MessageDefinition
 from charter.model.normal_form import normalize_value
 from charter.model.protocol import Protocol
 
-from tinderbox.host.entries import PARKED, RECEIVED, SENT, TURN_FORM, InvalidLogEntryError, Parked, make_entry, parked_entry, released_entry, validate_entry, validate_turn_entry
+from tinderbox.host.entries import (
+    FORM,
+    PARKED,
+    PROTOCOL_FORM,
+    RECEIVED,
+    RELEASED,
+    SENT,
+    TURN_FORM,
+    InvalidLogEntryError,
+    Parked,
+    make_entry,
+    parked_entry,
+    protocol_entry,
+    released_entry,
+    validate_entry,
+    validate_protocol_entry,
+    validate_turn_entry,
+)
 from tinderbox.host.state import Mark, MemoryState, Row, StateMismatchError, StateStore
 
 BATCH = 500
@@ -190,24 +207,29 @@ class Host:
         self._log = log
         self._state: StateStore = state if state is not None else MemoryState()
         self._engines: dict[str, Engine] = {}
+        self._protocols: dict[str, Protocol] = {}
         self._messages: dict[str, dict[str, MessageDefinition]] = {}
         self._entry_keys: dict[str, list[str]] = {}
         self._types: dict[str, dict[str, Any]] = {}
         self._roles_set: set[tuple[str, str]] = set()
+        self._configured_names: dict[str, set[str]] = {}
+        self._configured_full: set[str] = set()
+        self._draining: set[str] = set()
+        self._recorded_protocols: set[str] = set()
+        self._changed_protocols: dict[str, dict[str, Any]] = {}
         for protocol, role in roles:
             if not isinstance(protocol, Protocol):
                 raise ValueError(f"a host takes a role of a protocol, not of {protocol!r}")
             if role not in {declared.name for declared in protocol.roles}:
                 raise ValueError(f"{role!r} is not a role of protocol '{protocol.name}'")
-            found = protocol.content_hash
-            if found not in self._engines:
-                self._engines[found] = Engine(protocol)
-                self._messages[found] = {message.name: message for message in protocol.messages}
-                self._entry_keys[found] = sorted(protocol.entry_keys())
-                self._types[found] = {parameter.name: parameter.type for parameter in protocol.parameters}
-            self._roles_set.add((found, role))
+            self._register_protocol(protocol, (role,), draining=False)
+            self._configured_names.setdefault(protocol.name, set()).add(role)
+        for protocol in list(self._protocols.values()):
+            declared = {r.name for r in protocol.roles}
+            if declared and declared <= self._configured_names.get(protocol.name, set()):
+                self._configured_full.add(protocol.name)
         # Canonical JSON representation of hosted (protocol_hash, role) pairs for state validation.
-        self._roles_json = json.dumps(sorted([found, role] for found, role in self._roles_set), separators=(",", ":"))
+        self._roles_json = self._compute_roles_json()
         self._lock = threading.RLock()
         self._stopped: ConcurrentWriterError | None = None
         self._next = 0
@@ -222,6 +244,49 @@ class Host:
         self._start()
 
     # -- Public queries and mutations --------------------------------------------------
+
+    @property
+    def protocols(self) -> dict[str, Protocol]:
+        """All protocols hosted here (active and draining), keyed by content hash."""
+        with self._lock:
+            return dict(self._protocols)
+
+    @property
+    def draining_protocols(self) -> frozenset[str]:
+        """Content hashes of historical protocol versions recovered from the log for draining."""
+        with self._lock:
+            return frozenset(self._draining)
+
+    def _compute_roles_json(self) -> str:
+        return json.dumps(sorted([found, role] for found, role in self._roles_set), separators=(",", ":"))
+
+    def _register_protocol(self, protocol: Protocol, role_names: Iterable[str], *, draining: bool) -> None:
+        found = protocol.content_hash
+        if found not in self._engines:
+            self._engines[found] = Engine(protocol)
+            self._protocols[found] = protocol
+            self._messages[found] = {message.name: message for message in protocol.messages}
+            self._entry_keys[found] = sorted(protocol.entry_keys())
+            self._types[found] = {parameter.name: parameter.type for parameter in protocol.parameters}
+            if draining:
+                self._draining.add(found)
+        for role in role_names:
+            self._roles_set.add((found, role))
+        self._roles_json = self._compute_roles_json()
+
+    def _draining_roles_for(self, protocol: Protocol) -> set[str]:
+        declared = {r.name for r in protocol.roles}
+        if protocol.name in self._configured_full:
+            return declared
+        return declared & self._configured_names.get(protocol.name, set())
+
+    def _ensure_protocol_recorded(self, protocol_hash: str) -> None:
+        if protocol_hash in self._recorded_protocols:
+            return
+        body = self._protocols[protocol_hash].to_body()
+        self._append(protocol_entry(protocol_hash, body))
+        self._recorded_protocols.add(protocol_hash)
+        self._changed_protocols[protocol_hash] = body
 
     def must_take(self, protocol: str, role: str) -> None:
         """Validate that this host takes *role* of protocol hash *protocol*, raising ``ValueError`` if not."""
@@ -333,8 +398,12 @@ class Host:
                 return {"outcome": outcome, "offset": None, "delivery": None}
             message = engine.sent_message(outcome)
             place = self._require_enactment(engine, enactment)
+            entry = make_entry(SENT, role, record["seed"], message, self._validate_envelope(envelope))
+            # Validate JSON serialization before recording any protocol entry so invalid envelopes write nothing.
+            self._validate_json(entry)
             try:
-                offset = self._append(make_entry(SENT, role, record["seed"], message, self._validate_envelope(envelope)))
+                self._ensure_protocol_recorded(found)
+                offset = self._append(entry)
                 # Record the sent offset as undelivered until offered to its local receiver.
                 self._undelivered_offset = offset
                 self._stage_record(found, role, place, engine.apply(record, outcome))
@@ -434,7 +503,7 @@ class Host:
             for kept in batch:
                 if kept.offset >= end:
                     break
-                if kept.value["kind"] == SENT:
+                if kept.value.get("form") == FORM and kept.value.get("kind") == SENT:
                     self._deliver(kept.offset, kept.value["seed"], kept.value["message"])
             delivery_cursor = min(end, batch[-1].offset + 1)
             self._undelivered_offset = delivery_cursor if delivery_cursor < end else None
@@ -459,16 +528,34 @@ class Host:
         mark = self._state.mark()
         if mark is None:
             return 0
-        roles_extended = False
+        # Restore historical protocols recorded in the state store before validating roles.
+        for proto_hash, body in self._state.protocols().items():
+            self._recorded_protocols.add(proto_hash)
+            if proto_hash not in self._engines:
+                try:
+                    proto = Protocol.from_body(body)
+                except ValueError as error:
+                    raise StateMismatchError(f"cached protocol {proto_hash} in state store is invalid: {error}") from error
+                if proto.content_hash != proto_hash:
+                    raise StateMismatchError(f"cached protocol hash mismatch in state store: {proto_hash} != {proto.content_hash}")
+                if proto.name in self._configured_names:
+                    self._register_protocol(proto, self._draining_roles_for(proto), draining=True)
+        roles_changed = False
         if mark.roles != self._roles_json:
             stored = _parse_roles_json(mark.roles)
-            if stored is None or not stored.issubset(self._roles_set):
+            if stored is None:
                 raise StateMismatchError("the state is of a host that takes other roles than this one")
-            stored_protocols = {protocol for protocol, _ in stored}
-            added_protocols = {protocol for protocol, _ in self._roles_set - stored}
-            if stored_protocols & added_protocols:
-                raise StateMismatchError("the state is of a host that takes other roles than this one")
-            roles_extended = True
+            if mark.offset > 0:
+                removed = stored - self._roles_set
+                for proto_hash, _ in removed:
+                    if proto_hash in self._engines or self._state.has_rows(proto_hash):
+                        raise StateMismatchError("the state is of a host that takes other roles than this one")
+                stored_protocols = {proto_hash for proto_hash, _ in stored}
+                added = self._roles_set - stored
+                for proto_hash, _ in added:
+                    if proto_hash in stored_protocols and self._state.has_rows(proto_hash):
+                        raise StateMismatchError("the state is of a host that takes other roles than this one")
+            roles_changed = True
         if mark.offset > 0:
             before = self._log.read(mark.offset - 1, 1)
             if len(before) == 0:
@@ -477,29 +564,50 @@ class Host:
                 raise StateMismatchError(f"the state is as of offset {mark.offset} of another log: the entry before that offset is not the one that the state has")
             self._last = before[0].value
         self._next = mark.offset
-        self._written_at = None if roles_extended else (mark.offset, mark.delivered)
+        self._written_at = None if roles_changed else (mark.offset, mark.delivered)
         return mark.delivered
 
     def _write(self) -> None:
-        """Flush pending row updates and the current ``Mark`` to the state store.
+        """Flush pending row updates, cached protocols, and the current ``Mark`` to the state store.
 
         Called once per host operation after its log entries have been appended.
         """
         delivered = self._next if self._undelivered_offset is None else self._undelivered_offset
-        if len(self._changed) == 0 and self._written_at == (self._next, delivered):
+        if len(self._changed) == 0 and len(self._changed_protocols) == 0 and self._written_at == (self._next, delivered):
             return
-        self._state.write(list(self._changed.values()), Mark(self._next, _digest(self._last) if self._next > 0 else None, self._roles_json, delivered))
+        self._state.write(
+            list(self._changed.values()),
+            Mark(self._next, _digest(self._last) if self._next > 0 else None, self._roles_json, delivered),
+            list(self._changed_protocols.items()),
+        )
         self._changed.clear()
+        self._changed_protocols.clear()
         self._written_at = (self._next, delivered)
 
     def _fold(self, offset: int, value: object) -> None:
-        """Replay the log entry at *offset* into the appropriate role record or parked state.
+        """Replay the log entry at *offset* into the appropriate role record, protocol cache, or parked state.
 
-        Message entries are replayed through ``engine.receive`` (re-checking
-        conflicting values without re-checking sender knowledge); turn entries
-        park or release the corresponding row.
+        Protocol definition entries (``host.protocol/1``) restore historical
+        versions of configured protocol names for draining. Message entries are
+        replayed through ``engine.receive``; turn entries park or release the
+        corresponding row.
         """
         where = f"the entry at offset {offset}"
+        if isinstance(value, Mapping) and value.get("form") == PROTOCOL_FORM:
+            given_proto = validate_protocol_entry(value, offset)
+            try:
+                proto = Protocol.from_body(given_proto["body"])
+            except ValueError as error:
+                raise InvalidLogEntryError(f"{where}: invalid protocol body: {error}") from error
+            if proto.content_hash != given_proto["protocol"]:
+                raise InvalidLogEntryError(f"{where}: protocol hash {given_proto['protocol']} does not match body hash {proto.content_hash}")
+            if proto.content_hash not in self._engines:
+                if proto.name not in self._configured_names:
+                    raise InvalidLogEntryError(f"{where} is of the protocol {proto.content_hash}, which this host was not given")
+                self._register_protocol(proto, self._draining_roles_for(proto), draining=True)
+            self._recorded_protocols.add(proto.content_hash)
+            self._changed_protocols[proto.content_hash] = dict(given_proto["body"])
+            return
         if isinstance(value, Mapping) and value.get("form") == TURN_FORM:
             given = validate_turn_entry(value, offset)
             try:
@@ -582,7 +690,10 @@ class Host:
         place = self._require_enactment(engine, enactment)
         offset = None
         if write:
-            offset = self._append(make_entry(RECEIVED, role, record["seed"], engine.sent_message(outcome), envelope))
+            entry = make_entry(RECEIVED, role, record["seed"], engine.sent_message(outcome), envelope)
+            self._validate_json(entry)
+            self._ensure_protocol_recorded(found)
+            offset = self._append(entry)
         self._stage_record(found, role, place, engine.apply(record, outcome))
         return outcome, offset
 
@@ -676,6 +787,13 @@ class Host:
         if not isinstance(envelope, Mapping):
             raise ValueError(f"an envelope is an object, not {envelope!r}")
         return envelope
+
+    @staticmethod
+    def _validate_json(entry: Mapping[str, Any]) -> None:
+        try:
+            json.dumps(entry, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"an entry is a JSON value: {error}") from error
 
 
 def _parse_roles_json(raw: str) -> set[tuple[str, str]] | None:

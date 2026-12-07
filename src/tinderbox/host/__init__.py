@@ -51,7 +51,7 @@ from tinderbox.host.dispatch import (
     Registration,
     TurnKey,
 )
-from tinderbox.host.entries import FORM, PARKED, RECEIVED, RELEASED, SENT, TURN_FORM, HostEntry, InvalidLogEntryError, Parked
+from tinderbox.host.entries import DEFINED, FORM, PARKED, PROTOCOL_FORM, RECEIVED, RELEASED, SENT, TURN_FORM, HostEntry, InvalidLogEntryError, Parked
 from tinderbox.host.host import (
     ConcurrentWriterError,
     Host,
@@ -70,7 +70,7 @@ from tinderbox.host.sqlite import InvalidStateFileError, SqliteState
 from tinderbox.host.state import Mark, MemoryState, Row, StateMismatchError, StateStore
 
 __all__ = [
-    "FORM", "PARKED", "RECEIVED", "RELEASED", "SENT", "TURN_FORM",
+    "DEFINED", "FORM", "PARKED", "PROTOCOL_FORM", "RECEIVED", "RELEASED", "SENT", "TURN_FORM",
     "Actor", "ConcurrentWriterError", "DispatchFailure", "DispatchResult", "Dispatcher", "Escalate", "Fault",
     "FollowableLog", "Host", "HostEntry", "InvalidLogEntryError", "InvalidStateFileError", "Log", "LogEntry",
     "Mark", "MemoryState", "Parked", "PendingDispatch", "PermanentError", "ReceiveResult", "Registration", "RetryPolicy", "Row",

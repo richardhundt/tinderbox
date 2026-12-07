@@ -36,7 +36,7 @@ from charter.model.protocol import Protocol
 from pydantic import JsonValue
 
 from tinderbox.bridge.facts import Facts
-from tinderbox.host import FORM, SENT
+from tinderbox.host import FORM, PROTOCOL_FORM, SENT
 from tinderbox.knowledge import Change, Knowledge, Ontology
 from tinderbox.log import Entry, Log
 
@@ -141,6 +141,7 @@ class Bridge:
         self.idle = idle
         self.batch = batch
         self._names = {protocol.content_hash: protocol.name for protocol in self.protocols}
+        self._known_protocol_names = {protocol.name for protocol in self.protocols}
         self._position: Position | None = None
         self._stopping = False
         # Serialize batch application, retry, and rewind operations.
@@ -155,11 +156,19 @@ class Bridge:
     def changes(self, entry: Mapping[str, Any], ontology: Ontology) -> list[Change]:
         """Return the ``Change`` operations produced by *entry*.
 
-        Emits declared facts for sent messages (``form == FORM`` and
-        ``kind == SENT``) belonging to a configured protocol, and an empty list
-        for all other entries. Because each message is sent once, its facts are
-        emitted once.
+        Learns protocol content-hash to name mappings from ``host.protocol/1``
+        entries, emits declared facts for sent messages (``form == FORM`` and
+        ``kind == SENT``) belonging to a configured or learned protocol, and
+        returns an empty list for all other entries. Because each message is
+        sent once, its facts are emitted once.
         """
+        if entry.get("form") == PROTOCOL_FORM:
+            protocol_hash = entry.get("protocol")
+            body = entry.get("body")
+            if isinstance(protocol_hash, str) and isinstance(body, Mapping) and isinstance(body.get("name"), str):
+                if body["name"] in self._known_protocol_names:
+                    self._names.setdefault(protocol_hash, body["name"])
+            return []
         if entry.get("form") != FORM or entry.get("kind") != SENT:
             return []
         message = entry["message"]

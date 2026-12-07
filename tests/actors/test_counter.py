@@ -59,7 +59,7 @@ def named(page: str, message: str) -> dict[str, Any]:
 
 
 def kinds(log: SqliteLog) -> list[tuple[str, str, str]]:
-    return [(kept.value["kind"], kept.value["role"], kept.value["message"]["message"]) for kept in log.read(0, 1000)]
+    return [(kept.value["kind"], kept.value["role"], kept.value["message"]["message"]) for kept in log.read(0, 1000) if kept.value["form"] == "host.entry/1"]
 
 
 def test_a_person_acts_as_support_and_the_other_roles_go_on(support: Desk, log: SqliteLog) -> None:
@@ -88,7 +88,7 @@ def test_a_person_acts_as_support_and_the_other_roles_go_on(support: Desk, log: 
     by = [kept.value["envelope"] for kept in log.read(0, 1000) if kept.value["kind"] == "sent" and kept.value["role"] == "support"]
     assert by == [{"by": "a person at the counter"}] * 2
     # The amount is kept with the places that the charter declares.
-    assert log.read(8, 1)[0].value["message"]["out"] == {"amount": "89.90"}
+    assert log.read(9, 1)[0].value["message"]["out"] == {"amount": "89.90"}
 
 
 def test_what_the_engine_does_not_accept_is_shown_and_nothing_is_written(support: Desk, log: SqliteLog) -> None:

@@ -40,7 +40,7 @@ import logging
 import os
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 import yaml
 from charter.model.protocol import Protocol
@@ -184,14 +184,24 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
 class RoleConfig(PluginConfig):
     role: str
     """Protocol-qualified role name for this actor (e.g., `Refund/support`)."""
+    versions: Literal["all", "active"] = "all"
+    """Which hosted versions of `role`'s protocol this actor serves: `all` (active plus draining versions, default) or `active` only."""
+    protocol_hash: str | None = None
+    """Optional protocol content hash pinning this actor to a single version (overrides `versions`)."""
 
 
 class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
-    """Base plugin that binds a single protocol role to an actor.
+    """Base plugin that binds a protocol role to an actor.
+
+    By default (`versions: all`), binds an actor to every hosted version of the
+    role's protocol (active plus any draining versions recovered from the log)
+    so in-flight enactments continue seamlessly across upgrades. Set
+    `versions: active` to serve only the currently configured version, or
+    `protocol_hash` to pin an actor to one specific version.
 
     Assigns the actor on mount and withdraws it on unmount, including while the
     runtime is running. Mounting fails if the role is unknown or already has an
-    actor.
+    actor for a targeted version.
 
     Actor errors not covered by the retry policy fault only this plugin: the
     runtime withdraws the actor and keeps running, while this plugin's watch
@@ -215,7 +225,17 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
 
     async def mount(self, ctx: Context) -> None:
         runtime = ctx.get(Runtime)
-        protocol, role = runtime.role(self.config.role)
+        targets = runtime.role_versions(self.config.role)
+        if self.config.protocol_hash is not None:
+            targets = [pair for pair in targets if pair[0].content_hash == self.config.protocol_hash]
+            if not targets:
+                raise BadEntry(f"there is no role '{self.config.role}' on protocol {self.config.protocol_hash}")
+        elif self.config.versions == "active":
+            draining = runtime.draining()
+            targets = [pair for pair in targets if pair[0].content_hash not in draining]
+            if not targets:
+                raise BadEntry(f"role '{self.config.role}' exists only on a draining protocol version, not the active version")
+
         faulted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
         def fault(error: Exception) -> None:
@@ -226,7 +246,8 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
             # Propagates any unhandled actor fault so the kernel marks this plugin failed.
             await faulted
 
-        await ctx.enter(runtime.assign(self.config.role, self.actor(ctx, protocol, role), fault=fault))
+        for protocol, role in targets:
+            await ctx.enter(runtime.assign(self.config.role, self.actor(ctx, protocol, role), fault=fault, protocol=protocol.content_hash))
         ctx.spawn(watch)
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
