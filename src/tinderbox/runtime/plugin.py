@@ -311,9 +311,38 @@ class ModelRoleConfig(RoleConfig):
     """Per-request Pydantic AI model settings (e.g., `temperature`, `timeout`)."""
 
 
+class AgentLimits(PluginConfig):
+    """Per-turn and per-request limits for an agent role.
+
+    - ``request_limit`` / ``tool_calls_limit`` / ``input_tokens_limit`` / ``total_tokens_limit``
+      bound the work stage via Pydantic AI ``UsageLimits``.
+    - ``context_window`` caps prompt tokens per single request
+      (mapped to ``UsageLimits.per_request_input_tokens_limit``).
+    - ``max_tokens`` caps output tokens per single model request
+      (forwarded as ``ModelSettings["max_tokens"]``).
+    """
+
+    request_limit: int | None = 8
+    tool_calls_limit: int | None = None
+    context_window: int | None = None
+    max_tokens: int | None = None
+    input_tokens_limit: int | None = None
+    total_tokens_limit: int | None = None
+
+    def usage_limits(self) -> UsageLimits:
+        """Build the Pydantic AI ``UsageLimits`` for the work stage."""
+        return UsageLimits(
+            request_limit=self.request_limit,
+            tool_calls_limit=self.tool_calls_limit,
+            per_request_input_tokens_limit=self.context_window,
+            input_tokens_limit=self.input_tokens_limit,
+            total_tokens_limit=self.total_tokens_limit,
+        )
+
+
 class AgentConfig(ModelRoleConfig):
-    limits: UsageLimits = UsageLimits(request_limit=8)
-    """Per-turn Pydantic AI `UsageLimits` (e.g., `request_limit`, `tool_calls_limit`)."""
+    limits: AgentLimits = AgentLimits()
+    """Per-turn and per-request limits (`request_limit`, `tool_calls_limit`, `context_window`, `max_tokens`)."""
     attempts: int = 3
     """Maximum decision-validation attempts allowed to the model per turn."""
     capabilities: list[str] = []
@@ -343,6 +372,9 @@ class AgentRole(RoleActor[AgentConfig]):
         config = self.config
         toolsets = ctx.get(Toolsets)
         prompts = self.prompts(ctx.root)
+        effective_settings = dict(config.settings)
+        if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
+            effective_settings["max_tokens"] = config.limits.max_tokens
         return self.kind(
             protocol,
             self.model(),
@@ -350,9 +382,9 @@ class AgentRole(RoleActor[AgentConfig]):
             instructions=config.instructions,
             prompts=prompts,
             toolsets=lambda: toolsets.of(config.role),
-            limits=config.limits,
+            limits=config.limits.usage_limits(),
             attempts=config.attempts,
-            settings=cast(ModelSettings, dict(config.settings)) if config.settings else None,
+            settings=cast(ModelSettings, effective_settings) if effective_settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
             capabilities=self.capabilities(ctx),
             harness=lambda: self.harness_metadata(toolsets, prompts),
@@ -383,8 +415,9 @@ class AgentRole(RoleActor[AgentConfig]):
             "limits": {
                 "request_limit": config.limits.request_limit,
                 "tool_calls_limit": config.limits.tool_calls_limit,
+                "context_window": config.limits.context_window,
+                "max_tokens": config.limits.max_tokens,
                 "input_tokens_limit": config.limits.input_tokens_limit,
-                "output_tokens_limit": config.limits.output_tokens_limit,
                 "total_tokens_limit": config.limits.total_tokens_limit,
             },
             "attempts": config.attempts,

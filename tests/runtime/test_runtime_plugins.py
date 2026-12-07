@@ -577,3 +577,44 @@ def test_role_actor_inherits_needs_across_subclasses() -> None:
     assert ParentActor.needs == (Runtime, ServiceA)
     assert ChildActor.needs == (Runtime, ServiceA, ServiceB)
     assert ExplicitActor.needs == (Runtime, ServiceA)
+
+
+async def test_agent_limits_context_window_and_max_tokens(tmp_path: Path) -> None:
+    """``limits.context_window`` maps to ``UsageLimits.per_request_input_tokens_limit``
+    and ``limits.max_tokens`` forwards into per-request ``settings["max_tokens"]``."""
+    runtime_data.SUPPORT = Support()
+    runtime_data.MADE.clear()
+    support = Entry(
+        id="support",
+        name="runtime_data:ScriptedSupport",
+        config={
+            "role": "Refund/support",
+            "model": {"name": "scripted"},
+            "limits": {"request_limit": 12, "context_window": 131072, "max_tokens": 8192},
+            "settings": {"temperature": 1.0, "thinking": "high"},
+        },
+    )
+    roles = ("customer", "carrier", "payments", "finance")
+    async with Kernel(plugins(desk(support, begin(1), roles=roles)), root=tmp_path) as kernel:
+        log, protocol = kernel.get(Log), kernel.get(Runtime).role("Refund/support")[0]
+        await until(lambda: done(protocol, log) == ["R-1"])
+        toolsets = kernel.get(Toolsets)
+
+    [actor] = runtime_data.MADE
+    assert actor.limits == UsageLimits(request_limit=12, per_request_input_tokens_limit=131072)
+    assert actor.settings == {"temperature": 1.0, "thinking": "high", "max_tokens": 8192}
+    # Harness hash reflects context_window and max_tokens changes.
+    base = AgentRole(AgentConfig.model_validate({"role": "Refund/support", "model": {"name": "m"}}))
+    bounded = AgentRole(
+        AgentConfig.model_validate(
+            {
+                "role": "Refund/support",
+                "model": {"name": "m"},
+                "limits": {"request_limit": 8, "context_window": 131072, "max_tokens": 8192},
+            }
+        )
+    )
+    from tinderbox.actors import Prompts
+
+    prompts = Prompts()
+    assert base.harness_metadata(toolsets, prompts)["harness_hash"] != bounded.harness_metadata(toolsets, prompts)["harness_hash"]

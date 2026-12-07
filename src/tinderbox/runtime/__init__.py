@@ -51,6 +51,7 @@ See `docs/runtime.md` for runtime rules, design choices, and limits.
 
 from tinderbox.runtime.plugin import (
     AgentConfig,
+    AgentLimits,
     AgentRole,
     DecisionConfig,
     DecisionRole,
@@ -110,7 +111,7 @@ from tinderbox.runtime.runtime import (
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
-    "ActiveDispatch", "AgentConfig", "AgentEvent", "AgentRole", "AlreadyRunningError", "BUDGET", "CONSUMERS",
+    "ActiveDispatch", "AgentConfig", "AgentEvent", "AgentLimits", "AgentRole", "AlreadyRunningError", "BUDGET", "CONSUMERS",
     "Consumer", "ConsumerPosition", "ConsumerStatus", "DecisionConfig", "DecisionRole", "DispatchFinished",
     "Dispatching", "DuplicateActorError", "DuplicateConsumerError", "DuplicateProtocolError", "Feed",
     "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "ModelConfig", "ModelRequesting",
