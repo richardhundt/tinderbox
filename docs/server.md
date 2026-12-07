@@ -135,7 +135,7 @@ Loading a protocol uses charter's `charter.document.load`, which rejects documen
 Operators with write access to the deployment directory manage it via `python -m tinderbox.service` with no token required (this is how the initial principal is bootstrapped):
 
 ```bash
-python -m tinderbox.service create DIR --ontology ontology.json
+python -m tinderbox.service create DIR --ontology ontology.json   # JSON or YAML (.yml/.yaml)
 python -m tinderbox.service load DIR refund.protocol.json
 python -m tinderbox.service grant DIR Refund/support Order:read
 python -m tinderbox.service add DIR desk-agent            # prints the key once

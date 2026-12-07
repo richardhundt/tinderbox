@@ -47,8 +47,8 @@ library needs no Typer."""
 import."""
 
 SERVICES: dict[str, tuple[set[str], set[str]]] = {
-    "service": ({"knowledge", "gate", "identity"}, {"charter", "pydantic", "firebox"}),
-    "runtime": ({"log", "host", "actors", "gate", "trajectory"}, {"charter", "pydantic_ai", "firebox"}),
+    "service": ({"knowledge", "gate", "identity"}, {"charter", "pydantic", "firebox", "yaml"}),
+    "runtime": ({"log", "host", "actors", "gate", "trajectory"}, {"charter", "pydantic_ai", "firebox", "yaml"}),
 }
 """For each service, the components that it combines, and the packages outside
 the standard library that it may import."""

@@ -275,3 +275,26 @@ async def test_service_cli_password_and_password_stdin(tmp_path: Path, capsys: p
     monkeypatch.setattr("getpass.getpass", lambda _prompt="": next(mismatch))
     assert await asyncio.to_thread(main, ["rekey", where, "alice", "--password"]) == 1
     assert "passwords do not match" in capsys.readouterr().err
+
+
+async def test_service_cli_accepts_yaml_ontology(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``create --ontology`` and ``replace`` accept ``.yml`` / ``.yaml`` ontology files."""
+    import asyncio
+    import yaml
+
+    where = str(tmp_path / "yaml-service")
+    yml_file = tmp_path / "ontology.yml"
+    yml_file.write_text("# YAML ontology with comments\n" + yaml.safe_dump(SHOP, sort_keys=False), encoding="utf-8")
+
+    assert await asyncio.to_thread(main, ["create", where, "--ontology", str(yml_file)]) == 0
+    assert await asyncio.to_thread(main, ["ontology", where]) == 0
+    assert Ontology.model_validate_json(capsys.readouterr().out) == Ontology.model_validate(SHOP)
+
+    yaml_file = tmp_path / "ontology.yaml"
+    yaml_file.write_text(yaml.safe_dump(SHOP, sort_keys=False), encoding="utf-8")
+    assert await asyncio.to_thread(main, ["replace", where, str(yaml_file)]) == 0
+
+    bad = tmp_path / "bad.yml"
+    bad.write_text("- not-a-mapping\n", encoding="utf-8")
+    assert await asyncio.to_thread(main, ["replace", where, str(bad)]) == 1
+    assert "expected a YAML mapping" in capsys.readouterr().err

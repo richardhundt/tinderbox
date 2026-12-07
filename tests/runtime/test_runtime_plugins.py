@@ -324,6 +324,31 @@ async def test_role_7_a_decision_model_acts_as_a_role(tmp_path: Path) -> None:
     assert isinstance(at, SystemOneModel) and at.model_name == "d3" and at.base_url == "http://127.0.0.1:9/v1"
 
 
+async def test_role_7_decision_model_accepts_yaml_ontology(tmp_path: Path) -> None:
+    """``DecisionRole`` loads ``.yml`` / ``.yaml`` ontology files identically to JSON."""
+    import yaml
+
+    runtime_data.MADE.clear()
+    (tmp_path / "triage.json").write_text(json.dumps(runtime_data.triage_document()))
+    raw = json.loads((ROOT / "examples" / "triage" / "ontology.json").read_text(encoding="utf-8"))
+    (tmp_path / "ontology.yml").write_text("# Triage ontology\n" + yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "triage.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": "triage.state"}),
+        Entry(id="runtime", name="runtime_data:QuickRuntime", config={"protocols": ["triage.json"]}),
+        Entry(
+            id="triage",
+            name="runtime_data:ScriptedTriage",
+            config={"role": "Triage/triage", "model": {"name": "picks"}, "brief": "You sort tickets.", "ontology": "ontology.yml"},
+        ),
+    ]
+    async with Kernel(plugins(entries), root=tmp_path) as kernel:
+        runtime = kernel.get(Runtime)
+        protocol, _ = runtime.role("Triage/triage")
+    [actor] = runtime_data.MADE
+    assert actor.descriptions != DecisionActor(protocol, runtime_data.Picks(), "triage").descriptions
+
+
 def test_role_8_the_plugins_are_named_by_entry_points_and_the_plan_says_what_each_needs() -> None:
     made = plugins(
         [

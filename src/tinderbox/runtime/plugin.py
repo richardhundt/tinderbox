@@ -42,6 +42,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
+import yaml
 from charter.model.protocol import Protocol
 from pydantic_ai.models import Model
 from pydantic_ai.models.decision import DecisionModel, DecisionModelSettings
@@ -337,9 +338,23 @@ class AgentRole(RoleActor[AgentConfig]):
         return Prompts(directory=root / self.config.prompts if self.config.prompts is not None else None)
 
 
+def _read_ontology(file: Path) -> Any:
+    """Load an ontology mapping from a JSON or YAML file."""
+    text = file.read_text(encoding="utf-8")
+    if file.suffix.lower() in (".yml", ".yaml"):
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise ValueError(f"invalid YAML in {file}: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a YAML mapping in {file}")
+        return data
+    return json.loads(text)
+
+
 class DecisionConfig(ModelRoleConfig):
     ontology: Path | None = None
-    """Path to a JSON file whose `enumerations` define the discrete values the model selects among."""
+    """Path to a JSON or YAML file whose `enumerations` define the discrete values the model selects among."""
     threshold: float | None = None
     """Minimum probability in `[0, 1]` required for a selected choice."""
     confidence: str | None = None
@@ -359,7 +374,7 @@ class DecisionRole(RoleActor[DecisionConfig]):
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
-        ontology = json.loads((ctx.root / config.ontology).read_text(encoding="utf-8")) if config.ontology is not None else None
+        ontology = _read_ontology(ctx.root / config.ontology) if config.ontology is not None else None
         return self.kind(
             protocol,
             self.model(),

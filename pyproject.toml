@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tinderbox-runtime"
-version = "0.1.0"
+version = "0.1.1"
 requires-python = ">=3.13"
 description = "Tinderbox: a host with a durable log, actors for the roles and a knowledge base, for Charter protocols"
 readme = "README.md"
@@ -39,6 +39,7 @@ dependencies = [
   "pydantic-ai-slim[openai]>=2.77",
   "pyjwt>=2.10",
   "python-multipart>=0.0.20",
+  "pyyaml>=6",
   "typer>=0.29",
   "uvicorn>=0.30",
 ]

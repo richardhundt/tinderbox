@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+import yaml
 
 from tinderbox.knowledge import Ontology
 from tinderbox.service.admin import Administration
@@ -39,7 +40,16 @@ Scope = Annotated[str, typer.Argument(help="The scope, noun:verb: Order:read.")]
 
 
 def _read(file: Path) -> Any:
-    return json.loads(file.read_text(encoding="utf-8"))
+    text = file.read_text(encoding="utf-8")
+    if file.suffix.lower() in (".yml", ".yaml"):
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise ValueError(f"invalid YAML in {file}: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a YAML mapping in {file}")
+        return data
+    return json.loads(text)
 
 
 def _run_with_service[T](directory: Path, action: Callable[[Administration], Awaitable[T]]) -> T:
@@ -53,7 +63,7 @@ async def _resolve[T](result: Awaitable[T]) -> T:
 
 
 @app.command()
-def create(directory: Directory, ontology: Annotated[Path, typer.Option(help="The file of the ontology, as JSON.")]) -> None:
+def create(directory: Directory, ontology: Annotated[Path, typer.Option(help="Path to the ontology file (JSON or YAML).")]) -> None:
     """Create a deployment in a new or empty directory."""
     KnowledgeService.create(directory, Ontology.model_validate(_read(ontology))).close()
 
@@ -66,8 +76,8 @@ def show_ontology(directory: Directory) -> None:
 
 
 @app.command()
-def replace(directory: Directory, file: Annotated[Path, typer.Argument(help="The file of the new ontology, as JSON.")]) -> None:
-    """Replace the ontology from a JSON file if existing data conforms to it."""
+def replace(directory: Directory, file: Annotated[Path, typer.Argument(help="Path to the new ontology file (JSON or YAML).")]) -> None:
+    """Replace the ontology from a JSON or YAML file if existing data conforms to it."""
     _run_with_service(directory, lambda admin: admin.replace_ontology(Ontology.model_validate(_read(file))))
 
 
