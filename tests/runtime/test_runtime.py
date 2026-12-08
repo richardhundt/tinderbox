@@ -835,7 +835,7 @@ async def test_runtime_14_each_ask_is_a_task_of_its_own_and_the_runtime_has_no_l
                 await until(lambda: sorted(messages(other)) == ["AskB", "AskC", "SayB", "SayC"])
 
 
-async def test_runtime_15_a_listener_of_asking_that_waits_holds_its_own_ask_and_every_other_goes_on(log: SqliteLog, refund: Protocol) -> None:
+async def test_runtime_15_blocking_listener_holds_one_dispatch(log: SqliteLog, refund: Protocol) -> None:
     runtime = Runtime(log, [refund], idle=QUICK)
     gate = asyncio.Event()
     held: list[str] = []
@@ -851,7 +851,7 @@ async def test_runtime_15_a_listener_of_asking_that_waits_holds_its_own_ask_and_
     with assigned(runtime, ACTORS):
         async with running(runtime):
             # The first return's ask of support waits in the listener.  The three other returns run to their ends meanwhile.
-            await until(lambda: done(refund, log) == ["R-2", "R-3", "R-4"])
+            await until(lambda: done(refund, log) == ["R-2", "R-3", "R-4"] and len(runtime.active_dispatches()) == 1)
             assert held == ["R-1"] and [message for _, message, name in sent(log) if name == "R-1"] == ["RequestReturn"]
             (waiting,) = runtime.active_dispatches()
             assert (waiting["role"], waiting["keys"], waiting["attempt"], waiting["begun"]) == ("Refund/support", R1, 1, False)
