@@ -59,6 +59,7 @@ SURFACES: dict[str, tuple[set[str], set[str]]] = {
     "bridge": ({"service", "runtime", "knowledge", "gate", "host", "log"}, {"charter", "pydantic", "firebox"}),
     "mcp": ({"runtime", "actors"}, {"pydantic_ai", "pydantic", "fastmcp", "firebox"}),
     "limits": ({"runtime"}, {"pydantic", "firebox"}),
+    "schedule": ({"runtime"}, {"charter", "pydantic", "firebox"}),
 }
 """For each surface, the services and the components that it may import, and
 the packages outside the standard library."""
