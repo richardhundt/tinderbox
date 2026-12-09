@@ -86,6 +86,7 @@ class LogFile(Plugin[LogFileConfig]):
         if path.exists():
             log = SqliteLog.open(path)
         else:
+            path.parent.mkdir(parents=True, exist_ok=True)
             log = SqliteLog.create(path)
             logger.info("made the log %s", path)
         ctx.provide(Log, await ctx.enter(log))
@@ -116,6 +117,7 @@ class StateFile(Plugin[StateFileConfig]):
         if path.exists():
             state = SqliteState.open(path)
         else:
+            path.parent.mkdir(parents=True, exist_ok=True)
             state = SqliteState.create(path)
             logger.info("made the state %s: its rows are made from the log", path)
         ctx.provide(StateStore, await ctx.enter(state))
@@ -569,6 +571,7 @@ class TrajectoryFile(Plugin[TrajectoryConfig]):
         """Open the SQLite trajectory store at `path`, creating it if it does not exist."""
         if path.exists():
             return SqliteTrajectories.open(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         logger.info("made the trajectories %s", path)
         return SqliteTrajectories.create(path)
 

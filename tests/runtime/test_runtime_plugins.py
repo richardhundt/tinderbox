@@ -618,3 +618,18 @@ async def test_agent_limits_context_window_and_max_tokens(tmp_path: Path) -> Non
 
     prompts = Prompts()
     assert base.harness_metadata(toolsets, prompts)["harness_hash"] != bounded.harness_metadata(toolsets, prompts)["harness_hash"]
+
+
+async def test_sqlite_plugins_create_missing_parent_directories_on_mount(tmp_path: Path) -> None:
+    """``sqlite-log``, ``sqlite-state``, and ``trajectory`` create absent parent directories when creating new files."""
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": ".data/nested/desk.sqlite"}),
+        Entry(id="state", name="sqlite-state", config={"file": ".data/nested/desk.state"}),
+        Entry(id="runtime", name="runtime", config={"protocols": [str(DOCUMENT)]}),
+        Entry(id="trajectory", name="trajectory", config={"file": ".data/nested/desk.trajectories"}),
+    ]
+    async with Kernel(plugins(entries), root=tmp_path):
+        pass
+    assert (tmp_path / ".data" / "nested" / "desk.sqlite").is_file()
+    assert (tmp_path / ".data" / "nested" / "desk.state").is_file()
+    assert (tmp_path / ".data" / "nested" / "desk.trajectories").is_file()
