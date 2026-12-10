@@ -46,17 +46,17 @@ python3.13 -m venv .venv
 ### Run a protocol from a durable log
 
 ```bash
-_venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
+.venv/bin/python examples/returns-desk/desk.py desk.sqlite --returns 3
 ```
 
 ### Run a standalone knowledge server
 
 ```bash
-_venv/bin/python -m tinderbox.service create kb --ontology ontology.json
-_venv/bin/python -m tinderbox.service grant kb owner '*:*'
-_venv/bin/python -m tinderbox.service add kb owner            # prints the API key once
-_venv/bin/python -m tinderbox.service bind kb owner owner
-_venv/bin/python -m tinderbox.rest kb --port 8765             # Swagger UI at http://127.0.0.1:8765/docs
+.venv/bin/python -m tinderbox.service create kb --ontology ontology.json
+.venv/bin/python -m tinderbox.service grant kb owner '*:*'
+.venv/bin/python -m tinderbox.service add kb owner            # prints the API key once
+.venv/bin/python -m tinderbox.service bind kb owner owner
+.venv/bin/python -m tinderbox.rest kb --port 8765             # Swagger UI at http://127.0.0.1:8765/docs
 ```
 
 ### Run a plugin deployment from YAML
