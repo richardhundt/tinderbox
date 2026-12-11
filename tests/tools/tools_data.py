@@ -74,17 +74,16 @@ def calls(tool: str, **arguments: Any) -> ModelResponse:
 
 
 def sends(message: str, out: dict[str, Any]) -> Callable[[AgentInfo], ModelResponse]:
-    """A reply to a decision: *message*, with its constants copied from
-    the schema of the request and *out* supplied."""
+    """A reply to a decision: supply-only envelope with ``message`` and ``out``."""
 
     def reply(info: AgentInfo) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
-        properties = offered[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": out}
-        return says(json.dumps({"result": {"kind": message, "data": data}}))
+        dec = held.json_schema["properties"]["decision"]
+        branches = dec["anyOf"] if "anyOf" in dec else [dec]
+        offered = {one["properties"]["message"]["const"] for one in branches}
+        assert message in offered
+        return says(json.dumps({"decision": {"message": message, "out": out}}))
 
     return reply
 
@@ -145,10 +144,11 @@ class Reads:
             self.returned.extend((part.tool_name, part.content) for part in returns)
             self.failed.extend((str(part.tool_name), part.content) for message in messages for part in message.parts if isinstance(part, RetryPromptPart))
             return says("I have read the policy.")
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        dec = held.json_schema["properties"]["decision"]
+        branches = dec["anyOf"] if "anyOf" in dec else [dec]
+        offered = {one["properties"]["message"]["const"] for one in branches}
         message = "Approve" if "Approve" in offered else "Refund"
-        keys = {name: schema["const"] for name, schema in offered[message]["properties"]["keys"]["properties"].items()}
-        out = {"decision": "approved", "label": f"DHL-RET-{keys['returnId']}"} if message == "Approve" else {"amount": "89.90"}
+        out = {"decision": "approved", "label": "DHL-RET-R-1"} if message == "Approve" else {"amount": "89.90"}
         return sends(message, out)(info)
 
 

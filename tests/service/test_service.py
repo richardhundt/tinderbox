@@ -35,7 +35,7 @@ async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_
         assert again.knowledge.ontology == ontology and (await again.claims(token.text)).principal == "loader"
         # The gate has the entity types as its nouns, and is told of the nouns that are the three components' own.
         assert again.gate.nouns == {"Customer", "Order", "Ticket"} and again.gate.owned == OWNED
-        assert OWNED == {"knowledge": {"ontology", "marks"}, "gate": {"grants"}, "identity": {"principals"}}
+        assert OWNED == {"knowledge": {"ontology", "marks", "gold"}, "gate": {"grants"}, "identity": {"principals"}}
     with pytest.raises(FileExistsError, match="is not empty"):
         KnowledgeService.create(where, ontology)
     with pytest.raises(FileNotFoundError, match="is no deployment"):
@@ -50,7 +50,7 @@ async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_
         # A noun of a component that the gate was told of is one that the component has; of another owner it is not checked.
         with pytest.raises(UnknownNounError, match="'gate.grant' of 'gate.grant:read' is not a noun of 'gate': it has grants"):
             await other.administration.grant("loader", "gate.grant:read")
-        with pytest.raises(UnknownNounError, match="'knowledge.mark' of 'knowledge.mark:write' is not a noun of 'knowledge': it has marks, ontology"):
+        with pytest.raises(UnknownNounError, match="'knowledge.mark' of 'knowledge.mark:write' is not a noun of 'knowledge': it has gold, marks, ontology"):
             await other.administration.grant("loader", "knowledge.mark:write")
         await other.administration.grant("loader", "elsewhere.thing:read")
 

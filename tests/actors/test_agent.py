@@ -83,22 +83,20 @@ def reads(*names: str, tool: str = "order") -> ModelResponse:
 
 
 def alternatives(info: AgentInfo) -> dict[str, dict[str, Any]]:
-    """For each message that a decision offers, the schema of its
-    transaction: what charter published, inside Pydantic AI's union."""
+    """For each message that a decision offers, the supply schema of its ``out`` object."""
     held = info.model_request_parameters.output_object
     assert held is not None
-    return {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+    dec = held.json_schema["properties"]["decision"]
+    branches = dec["anyOf"] if "anyOf" in dec else [dec]
+    return {one["properties"]["message"]["const"]: one["properties"]["out"] for one in branches}
 
 
 def sends(message: str, out: dict[str, Any]) -> Callable[[AgentInfo], ModelResponse]:
-    """A reply to a decision: *message*, with its constants copied from the
-    schema of the request and *out* supplied."""
+    """A reply to a decision: supply-only envelope with ``message`` and ``out``."""
 
     def reply(info: AgentInfo) -> ModelResponse:
-        properties = alternatives(info)[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": out}
-        return says(json.dumps({"result": {"kind": message, "data": data}}))
+        assert message in alternatives(info)
+        return says(json.dumps({"decision": {"message": message, "out": out}}))
 
     return reply
 
@@ -155,12 +153,10 @@ async def test_agent_2_the_first_request_has_the_role_the_record_and_each_messag
     assert "You work at the returns desk of a shoe shop." in system
     assert json.dumps(turn["record"], ensure_ascii=False, sort_keys=True) in user
     for template in turn["templates"]:
-        copied = {"protocol": refund.content_hash, "message": template["message"], "keys": {"returnId": "R-1"}}
-        assert "Copy: " + json.dumps(copied, sort_keys=True) in user
         assert INSTRUCTIONS[template["message"]] in user
-    assert 'It reads: {"item": "Trail Runner shoes, size 44", "reason": "A full size too small"}' in user
-    assert 'You supply, under "out": decision (String), label (String)\n' in user
-    assert 'You supply, under "out": decision (String), rejection (String), settlement (String)\n' in user
+    assert "Reads from record: item, reason" in user
+    assert 'Supply under "out": decision (String); label (String)\n' in user
+    assert 'Supply under "out": decision (String); rejection (String); settlement (String)\n' in user
     assert user.endswith("Work now. When you have what you need, say what you found, with no tool call.")
 
 
@@ -219,10 +215,13 @@ async def test_agent_5_the_decision_is_held_to_the_schema_of_the_messages_that_t
     assert decision.model_settings is not None and decision.model_settings.get("tool_choice") == "none"
     assert shape(conversation) == ["user", "text", "user"] and script.last_said(1).startswith("Now decide. Your tools are closed.")
     assert decision.instructions == work.instructions
-    # One alternative for each message, each the schema that charter publishes, and none that sends nothing.
+    # One alternative for each message, each the supply schema that charter publishes, and none that sends nothing.
     published = Schemas(refund).transaction(turn["templates"])["anyOf"]
     assert decision.model_request_parameters.output_mode == "native"
-    assert alternatives(decision) == {"Approve": published[0], "Reject": published[1]}
+    assert alternatives(decision) == {
+        "Approve": Schemas(refund).supply(turn["templates"][0]),
+        "Reject": Schemas(refund).supply(turn["templates"][1]),
+    }
     jsonschema.validate(given, published[0])
 
 
@@ -242,11 +241,10 @@ async def test_agent_6_a_call_of_a_tool_while_the_model_decides_does_not_run_and
 
 async def test_agent_7_an_answer_that_is_no_message_of_the_turn_is_told_why_and_asked_again_and_then_it_is_no_message(refund: Protocol) -> None:
     turn = support_turn(refund)
-    other = {"protocol": refund.content_hash, "message": "Refund", "keys": {"returnId": "R-1"}, "out": {"amount": "89.90"}}
     script = Script(
         says("Work."),
         says("I approve the return."),
-        says(json.dumps({"result": {"kind": "Approve", "data": other}})),
+        says(json.dumps({"decision": {"message": "Refund", "out": {"amount": "89.90"}}})),
         sends("Approve", {"decision": 7, "label": "L"}),
     )
     with pytest.raises(NoMessageError, match="'support' gave no message that it can send") as raised:
@@ -255,7 +253,7 @@ async def test_agent_7_an_answer_that_is_no_message_of_the_turn_is_told_why_and_
     # Four requests: the work, and three times the decision.  Each later one says why the answer before it was not taken.
     assert len(script.requests) == 4
     assert "Invalid JSON" in script.last_said(2)
-    assert 'That answer is not taken: no message that you can send now is "Refund" with the keys {"returnId": "R-1"}.' in script.last_said(3)
+    assert "unknown message 'Refund'" in script.last_said(3)
 
     # The engine is asked, and what it says goes to the model.  One wrong answer and then a right one is a transaction.
     script = Script(says("Work."), sends("Approve", {"decision": 7, "label": "L"}), sends("Approve", APPROVE))
@@ -307,7 +305,7 @@ async def test_agent_9_a_role_with_no_tools_has_none_in_its_requests(refund: Pro
     (_, work), (_, decision) = script.requests
     assert work.function_tools == [] and decision.function_tools == []
     assert work.instructions is not None and "tools" not in work.instructions
-    assert script.last_said(1).startswith("Now decide. Answer with exactly one")
+    assert script.last_said(1).startswith("Now decide. Respond ONLY with a JSON object")
 
 
 async def test_agent_10_a_subclass_changes_one_step(refund: Protocol) -> None:
@@ -392,7 +390,7 @@ async def test_agent_11_over_the_wire_the_decision_has_the_tools_closed_and_the_
     endpoint.messages += [
         {"role": "assistant", "content": None, "tool_calls": [call]},
         {"role": "assistant", "content": "The item is unworn."},
-        {"role": "assistant", "content": json.dumps({"result": {"kind": "Approve", "data": data}})},
+        {"role": "assistant", "content": json.dumps({"decision": {"message": "Approve", "out": APPROVE}})},
     ]
     orders = Orders()
     model = OpenAIChatModel("the-model", provider=OpenAIProvider(base_url=endpoint.base, api_key="a-test-key"))
@@ -403,12 +401,12 @@ async def test_agent_11_over_the_wire_the_decision_has_the_tools_closed_and_the_
     assert work["model"] == "the-model" and [tool["function"]["name"] for tool in work["tools"]] == ["order"]
     assert work.get("tool_choice", "auto") == "auto" and "response_format" not in work
     assert [message["role"] for message in more["messages"]] == ["system", "user", "assistant", "tool"]
-    # The decision: the same tools, closed, and the schema of the two messages.
+    # The decision: the same tools, closed, and the supply-only schema of the two messages.
     assert decision["tools"] == work["tools"] and decision["tool_choice"] == "none"
     assert decision["response_format"]["type"] == "json_schema"
-    held = decision["response_format"]["json_schema"]["schema"]["properties"]["result"]["anyOf"]
-    assert [one["properties"]["kind"]["const"] for one in held] == ["Approve", "Reject"]
-    assert held[0]["properties"]["data"]["properties"]["keys"]["properties"] == {"returnId": {"const": "R-1"}}
+    held = decision["response_format"]["json_schema"]["schema"]["properties"]["decision"]["anyOf"]
+    assert [one["properties"]["message"]["const"] for one in held] == ["Approve", "Reject"]
+    assert set(held[0]["properties"]["out"]["properties"]) == {"decision", "label"}
     assert [message["role"] for message in decision["messages"]] == ["system", "user", "assistant", "tool", "assistant", "user"]
 
 

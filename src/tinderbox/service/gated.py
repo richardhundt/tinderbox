@@ -12,18 +12,42 @@ and this module maps each read and write operation to its required scopes.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 
 from pydantic import JsonValue
 
 from tinderbox.gate import READ, WRITE, PermissionDeniedError, Scopes
-from tinderbox.knowledge import Change, Delete, Entity, Join, Knowledge, Link, Merge, ParsedQuery, Part, Patch, Put, Ref, SearchHit
+from tinderbox.knowledge import (
+    DEFAULT_SILVER_TTL,
+    AuthorityTier,
+    Change,
+    Delete,
+    Entity,
+    EntityVersion,
+    Join,
+    Knowledge,
+    Link,
+    Merge,
+    ParsedQuery,
+    Part,
+    Patch,
+    Put,
+    RecordStatus,
+    Ref,
+    SearchHit,
+)
 
 MARKS = "knowledge.marks"
 """Owned noun guarding knowledge-base marks (`knowledge.marks:read` /
 `knowledge.marks:write`). Because it is dot-qualified, `*` grants do not cover
 it (see `tinderbox.gate.Scope.allows`)."""
 
-__all__ = ["GatedKnowledge", "MARKS", "PermissionDeniedError"]
+GOLD = "knowledge.gold"
+"""Owned noun guarding Gold medallion promotion (`knowledge.gold:write`).
+Because it is dot-qualified, wildcard grants such as `*:write` never confer
+Gold promotion authority."""
+
+__all__ = ["GOLD", "GatedKnowledge", "MARKS", "PermissionDeniedError"]
 
 
 class GatedKnowledge:
@@ -172,3 +196,87 @@ class GatedKnowledge:
         self.require(WRITE, source.type)
         self.require(READ, target.type)
         await self.knowledge.unlink(source, type, target)
+
+    # -- bi-temporal & medallion operations --------------------------------------------
+
+    async def history(self, type: str, id: str) -> list[EntityVersion]:
+        self.require(READ, type)
+        return await self.knowledge.history(type, id)
+
+    async def at(self, type: str, id: str, *, valid_at: str | None = None, recorded_at: str | None = None) -> EntityVersion:
+        self.require(READ, type)
+        return await self.knowledge.at(type, id, valid_at=valid_at, recorded_at=recorded_at)
+
+    async def find_versions(
+        self,
+        type: str,
+        *,
+        tier: AuthorityTier | None = None,
+        min_tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        valid_at: str | None = None,
+        recorded_at: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[EntityVersion]:
+        self.require(READ, type)
+        return await self.knowledge.find_versions(
+            type,
+            tier=tier,
+            min_tier=min_tier,
+            status=status,
+            valid_at=valid_at,
+            recorded_at=recorded_at,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def promote(
+        self,
+        type: str,
+        id: str,
+        *,
+        tier: AuthorityTier,
+        actor: str,
+        grounding: str | None = None,
+        valid_to: str | None = None,
+        ttl: timedelta | None = DEFAULT_SILVER_TTL,
+        allow_gold: bool = False,
+    ) -> EntityVersion:
+        self.require(WRITE, type)
+        self.require(READ, type)
+        gold_allowed = False
+        if tier == "gold":
+            self.require(WRITE, GOLD)
+            gold_allowed = True
+        return await self.knowledge.promote(
+            type,
+            id,
+            tier=tier,
+            actor=actor,
+            grounding=grounding,
+            valid_to=valid_to,
+            ttl=ttl,
+            allow_gold=gold_allowed or allow_gold,
+        )
+
+    async def revoke(
+        self,
+        type: str,
+        id: str,
+        *,
+        actor: str,
+        reason: str | None = None,
+        superseded_by: str | None = None,
+        valid_to: str | None = None,
+    ) -> EntityVersion:
+        self.require(WRITE, type)
+        self.require(READ, type)
+        return await self.knowledge.revoke(
+            type,
+            id,
+            actor=actor,
+            reason=reason,
+            superseded_by=superseded_by,
+            valid_to=valid_to,
+        )

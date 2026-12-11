@@ -26,8 +26,26 @@ Architecture:
 See ``docs/knowledge.md`` for rules, design decisions, and limits.
 """
 
-from tinderbox.knowledge.base import Knowledge, KnowledgeBase, NoOntologyError, OntologyMigrationError, fold, trigrams
-from tinderbox.knowledge.model import Change, Delete, Entity, Join, Link, Merge, NotFoundError, Part, Patch, Put, Ref, SearchHit
+from tinderbox.knowledge.base import DEFAULT_SILVER_TTL, Knowledge, KnowledgeBase, NoOntologyError, OntologyMigrationError, fold, trigrams
+from tinderbox.knowledge.model import (
+    TIER_RANK,
+    AuthorityError,
+    AuthorityTier,
+    Change,
+    Delete,
+    Entity,
+    EntityVersion,
+    Join,
+    Link,
+    Merge,
+    NotFoundError,
+    Part,
+    Patch,
+    Put,
+    RecordStatus,
+    Ref,
+    SearchHit,
+)
 from tinderbox.knowledge.ontology import Cell, EntityType, EnumValue, Ontology, Property, Relationship, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery, QueryParseError, QueryValidationError, parse_query_params
 from tinderbox.knowledge.selection import Condition, Group, Order, Selection, compile_query
@@ -35,8 +53,8 @@ from tinderbox.knowledge.sqlite import InvalidStoreError, SqliteStore
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write
 
 __all__ = [
-    "AddLink", "Candidate", "Cell", "Change", "Condition", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EnumValue",
+    "AddLink", "AuthorityError", "AuthorityTier", "Candidate", "Cell", "Change", "Condition", "DEFAULT_SILVER_TTL", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EntityVersion", "EnumValue",
     "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
-    "QueryParseError", "QueryValidationError", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "Write",
+    "QueryParseError", "QueryValidationError", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "Write",
     "compile_query", "fold", "parse_query_params", "trigrams",
 ]

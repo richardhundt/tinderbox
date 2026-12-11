@@ -20,11 +20,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import Link, Ref
+from tinderbox.knowledge.model import AuthorityTier, EntityVersion, Link, RecordStatus, Ref
 from tinderbox.knowledge.ontology import Cell
 from tinderbox.knowledge.selection import Selection
 
@@ -38,11 +38,29 @@ class SetEntity:
         cells: Normalized property cells keyed by property name.
         texts: Search-folded text for each searchable string property, keyed by
             property name.
+        op: Bi-temporal history operation label (``put``, ``promote``, ``revoke``).
+        tier: Optional medallion authority tier override for this version.
+        status: Optional valid-time status override for this version.
+        valid_from: Optional ISO-8601 UTC start of valid time.
+        valid_to: Optional ISO-8601 UTC end of valid time.
+        clear_valid_to: If ``True``, clears ``valid_to`` to ``None`` (open-ended).
+        authored_by: Optional principal or role authoring this version.
+        grounding: Optional empirical grounding reference for this version.
+        recorded_at: Optional explicit transaction timestamp (ISO-8601 UTC).
     """
 
     ref: Ref
     cells: Mapping[str, Cell]
     texts: Mapping[str, str]
+    op: Literal["put", "promote", "revoke"] = "put"
+    tier: AuthorityTier | None = None
+    status: RecordStatus | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    clear_valid_to: bool = False
+    authored_by: str | None = None
+    grounding: str | None = None
+    recorded_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +68,8 @@ class DropEntity:
     """Write operation that deletes an entity along with all incoming and outgoing links."""
 
     ref: Ref
+    authored_by: str | None = None
+    recorded_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +148,29 @@ class Store(Protocol):
 
         If *type* is not ``None``, restricts results to entities of that type.
         """
+        ...
+
+    def history(self, ref: Ref) -> list[EntityVersion]:
+        """Return all recorded bi-temporal versions of *ref*, ordered oldest to newest."""
+        ...
+
+    def version_at(self, ref: Ref, *, valid_at: str | None = None, recorded_at: str | None = None) -> EntityVersion | None:
+        """Return the version of *ref* effective at ``(valid_at, recorded_at)``, or ``None``."""
+        ...
+
+    def versions(
+        self,
+        type: str,
+        *,
+        tier: AuthorityTier | None = None,
+        min_tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        valid_at: str | None = None,
+        recorded_at: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[EntityVersion]:
+        """Query bi-temporal entity versions of *type* filtered by medallion tier and time."""
         ...
 
     def close(self) -> None:

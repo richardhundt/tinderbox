@@ -310,19 +310,39 @@ class AgentActor(ModelActor):
         return agent
 
     def build_output_spec(self, context: TurnContext) -> NativeOutput[Any]:
-        """Build a ``NativeOutput`` union over the charter transaction schemas for this turn."""
-        kinds = [
-            StructuredDict(self.schemas.transaction([template])["anyOf"][0], name=offer.label)
+        """Build a single strict-compatible ``StructuredDict`` over ``offer.label`` + ``self.schemas.supply(template)``.
+
+        Avoids Pydantic AI's multi-output list wrapper (``{"result": {"kind": ..., "data": ...}}``)
+        and lets the harness stamp fixed ``protocol`` and ``keys`` headers deterministically in
+        ``validate_decision``.
+        """
+        branches = [
+            {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "const": offer.label},
+                    "out": self.schemas.supply(template),
+                },
+                "required": ["message", "out"],
+                "additionalProperties": False,
+            }
             for offer, template in zip(context.offers, context.turn["templates"])
         ]
-        return NativeOutput(kinds, name="message")
+        decision_schema: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
+        root_schema: dict[str, Any] = {
+            "type": "object",
+            "properties": {"decision": decision_schema},
+            "required": ["decision"],
+            "additionalProperties": False,
+        }
+        return NativeOutput(StructuredDict(root_schema, name="decision"), name="decision")
 
     def validate_decision(self, ctx: RunContext[TurnContext], payload: dict[str, Any]) -> Transaction:
-        """Validate ``payload`` against the turn's templates and the engine.
+        """Assemble and validate the Charter ``Transaction`` against the turn's templates and engine.
 
-        Returns:
-            ``payload`` cast as a ``Transaction`` if it matches an available
-            message template for this turn and is accepted by ``self.engine``.
+        Accepts the supply-only envelope ``{"decision": {"message": "<offer.label>", "out": {...}}}``
+        (stamping ``offer.copy`` deterministically) as well as legacy full transactions
+        ``{"protocol", "message", "keys", "out"}``.
 
         Raises:
             ModelRetry: With the rendered ``refused`` prompt if the payload
@@ -330,15 +350,40 @@ class AgentActor(ModelActor):
         """
         context = ctx.deps
         turn = context.turn
-        if set(payload) != {"protocol", "message", "keys", "out"}:
-            raise ModelRetry(self.prompts.refused(context, 'it is not an object with exactly "protocol", "message", "keys" and "out"'))
-        if payload["protocol"] != self.protocol.content_hash or template_of(turn, payload["message"], payload["keys"]) is None:
-            said = f"no message that you can send now is {_format_content(payload['message'])} with the keys {_format_content(payload['keys'])}"
-            raise ModelRetry(self.prompts.refused(context, said))
-        outcome = self.engine.decide(turn["record"], payload)
+        transaction: dict[str, Any]
+        if isinstance(payload, dict) and set(payload) == {"protocol", "message", "keys", "out"}:
+            if payload["protocol"] != self.protocol.content_hash or template_of(turn, payload["message"], payload["keys"]) is None:
+                said = f"no message that you can send now is {_format_content(payload['message'])} with the keys {_format_content(payload['keys'])}"
+                raise ModelRetry(self.prompts.refused(context, said))
+            transaction = payload
+        else:
+            inner = payload.get("decision") if isinstance(payload, dict) else None
+            if not isinstance(inner, dict) or set(inner) != {"message", "out"}:
+                raise ModelRetry(
+                    self.prompts.refused(
+                        context,
+                        'expected {"decision": {"message": "<offer>", "out": {...}}} with no extra fields',
+                    )
+                )
+            label = inner.get("message")
+            by_label = {offer.label: offer for offer in context.offers}
+            offer = by_label.get(label) if isinstance(label, str) else None
+            if offer is None:
+                valid = ", ".join(by_label)
+                raise ModelRetry(self.prompts.refused(context, f"unknown message {label!r}; choose one of: {valid}"))
+            out_values = inner.get("out")
+            if not isinstance(out_values, dict):
+                raise ModelRetry(self.prompts.refused(context, '"out" must be a JSON object'))
+            transaction = {
+                "protocol": offer.copy["protocol"],
+                "message": offer.copy["message"],
+                "keys": dict(offer.copy["keys"]),
+                "out": out_values,
+            }
+        outcome = self.engine.decide(turn["record"], transaction)
         if outcome["outcome"] != "accepted":
             raise ModelRetry(self.prompts.refused(context, "the engine does not accept it: " + _format_content(outcome)))
-        return payload  # type: ignore[return-value]  # Validated as a Transaction by the engine.
+        return transaction  # type: ignore[return-value]  # Validated as a Transaction by the engine.
 
 
 def _format_content(value: Any) -> str:

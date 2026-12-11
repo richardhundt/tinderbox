@@ -17,15 +17,41 @@ from __future__ import annotations
 import asyncio
 import unicodedata
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, Self
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import Change, Delete, Entity, Join, Link, Merge, NotFoundError, Part, Patch, Put, Ref, SearchHit
+from tinderbox.knowledge.model import (
+    AuthorityError,
+    AuthorityTier,
+    Change,
+    Delete,
+    Entity,
+    EntityVersion,
+    Join,
+    Link,
+    Merge,
+    NotFoundError,
+    Part,
+    Patch,
+    Put,
+    RecordStatus,
+    Ref,
+    SearchHit,
+)
 from tinderbox.knowledge.ontology import Ontology, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery
 from tinderbox.knowledge.selection import compile_query
 from tinderbox.knowledge.store import AddLink, DropEntity, DropLink, SetEntity, Store, Write
+
+DEFAULT_SILVER_TTL = timedelta(days=30)
+"""Default re-verification valid-time TTL applied when promoting a record to ``silver``."""
+
+
+def _iso_utc(dt: datetime | None = None) -> str:
+    ts = (dt or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 CANDIDATES = 1000
 """Maximum number of candidate property texts examined during a trigram search."""
@@ -84,6 +110,47 @@ class Knowledge(Protocol):
     async def link(self, source: Ref, type: str, target: Ref) -> None: ...
 
     async def unlink(self, source: Ref, type: str, target: Ref) -> None: ...
+
+    async def history(self, type: str, id: str) -> list[EntityVersion]: ...
+
+    async def at(self, type: str, id: str, *, valid_at: str | None = None, recorded_at: str | None = None) -> EntityVersion: ...
+
+    async def find_versions(
+        self,
+        type: str,
+        *,
+        tier: AuthorityTier | None = None,
+        min_tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        valid_at: str | None = None,
+        recorded_at: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[EntityVersion]: ...
+
+    async def promote(
+        self,
+        type: str,
+        id: str,
+        *,
+        tier: AuthorityTier,
+        actor: str,
+        grounding: str | None = None,
+        valid_to: str | None = None,
+        ttl: timedelta | None = DEFAULT_SILVER_TTL,
+        allow_gold: bool = False,
+    ) -> EntityVersion: ...
+
+    async def revoke(
+        self,
+        type: str,
+        id: str,
+        *,
+        actor: str,
+        reason: str | None = None,
+        superseded_by: str | None = None,
+        valid_to: str | None = None,
+    ) -> EntityVersion: ...
 
 
 def fold(text: str) -> str:
@@ -382,3 +449,238 @@ class KnowledgeBase:
     async def unlink(self, source: Ref, type: str, target: Ref) -> None:
         """Remove a link between two entities (no-op if the link does not exist)."""
         await self.apply([Part(source=source, type=type, target=target)])
+
+    # -- bi-temporal & medallion operations --------------------------------------------
+
+    async def history(self, type: str, id: str) -> list[EntityVersion]:
+        """Return all recorded bi-temporal versions of ``(type, id)`` oldest-first."""
+        self.ontology.entity_type(type)
+        return await asyncio.to_thread(self.store.history, Ref(type=type, id=id))
+
+    async def at(self, type: str, id: str, *, valid_at: str | None = None, recorded_at: str | None = None) -> EntityVersion:
+        """Return the version of ``(type, id)`` effective at ``(valid_at, recorded_at)``.
+
+        Raises:
+            SchemaViolationError: If *type* is not in the ontology.
+            NotFoundError: If no version matches the requested bi-temporal point.
+        """
+        self.ontology.entity_type(type)
+        found = await asyncio.to_thread(
+            lambda: self.store.version_at(Ref(type=type, id=id), valid_at=valid_at, recorded_at=recorded_at)
+        )
+        if found is None or found.op == "delete":
+            raise NotFoundError(f"there is no {type} '{id}' at the requested time")
+        return found
+
+    async def find_versions(
+        self,
+        type: str,
+        *,
+        tier: AuthorityTier | None = None,
+        min_tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        valid_at: str | None = None,
+        recorded_at: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[EntityVersion]:
+        """Query bi-temporal versions of *type* filtered by medallion tier, status, and time."""
+        self.ontology.entity_type(type)
+        return await asyncio.to_thread(
+            lambda: self.store.versions(
+                type,
+                tier=tier,
+                min_tier=min_tier,
+                status=status,
+                valid_at=valid_at,
+                recorded_at=recorded_at,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    def _sync_optional_medallion_props(
+        self,
+        type: str,
+        props: dict[str, Any],
+        *,
+        tier: AuthorityTier,
+        status: RecordStatus,
+        valid_from: str | None,
+        valid_to: str | None,
+        clear_valid_to: bool,
+        authored_by: str,
+        grounding: str | None,
+    ) -> dict[str, Any]:
+        """Mirror medallion metadata into ontology properties whenever the active ontology declares them."""
+        et = self.ontology.entity_type(type)
+        merged = dict(props)
+        updates: dict[str, Any] = {
+            "tier": tier,
+            "status": status,
+            "authored_by": authored_by,
+        }
+        if valid_from is not None:
+            updates["valid_from"] = valid_from
+        if grounding is not None:
+            updates["grounding"] = grounding
+        for key, value in updates.items():
+            if et.get_property(key) is not None:
+                merged[key] = value
+        if et.get_property("valid_to") is not None:
+            if clear_valid_to:
+                merged.pop("valid_to", None)
+            elif valid_to is not None:
+                merged["valid_to"] = valid_to
+        return merged
+
+    async def promote(
+        self,
+        type: str,
+        id: str,
+        *,
+        tier: AuthorityTier,
+        actor: str,
+        grounding: str | None = None,
+        valid_to: str | None = None,
+        ttl: timedelta | None = DEFAULT_SILVER_TTL,
+        allow_gold: bool = False,
+    ) -> EntityVersion:
+        """Promote an active entity to ``silver`` or ``gold`` with structural gates.
+
+        - Promoting to ``silver`` requires non-empty empirical ``grounding``.
+        - Promoting to ``gold`` requires ``allow_gold=True`` (guarded by ``knowledge.gold:write`` in ``GatedKnowledge``).
+        """
+        self.ontology.entity_type(type)
+        ref = Ref(type=type, id=id)
+
+        def _do_promote() -> EntityVersion:
+            current_props = self.store.entity(ref)
+            if current_props is None:
+                raise NotFoundError(f"there is no {type} '{id}'")
+            latest = self.store.version_at(ref)
+            if latest is not None and latest.status in ("revoked", "superseded"):
+                raise AuthorityError(f"cannot promote {type} '{id}' with status '{latest.status}'")
+            if tier == "gold" and not allow_gold:
+                raise AuthorityError("promoting to gold requires gold authority (knowledge.gold:write)")
+            eff_grounding = (grounding or (latest.grounding if latest else None) or str(current_props.get("grounding") or "")).strip() or None
+            if tier == "silver" and not eff_grounding:
+                raise AuthorityError("promoting to silver requires empirical grounding (commit, test, pass, or eval reference)")
+
+            now_dt = datetime.now(timezone.utc)
+            now_iso = _iso_utc(now_dt)
+            vfrom = (latest.valid_from if latest is not None else None) or now_iso
+            clear_vto = False
+            eff_vto: str | None = valid_to
+            if tier == "gold":
+                clear_vto = True
+                eff_vto = None
+            elif tier == "silver" and eff_vto is None and ttl is not None:
+                eff_vto = _iso_utc(now_dt + ttl)
+
+            synced = self._sync_optional_medallion_props(
+                type,
+                current_props,
+                tier=tier,
+                status="active",
+                valid_from=vfrom,
+                valid_to=eff_vto,
+                clear_valid_to=clear_vto,
+                authored_by=actor,
+                grounding=eff_grounding,
+            )
+            base_write = self._set(self.ontology, type, synced)
+            write = SetEntity(
+                ref=base_write.ref,
+                cells=base_write.cells,
+                texts=base_write.texts,
+                op="promote",
+                tier=tier,
+                status="active",
+                valid_from=vfrom,
+                valid_to=eff_vto,
+                clear_valid_to=clear_vto,
+                authored_by=actor,
+                grounding=eff_grounding,
+                recorded_at=now_iso,
+            )
+            self.store.apply([write])
+            updated = self.store.version_at(ref)
+            assert updated is not None
+            return updated
+
+        return await asyncio.to_thread(_do_promote)
+
+    async def revoke(
+        self,
+        type: str,
+        id: str,
+        *,
+        actor: str,
+        reason: str | None = None,
+        superseded_by: str | None = None,
+        valid_to: str | None = None,
+    ) -> EntityVersion:
+        """Immediately revoke or supersede an entity in valid time while preserving history."""
+        self.ontology.entity_type(type)
+        ref = Ref(type=type, id=id)
+
+        def _do_revoke() -> EntityVersion:
+            current_props = self.store.entity(ref)
+            if current_props is None:
+                raise NotFoundError(f"there is no {type} '{id}'")
+            latest = self.store.version_at(ref)
+            now_iso = _iso_utc()
+            eff_vto = valid_to or now_iso
+            new_status: RecordStatus = "superseded" if superseded_by else "revoked"
+            prev_ground = (latest.grounding if latest is not None else None) or (
+                str(current_props["grounding"]) if isinstance(current_props.get("grounding"), str) else None
+            )
+            if reason and reason.strip():
+                note = f"retracted: {reason.strip()}"
+                eff_grounding: str | None = f"{prev_ground}; {note}" if prev_ground else note
+            else:
+                eff_grounding = prev_ground
+            tier: AuthorityTier = latest.tier if latest is not None else "bronze"
+            vfrom = (latest.valid_from if latest is not None else None) or now_iso
+
+            synced = self._sync_optional_medallion_props(
+                type,
+                current_props,
+                tier=tier,
+                status=new_status,
+                valid_from=vfrom,
+                valid_to=eff_vto,
+                clear_valid_to=False,
+                authored_by=actor,
+                grounding=eff_grounding,
+            )
+            base_write = self._set(self.ontology, type, synced)
+            writes: list[Write] = [
+                SetEntity(
+                    ref=base_write.ref,
+                    cells=base_write.cells,
+                    texts=base_write.texts,
+                    op="revoke",
+                    tier=tier,
+                    status=new_status,
+                    valid_from=vfrom,
+                    valid_to=eff_vto,
+                    authored_by=actor,
+                    grounding=eff_grounding,
+                    recorded_at=now_iso,
+                )
+            ]
+            if superseded_by:
+                for rel in ("supersedes", f"supersedes_{type.lower()}"):
+                    if self.ontology.joins(type, rel, type):
+                        if self.store.entity(Ref(type=type, id=superseded_by)) is None:
+                            raise NotFoundError(f"there is no {type} '{superseded_by}'")
+                        writes.append(AddLink(Link(source=Ref(type=type, id=superseded_by), type=rel, target=ref)))
+                        break
+            self.store.apply(writes)
+            updated = self.store.version_at(ref)
+            assert updated is not None
+            return updated
+
+        return await asyncio.to_thread(_do_revoke)

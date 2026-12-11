@@ -9,12 +9,25 @@ Routes are ontology-agnostic rather than generated per entity type, and every
 handler executes against a ``Knowledge`` view scoped to the caller's role.
 """
 
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Query, Request
-from pydantic import JsonValue
+from pydantic import BaseModel, Field, JsonValue
 
-from tinderbox.knowledge import Change, Entity, Link, Ontology, Ref, SchemaViolationError, SearchHit, parse_query_params
+from tinderbox.knowledge import (
+    AuthorityTier,
+    Change,
+    Entity,
+    EntityVersion,
+    Link,
+    Ontology,
+    RecordStatus,
+    Ref,
+    SchemaViolationError,
+    SearchHit,
+    parse_query_params,
+)
 from tinderbox.rest.deps import Caller, ScopedKnowledge, Service
 
 router = APIRouter(tags=["knowledge"])
@@ -116,6 +129,94 @@ async def search(
 async def batch(changes: list[Change], knowledge: ScopedKnowledge) -> None:
     """Apply all changes atomically in order; if any change fails, none are applied."""
     await knowledge.apply(changes)
+
+
+class PromoteBody(BaseModel):
+    """Request body for ``POST /medallion/{type}/{id}/promote``."""
+
+    target_tier: AuthorityTier
+    grounding: str | None = None
+    ttl_days: int | None = Field(default=30, ge=1, le=3650)
+    valid_to: str | None = None
+
+
+class RevokeBody(BaseModel):
+    """Request body for ``POST /medallion/{type}/{id}/revoke``."""
+
+    reason: str | None = None
+    superseded_by: str | None = None
+    valid_to: str | None = None
+
+
+@router.get("/history/{type}/{id:path}")
+async def history(type: str, id: str, knowledge: ScopedKnowledge) -> list[EntityVersion]:
+    """Return the full append-only bi-temporal version history of one entity."""
+    return await knowledge.history(type, id)
+
+
+@router.get("/at/{type}/{id:path}")
+async def at(
+    type: str,
+    id: str,
+    knowledge: ScopedKnowledge,
+    valid_at: str | None = None,
+    recorded_at: str | None = None,
+) -> EntityVersion:
+    """Return the bi-temporal version of an entity effective at `(valid_at, recorded_at)`."""
+    return await knowledge.at(type, id, valid_at=valid_at, recorded_at=recorded_at)
+
+
+@router.get("/versions/{type}")
+async def versions(
+    type: str,
+    knowledge: ScopedKnowledge,
+    tier: AuthorityTier | None = None,
+    min_tier: AuthorityTier | None = None,
+    status: RecordStatus | None = None,
+    valid_at: str | None = None,
+    recorded_at: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[EntityVersion]:
+    """Query entity versions of a type filtered by medallion tier, status, and bi-temporal point."""
+    return await knowledge.find_versions(
+        type,
+        tier=tier,
+        min_tier=min_tier,
+        status=status,
+        valid_at=valid_at,
+        recorded_at=recorded_at,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/medallion/{type}/{id:path}/promote")
+async def promote(type: str, id: str, body: PromoteBody, caller: Caller, knowledge: ScopedKnowledge) -> EntityVersion:
+    """Promote an entity to Silver (requires empirical grounding) or Gold (requires `knowledge.gold:write`)."""
+    ttl = timedelta(days=body.ttl_days) if body.ttl_days is not None else None
+    return await knowledge.promote(
+        type,
+        id,
+        tier=body.target_tier,
+        actor=caller.principal,
+        grounding=body.grounding,
+        valid_to=body.valid_to,
+        ttl=ttl,
+    )
+
+
+@router.post("/medallion/{type}/{id:path}/revoke")
+async def revoke(type: str, id: str, body: RevokeBody, caller: Caller, knowledge: ScopedKnowledge) -> EntityVersion:
+    """Revoke or supersede an entity immediately in valid time while preserving prior history."""
+    return await knowledge.revoke(
+        type,
+        id,
+        actor=caller.principal,
+        reason=body.reason,
+        superseded_by=body.superseded_by,
+        valid_to=body.valid_to,
+    )
 
 
 def _end(which: str, type: str | None, id: str | None) -> Ref | None:

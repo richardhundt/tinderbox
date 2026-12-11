@@ -76,11 +76,11 @@ async def test_mcp_2_an_agent_at_the_role_calls_the_server_while_it_works_and_th
             # The model works: it calls the server once, and then says that it is done.
             return ModelResponse(parts=[ToolCallPart("notes_whoami", {}, tool_call_id="call-a")]) if len(requests) == 1 else ModelResponse(parts=[TextPart("I know who I am.")])
         # The model decides: it rejects the return.
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
-        properties = offered["Reject"]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        data = {"protocol": properties["protocol"]["const"], "message": "Reject", "keys": keys, "out": {"decision": "rejected", "rejection": "worn", "settlement": "none"}}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Reject", "data": data}}))])
+        dec = held.json_schema["properties"]["decision"]
+        branches = dec["anyOf"] if "anyOf" in dec else [dec]
+        assert any(one["properties"]["message"]["const"] == "Reject" for one in branches)
+        out = {"decision": "rejected", "rejection": "worn", "settlement": "none"}
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Reject", "out": out}}))])
 
     async with kernel_of(tmp_path, roles=["Refund/support"], module="notes_server", prefix="notes") as kernel:
         toolsets = kernel.get(Toolsets)

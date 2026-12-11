@@ -217,9 +217,9 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     }
     open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
     assert open_routes == ["POST /token"]
-    assert len(spec["paths"]) == 18 and spec["info"]["title"] == "Tinderbox knowledge server"
+    assert len(spec["paths"]) == 23 and spec["info"]["title"] == "Tinderbox knowledge server"
     # Each body and answer is a model with a name.
-    for name in ("Entity", "Link", "SearchHit", "Ontology", "Put", "Patch", "Grant", "CreatedPrincipalResponse", "TokenResponse", "Me", "PrincipalResponse"):
+    for name in ("Entity", "EntityVersion", "Link", "SearchHit", "Ontology", "Put", "Patch", "Grant", "CreatedPrincipalResponse", "TokenResponse", "Me", "PrincipalResponse"):
         assert name in spec["components"]["schemas"], name
     assert spec["paths"]["/entities/{type}/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Entity"}
     assert "Requires `gate.grants:write`" in spec["paths"]["/grants"]["put"]["description"]

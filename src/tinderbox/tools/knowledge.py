@@ -31,13 +31,14 @@ from tinderbox.knowledge import Knowledge, NotFoundError, Ref, parse_query_param
 from tinderbox.service import KnowledgeService
 
 DESCRIPTIONS: dict[str, str] = {
-    "types": "List what you may read in the knowledge base: each type of entity with its properties, and the relationships between them. Call this first.",
+    "types": "List what you may read in the knowledge base: each type of entity with its properties, and the relationships between them (only needed if the schema is absent from your instructions).",
     "get": "Read one entity of the knowledge base, by its type and its id.",
     "find": (
         "List the entities of one type. `query` holds conditions in PostgREST's syntax, each a property and `operator.value`: "
         '{"price": "gt.100"}, {"status": "in.(open,held)"}, {"note": "ilike.*shoes*"}, {"paid": "is.null"}. '
         'Operators: eq, neq, gt, gte, lt, lte, like, ilike, in, is. Also "order": "price.desc", "limit": "5", "offset": "5", '
-        '"select": "price,note", and "or": "(paid.is.false,price.gt.100)".'
+        '"select": "price,note", and "or": "(paid.is.false,price.gt.100)". To fetch a single entity by id, prefer `knowledge_get(type, id)`. '
+        "Optional top-level `limit` caps the number of returned entities."
     ),
     "search": "Find entities by a text in one of their text properties. A part of the text is enough, and a spelling mistake is tolerated. Give three characters or more. Each result has a score from 0 to 1.",
     "neighbours": "Read the entities that one entity is linked to by a relationship: its targets, or with `incoming` the entities that link to it.",
@@ -68,7 +69,15 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         ``run_read`` to customize error translation.
     """
 
-    def __init__(self, service: KnowledgeService, *, prefix: str = "knowledge_", descriptions: Mapping[str, str] | None = None, limit: int = 20) -> None:
+    def __init__(
+        self,
+        service: KnowledgeService,
+        *,
+        prefix: str = "knowledge_",
+        descriptions: Mapping[str, str] | None = None,
+        limit: int = 20,
+        include_types: bool = True,
+    ) -> None:
         super().__init__()
         unknown = sorted(set(descriptions or {}) - set(DESCRIPTIONS))
         if len(unknown) > 0:
@@ -77,7 +86,8 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         self.limit = limit
         """Default maximum number of entities returned when the model omits a limit."""
         texts = {**DESCRIPTIONS, **(descriptions or {})}
-        self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
+        if include_types:
+            self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
         self.add_function(self.get, takes_ctx=True, name=f"{prefix}get", description=texts["get"])
         self.add_function(self.find, takes_ctx=True, name=f"{prefix}find", description=texts["find"])
         self.add_function(self.search, takes_ctx=True, name=f"{prefix}search", description=texts["search"])
@@ -136,16 +146,48 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
     async def _get(self, ctx: RunContext[TurnContext], type: str, id: str) -> dict[str, Any]:
         return (await (await self.scoped_knowledge(ctx)).get(type, id)).model_dump()
 
-    async def find(self, ctx: RunContext[TurnContext], type: str, query: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    async def find(
+        self,
+        ctx: RunContext[TurnContext],
+        type: str,
+        query: dict[str, str] | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Args:
             type: The type of the entities, as `knowledge_types` names it.
             query: Conditions, order, limit and select, in PostgREST's syntax. Left out: the first entities by their id.
+            limit: Optional maximum number of entities to return.
         """
-        return await self.run_read(self._find(ctx, type, query))
+        return await self.run_read(self._find(ctx, type, query, limit))
 
-    async def _find(self, ctx: RunContext[TurnContext], type: str, query: dict[str, str] | None) -> list[dict[str, Any]]:
-        parsed = parse_query_params({"limit": str(self.limit), **(query or {})})
+    async def _find(
+        self,
+        ctx: RunContext[TurnContext],
+        type: str,
+        query: dict[str, str] | None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        q = dict(query or {})
+        if limit is not None and "limit" not in q:
+            q["limit"] = str(limit)
+        raw_id = q.get("id")
+        non_meta_keys = {k for k in q if k not in {"limit", "offset", "order", "select"}}
+        if isinstance(raw_id, str) and non_meta_keys == {"id"}:
+            other_ops = ("neq.", "gt.", "gte.", "lt.", "lte.", "like.", "ilike.", "in.", "is.")
+            if raw_id.startswith("eq."):
+                target_id = raw_id[3:]
+            elif not raw_id.startswith(other_ops):
+                target_id = raw_id
+            else:
+                target_id = ""
+            if target_id:
+                try:
+                    entity = await (await self.scoped_knowledge(ctx)).get(type, target_id)
+                    return [entity.model_dump()]
+                except NotFoundError:
+                    return []
+        parsed = parse_query_params({"limit": str(self.limit), **q})
         return [one.model_dump() for one in await (await self.scoped_knowledge(ctx)).find(type, parsed)]
 
     async def search(self, ctx: RunContext[TurnContext], text: str, type: str | None = None, limit: int = 10) -> list[dict[str, Any]]:

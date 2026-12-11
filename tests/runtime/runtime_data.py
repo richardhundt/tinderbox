@@ -154,13 +154,18 @@ class Support:
                 return ModelResponse(parts=[ToolCallPart(tool.name, {}, tool_call_id=f"call-{number}") for number, tool in enumerate(info.function_tools)])
             self.returned.extend((part.tool_name, part.content) for part in returns)
             return ModelResponse(parts=[TextPart("I have read what I need.")])
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        dec = held.json_schema["properties"]["decision"]
+        branches = dec["anyOf"] if "anyOf" in dec else [dec]
+        offered = {one["properties"]["message"]["const"] for one in branches}
         message = "Approve" if "Approve" in offered else "Refund"
-        properties = offered[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        out = {"decision": "approved", "label": f"DHL-RET-{keys['returnId']}"} if message == "Approve" else {"amount": "89.90"}
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": out}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}}))])
+        # Extract returnId from the turn record in the opening user prompt if needed.
+        return_id = "R-1"
+        for text in self.said:
+            if '"returnId": "' in text:
+                return_id = text.split('"returnId": "', 1)[1].split('"', 1)[0]
+                break
+        out = {"decision": "approved", "label": f"DHL-RET-{return_id}"} if message == "Approve" else {"amount": "89.90"}
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": message, "out": out}}))])
 
 
 SUPPORT = Support()
