@@ -19,6 +19,7 @@ can correct and retry its query.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic_ai import ModelRetry, RunContext
@@ -27,7 +28,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from tinderbox.actors import TurnContext
 from tinderbox.gate import READ
-from tinderbox.knowledge import Knowledge, NotFoundError, Ref, parse_query_params
+from tinderbox.knowledge import TIER_RANK, AuthorityTier, Entity, Knowledge, NotFoundError, Ref, parse_query_params
 from tinderbox.service import KnowledgeService
 
 DESCRIPTIONS: dict[str, str] = {
@@ -77,6 +78,8 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         descriptions: Mapping[str, str] | None = None,
         limit: int = 20,
         include_types: bool = True,
+        min_tier: AuthorityTier | None = None,
+        active_only: bool = False,
     ) -> None:
         super().__init__()
         unknown = sorted(set(descriptions or {}) - set(DESCRIPTIONS))
@@ -85,6 +88,10 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         self.service = service
         self.limit = limit
         """Default maximum number of entities returned when the model omits a limit."""
+        self.min_tier = min_tier
+        """Optional minimum medallion authority tier visible through these read tools."""
+        self.active_only = active_only
+        """If ``True``, excludes expired, revoked, and superseded records at read time."""
         texts = {**DESCRIPTIONS, **(descriptions or {})}
         if include_types:
             self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
@@ -92,6 +99,20 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         self.add_function(self.find, takes_ctx=True, name=f"{prefix}find", description=texts["find"])
         self.add_function(self.search, takes_ctx=True, name=f"{prefix}search", description=texts["search"])
         self.add_function(self.neighbours, takes_ctx=True, name=f"{prefix}neighbours", description=texts["neighbours"])
+
+    async def _visible(self, kb: Knowledge, entity: Entity) -> bool:
+        if self.min_tier is None and not self.active_only:
+            return True
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if self.active_only else None
+        try:
+            ver = await kb.at(entity.type, entity.id, valid_at=now_iso)
+        except NotFoundError:
+            return False
+        if self.active_only and ver.status != "active":
+            return False
+        if self.min_tier is not None and TIER_RANK[ver.tier] > TIER_RANK[self.min_tier]:
+            return False
+        return True
 
     # -- caller identity and error handling --------------------------------------------
 
@@ -129,8 +150,14 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         readable = [one for one in ontology.entity_types if scopes.allows(READ, one.label)]
         labels = {one.label for one in readable}
         used = {described.type for one in readable for described in one.properties}
+        def _clean(d: dict[str, Any]) -> dict[str, Any]:
+            out = {k: v for k, v in d.items() if k != "extensions" or v}
+            if "properties" in out:
+                out["properties"] = [{k: v for k, v in p.items() if k != "extensions" or v} for p in out["properties"]]
+            return out
+
         return {
-            "types": [one.model_dump(exclude_none=True) for one in readable],
+            "types": [_clean(one.model_dump(exclude_none=True)) for one in readable],
             "relationships": [one.model_dump(exclude_none=True) for one in ontology.relationships if one.source in labels and one.target in labels],
             "enumerations": {name: [value.model_dump(exclude_none=True) for value in values] for name, values in ontology.enumerations.items() if name in used},
         }
@@ -144,7 +171,11 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         return await self.run_read(self._get(ctx, type, id))
 
     async def _get(self, ctx: RunContext[TurnContext], type: str, id: str) -> dict[str, Any]:
-        return (await (await self.scoped_knowledge(ctx)).get(type, id)).model_dump()
+        kb = await self.scoped_knowledge(ctx)
+        entity = await kb.get(type, id)
+        if not await self._visible(kb, entity):
+            raise NotFoundError(f"there is no visible {type} '{id}'")
+        return entity.model_dump()
 
     async def find(
         self,
@@ -182,13 +213,16 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
             else:
                 target_id = ""
             if target_id:
+                kb = await self.scoped_knowledge(ctx)
                 try:
-                    entity = await (await self.scoped_knowledge(ctx)).get(type, target_id)
-                    return [entity.model_dump()]
+                    entity = await kb.get(type, target_id)
+                    return [entity.model_dump()] if await self._visible(kb, entity) else []
                 except NotFoundError:
                     return []
+        kb = await self.scoped_knowledge(ctx)
         parsed = parse_query_params({"limit": str(self.limit), **q})
-        return [one.model_dump() for one in await (await self.scoped_knowledge(ctx)).find(type, parsed)]
+        found = await kb.find(type, parsed)
+        return [one.model_dump() for one in found if await self._visible(kb, one)]
 
     async def search(self, ctx: RunContext[TurnContext], text: str, type: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
         """
@@ -200,7 +234,9 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         return await self.run_read(self._search(ctx, text, type, limit))
 
     async def _search(self, ctx: RunContext[TurnContext], text: str, type: str | None, limit: int) -> list[dict[str, Any]]:
-        return [one.model_dump() for one in await (await self.scoped_knowledge(ctx)).search(text, type=type, limit=limit)]
+        kb = await self.scoped_knowledge(ctx)
+        hits = await kb.search(text, type=type, limit=limit)
+        return [one.model_dump() for one in hits if await self._visible(kb, one.entity)]
 
     async def neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool = False) -> list[dict[str, Any]]:
         """
@@ -213,5 +249,6 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         return await self.run_read(self._neighbours(ctx, type, id, relationship, incoming))
 
     async def _neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool) -> list[dict[str, Any]]:
-        found = await (await self.scoped_knowledge(ctx)).neighbours(Ref(type=type, id=id), relationship, incoming=incoming)
-        return [one.model_dump() for one in found]
+        kb = await self.scoped_knowledge(ctx)
+        found = await kb.neighbours(Ref(type=type, id=id), relationship, incoming=incoming)
+        return [one.model_dump() for one in found if await self._visible(kb, one)]

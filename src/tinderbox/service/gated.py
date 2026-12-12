@@ -24,16 +24,19 @@ from tinderbox.knowledge import (
     Delete,
     Entity,
     EntityVersion,
+    Grounding,
     Join,
     Knowledge,
     Link,
     Merge,
+    NotFoundError,
     ParsedQuery,
     Part,
     Patch,
     Put,
     RecordStatus,
     Ref,
+    SchemaViolationError,
     SearchHit,
 )
 
@@ -42,12 +45,17 @@ MARKS = "knowledge.marks"
 `knowledge.marks:write`). Because it is dot-qualified, `*` grants do not cover
 it (see `tinderbox.gate.Scope.allows`)."""
 
-GOLD = "knowledge.gold"
-"""Owned noun guarding Gold medallion promotion (`knowledge.gold:write`).
+SILVER = "knowledge.silver"
+"""Owned noun guarding Silver medallion promotion and revocation (`knowledge.silver:write`).
 Because it is dot-qualified, wildcard grants such as `*:write` never confer
-Gold promotion authority."""
+Silver promotion authority."""
 
-__all__ = ["GOLD", "GatedKnowledge", "MARKS", "PermissionDeniedError"]
+GOLD = "knowledge.gold"
+"""Owned noun guarding Gold medallion promotion, mutation, and revocation (`knowledge.gold:write`).
+Because it is dot-qualified, wildcard grants such as `*:write` never confer
+Gold authority."""
+
+__all__ = ["GOLD", "GatedKnowledge", "MARKS", "PermissionDeniedError", "SILVER"]
 
 
 class GatedKnowledge:
@@ -130,15 +138,49 @@ class GatedKnowledge:
 
     # -- writes ------------------------------------------------------------------------
 
+    def _require_tier(self, tier: AuthorityTier) -> None:
+        if tier == "gold":
+            self.require(WRITE, GOLD)
+        elif tier == "silver":
+            if not self.scopes.allows(WRITE, GOLD):
+                self.require(WRITE, SILVER)
+
+    async def _existing_tier(self, type: str, id: str) -> AuthorityTier | None:
+        try:
+            current = await self.knowledge.at(type, id)
+        except (NotFoundError, SchemaViolationError):
+            return None
+        return current.tier
+
+    def _target_id(self, change: Put | Patch | Merge | Delete) -> str | None:
+        if isinstance(change, (Patch, Delete)):
+            return change.id
+        try:
+            identity = self.ontology.entity_type(change.type).identity.name
+        except SchemaViolationError:
+            return None
+        raw = change.properties.get(identity)
+        return None if raw is None else str(raw)
+
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None:
         """Atomically authorize and apply `changes` (and optional `mark`).
 
         Every change and mark is checked up front; if any check fails,
         `PermissionDeniedError` is raised before any mutation runs. Writing
-        `mark` requires `knowledge.marks:write`.
+        `mark` requires `knowledge.marks:write`. Modifying or deleting existing
+        Gold entities requires `knowledge.gold:write`.
         """
         for change in changes:
             self.authorize_change(change)
+        for change in changes:
+            if isinstance(change, (Put, Patch, Merge, Delete)):
+                eid = self._target_id(change)
+                if eid is not None:
+                    existing_tier = await self._existing_tier(change.type, eid)
+                    if existing_tier == "gold":
+                        self.require(WRITE, GOLD)
+                    elif existing_tier == "silver" and isinstance(change, Delete):
+                        self._require_tier("silver")
         if mark is not None:
             self.require(WRITE, MARKS)
         await self.knowledge.apply(changes, mark=mark)
@@ -152,15 +194,27 @@ class GatedKnowledge:
         """Verify the scopes required by `change`.
 
         Entity mutations (`Put`, `Patch`, `Merge`, `Delete`) require `write` on
-        `change.type`. Link mutations (`Join`, `Part`) belong to their source
-        and require `write` on `change.source.type` plus `read` on
+        `change.type`, plus `knowledge.silver:write` or `knowledge.gold:write`
+        when targeting those tiers. Link mutations (`Join`, `Part`) belong to
+        their source and require `write` on `change.source.type` plus `read` on
         `change.target.type`.
 
         Raises:
             PermissionDeniedError: If any required scope is missing.
             TypeError: If `change` is not a recognized change type.
         """
-        if isinstance(change, (Put, Patch, Merge, Delete)):
+        if isinstance(change, (Put, Patch, Merge)):
+            self.require(WRITE, change.type)
+            if change.tier in ("silver", "gold"):
+                self._require_tier(change.tier)
+            elif change.tier is None and isinstance(change, (Put, Merge)):
+                try:
+                    default_tier = self.ontology.entity_type(change.type).default_tier
+                except SchemaViolationError:
+                    default_tier = "bronze"
+                if default_tier in ("silver", "gold"):
+                    self._require_tier(default_tier)
+        elif isinstance(change, Delete):
             self.require(WRITE, change.type)
         elif isinstance(change, (Join, Part)):  # pyright: ignore[reportUnnecessaryIsInstance]
             self.require(WRITE, change.source.type)
@@ -170,7 +224,11 @@ class GatedKnowledge:
 
     async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
         """Write an entity (requires `write` on `type`) and return it."""
-        self.require(WRITE, type)
+        change = Put(type=type, properties=dict(properties))
+        self.authorize_change(change)
+        eid = self._target_id(change)
+        if eid is not None and await self._existing_tier(type, eid) == "gold":
+            self.require(WRITE, GOLD)
         return await self.knowledge.put(type, properties)
 
     async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
@@ -179,12 +237,17 @@ class GatedKnowledge:
         Because the full entity is returned, write-only callers must submit a
         `Patch` via `apply` instead.
         """
-        self.require(WRITE, type)
         self.require(READ, type)
+        self.authorize_change(Patch(type=type, id=id, properties=dict(properties)))
+        if await self._existing_tier(type, id) == "gold":
+            self.require(WRITE, GOLD)
         return await self.knowledge.patch(type, id, properties)
 
     async def delete(self, type: str, id: str) -> None:
         self.require(WRITE, type)
+        existing_tier = await self._existing_tier(type, id)
+        if existing_tier in ("gold", "silver"):
+            self._require_tier(existing_tier)
         await self.knowledge.delete(type, id)
 
     async def link(self, source: Ref, type: str, target: Ref) -> None:
@@ -231,6 +294,29 @@ class GatedKnowledge:
             offset=offset,
         )
 
+    async def history_since(
+        self,
+        after_seq: int = 0,
+        *,
+        types: Sequence[str] | None = None,
+        tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        limit: int = 100,
+    ) -> list[EntityVersion]:
+        if types is not None:
+            for label in types:
+                self.require(READ, label)
+            eff_types: Sequence[str] = types
+        else:
+            eff_types = self.readable()
+        return await self.knowledge.history_since(
+            after_seq,
+            types=eff_types,
+            tier=tier,
+            status=status,
+            limit=limit,
+        )
+
     async def promote(
         self,
         type: str,
@@ -238,17 +324,22 @@ class GatedKnowledge:
         *,
         tier: AuthorityTier,
         actor: str,
-        grounding: str | None = None,
+        grounding: Grounding | str | None = None,
         valid_to: str | None = None,
         ttl: timedelta | None = DEFAULT_SILVER_TTL,
         allow_gold: bool = False,
     ) -> EntityVersion:
         self.require(WRITE, type)
         self.require(READ, type)
+        existing_tier = await self._existing_tier(type, id)
+        if existing_tier == "gold":
+            self.require(WRITE, GOLD)
         gold_allowed = False
         if tier == "gold":
             self.require(WRITE, GOLD)
             gold_allowed = True
+        elif tier == "silver":
+            self._require_tier("silver")
         return await self.knowledge.promote(
             type,
             id,
@@ -257,7 +348,7 @@ class GatedKnowledge:
             grounding=grounding,
             valid_to=valid_to,
             ttl=ttl,
-            allow_gold=gold_allowed or allow_gold,
+            allow_gold=gold_allowed,
         )
 
     async def revoke(
@@ -272,6 +363,9 @@ class GatedKnowledge:
     ) -> EntityVersion:
         self.require(WRITE, type)
         self.require(READ, type)
+        existing_tier = await self._existing_tier(type, id)
+        if existing_tier in ("gold", "silver"):
+            self._require_tier(existing_tier)
         return await self.knowledge.revoke(
             type,
             id,

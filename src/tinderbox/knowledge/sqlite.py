@@ -24,18 +24,18 @@ from typing import Any, Self
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import AuthorityTier, EntityVersion, Link, RecordStatus, Ref
+from tinderbox.knowledge.model import AuthorityTier, EntityVersion, Link, RecordStatus, Ref, decode_grounding
 from tinderbox.knowledge.selection import Condition, Group, Selection
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Write
 
 APPLICATION_ID = 0x544B4E57
 """SQLite ``application_id`` magic number marking a Tinderbox knowledge store (``"TKNW"``)."""
 
-FORM = 4
-"""Database schema version stored in ``PRAGMA user_version``; ``open`` auto-upgrades form 3 and rejects others."""
+FORM = 5
+"""Database schema version stored in ``PRAGMA user_version``; ``open`` auto-upgrades forms 3 and 4 and rejects others."""
 
-_HISTORY_TABLES = (
-    """CREATE TABLE entity_history (
+_VERSION_TABLES = (
+    """CREATE TABLE entity_versions (
            seq INTEGER PRIMARY KEY,
            type TEXT NOT NULL,
            id TEXT NOT NULL,
@@ -50,9 +50,9 @@ _HISTORY_TABLES = (
            superseded_at TEXT,
            authored_by TEXT,
            grounding TEXT)""",
-    "CREATE INDEX entity_history_ref ON entity_history (type, id, version)",
-    "CREATE INDEX entity_history_tx ON entity_history (type, id, recorded_at, superseded_at)",
-    "CREATE INDEX entity_history_tier ON entity_history (type, tier, status)",
+    "CREATE INDEX entity_versions_ref ON entity_versions (type, id, version)",
+    "CREATE INDEX entity_versions_tx ON entity_versions (type, id, recorded_at, superseded_at)",
+    "CREATE INDEX entity_versions_tier ON entity_versions (type, tier, status)",
 )
 
 _TABLES = (
@@ -71,7 +71,7 @@ _TABLES = (
     "CREATE TABLE ontology (one INTEGER PRIMARY KEY CHECK (one = 1), document TEXT NOT NULL)",
     "CREATE TABLE marks (name TEXT PRIMARY KEY, document TEXT NOT NULL) WITHOUT ROWID",
     "CREATE VIRTUAL TABLE search USING fts5 (type UNINDEXED, id UNINDEXED, name UNINDEXED, body, tokenize = 'trigram case_sensitive 1')",
-    *_HISTORY_TABLES,
+    *_VERSION_TABLES,
 )
 
 _TIERS_AT_LEAST: dict[str, tuple[str, ...]] = {
@@ -169,19 +169,21 @@ class SqliteStore:
         except sqlite3.DatabaseError as error:
             connection.close()
             raise InvalidStoreError(f"{file_path} is not a database: {error}") from error
-        if application != APPLICATION_ID or form not in (3, FORM):
+        if application != APPLICATION_ID or form not in (3, 4, FORM):
             connection.close()
             raise InvalidStoreError(f"{file_path} is not a knowledge store of form {FORM}")
         if form == 3:
-            cls._upgrade_3_to_4(connection)
+            cls._upgrade_3_to_5(connection)
+        elif form == 4:
+            cls._upgrade_4_to_5(connection)
         return cls(connection)
 
     @staticmethod
-    def _upgrade_3_to_4(connection: sqlite3.Connection) -> None:
-        """Upgrade a form-3 store in place by adding ``entity_history`` and backfilling v1 rows."""
+    def _upgrade_3_to_5(connection: sqlite3.Connection) -> None:
+        """Upgrade a form-3 store in place by adding ``entity_versions`` and backfilling v1 rows."""
         now = _iso_utc()
         with connection:
-            for statement in _HISTORY_TABLES:
+            for statement in _VERSION_TABLES:
                 connection.execute(statement)
             refs = list(connection.execute("SELECT type, id FROM entities ORDER BY type, id"))
             for etype, eid in refs:
@@ -196,11 +198,23 @@ class SqliteStore:
                 authored_by = str(props["authored_by"]) if isinstance(props.get("authored_by"), str) else None
                 grounding = str(props["grounding"]) if isinstance(props.get("grounding"), str) else None
                 connection.execute(
-                    """INSERT INTO entity_history
+                    """INSERT INTO entity_versions
                        (type, id, version, op, properties, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
                        VALUES (?, ?, 1, 'put', ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
                     (etype, eid, json.dumps(props, ensure_ascii=False), tier, status, vfrom or now, vto, now, authored_by, grounding),
                 )
+            connection.execute(f"PRAGMA user_version = {FORM}")
+
+    @staticmethod
+    def _upgrade_4_to_5(connection: sqlite3.Connection) -> None:
+        """Upgrade a form-4 store in place by renaming ``entity_history`` to ``entity_versions``."""
+        with connection:
+            connection.execute("DROP INDEX IF EXISTS entity_history_ref")
+            connection.execute("DROP INDEX IF EXISTS entity_history_tx")
+            connection.execute("DROP INDEX IF EXISTS entity_history_tier")
+            connection.execute("ALTER TABLE entity_history RENAME TO entity_versions")
+            for statement in _VERSION_TABLES[1:]:
+                connection.execute(statement)
             connection.execute(f"PRAGMA user_version = {FORM}")
 
     @staticmethod
@@ -272,7 +286,7 @@ class SqliteStore:
 
         prev = connection.execute(
             """SELECT version, tier, status, valid_from, valid_to, recorded_at, authored_by, grounding
-               FROM entity_history WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
+               FROM entity_versions WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
             key,
         ).fetchone()
         prev_ver = int(prev[0]) if prev is not None else 0
@@ -287,33 +301,26 @@ class SqliteStore:
         props = {name: cell.value for name, cell in write.cells.items()}
         rec_at = _bump_timestamp(_norm_iso_utc(write.recorded_at) or _iso_utc(), prev_rec)
 
-        prop_tier = props.get("tier") if props.get("tier") in ("bronze", "silver", "gold") else None
-        prop_status = props.get("status") if props.get("status") in ("active", "superseded", "revoked", "expired") else None
-        prop_vfrom = _norm_iso_utc(props.get("valid_from")) if isinstance(props.get("valid_from"), str) else None
-        prop_vto = _norm_iso_utc(props.get("valid_to")) if isinstance(props.get("valid_to"), str) else None
-        prop_author = str(props["authored_by"]) if isinstance(props.get("authored_by"), str) else None
-        prop_ground = str(props["grounding"]) if isinstance(props.get("grounding"), str) else None
-
-        tier = write.tier or prop_tier or prev_tier
-        status = write.status or prop_status or (prev_status if prev is not None and prev_status == "active" else "active")
-        valid_from = _norm_iso_utc(write.valid_from) or prop_vfrom or prev_vfrom or rec_at
+        # System medallion & bi-temporal columns are strictly owned by SetEntity / entity_versions,
+        # completely isolated from domain properties in `attributes`.
+        tier = write.tier or prev_tier
+        status = write.status or (prev_status if prev is not None and prev_status == "active" else "active")
+        valid_from = _norm_iso_utc(write.valid_from) or prev_vfrom or rec_at
         if write.clear_valid_to:
             valid_to = None
         elif write.valid_to is not None:
             valid_to = _norm_iso_utc(write.valid_to)
-        elif prop_vto is not None:
-            valid_to = prop_vto
         else:
             valid_to = prev_vto
-        authored_by = write.authored_by if write.authored_by is not None else (prop_author if prop_author is not None else prev_author)
-        grounding = write.grounding if write.grounding is not None else (prop_ground if prop_ground is not None else prev_ground)
+        authored_by = write.authored_by if write.authored_by is not None else prev_author
+        grounding = write.grounding if write.grounding is not None else prev_ground
 
         connection.execute(
-            "UPDATE entity_history SET superseded_at = ? WHERE type = ? AND id = ? AND superseded_at IS NULL",
+            "UPDATE entity_versions SET superseded_at = ? WHERE type = ? AND id = ? AND superseded_at IS NULL",
             (rec_at, *key),
         )
         connection.execute(
-            """INSERT INTO entity_history
+            """INSERT INTO entity_versions
                (type, id, version, op, properties, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
             (
@@ -340,17 +347,17 @@ class SqliteStore:
 
         prev = connection.execute(
             """SELECT version, tier, valid_from, recorded_at, authored_by, grounding
-               FROM entity_history WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
+               FROM entity_versions WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
             key,
         ).fetchone()
         if prev is not None:
             rec_at = _bump_timestamp(_norm_iso_utc(write.recorded_at) or _iso_utc(), prev[3])
             connection.execute(
-                "UPDATE entity_history SET superseded_at = ? WHERE type = ? AND id = ? AND superseded_at IS NULL",
+                "UPDATE entity_versions SET superseded_at = ? WHERE type = ? AND id = ? AND superseded_at IS NULL",
                 (rec_at, *key),
             )
             connection.execute(
-                """INSERT INTO entity_history
+                """INSERT INTO entity_versions
                    (type, id, version, op, properties, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
                    VALUES (?, ?, ?, 'delete', NULL, ?, 'revoked', ?, ?, ?, NULL, ?, ?)""",
                 (*key, int(prev[0]) + 1, prev[1], prev[2], rec_at, rec_at, write.authored_by or prev[4], prev[5]),
@@ -459,32 +466,36 @@ class SqliteStore:
 
     # -- bi-temporal & medallion history reads -----------------------------------------
 
+    _VERSION_COLS = (
+        "seq, type, id, version, op, properties, tier, status, valid_from, valid_to,"
+        " recorded_at, superseded_at, authored_by, grounding"
+    )
+
     @staticmethod
     def _row_to_version(row: tuple[Any, ...]) -> EntityVersion:
+        summary, detail = decode_grounding(row[13])
         return EntityVersion(
-            type=row[0],
-            id=row[1],
-            version=int(row[2]),
-            op=row[3],
-            properties=None if row[4] is None else json.loads(row[4]),
-            tier=row[5],
-            status=row[6],
-            valid_from=row[7],
-            valid_to=row[8],
-            recorded_at=row[9],
-            superseded_at=row[10],
-            authored_by=row[11],
-            grounding=row[12],
+            seq=int(row[0]),
+            type=row[1],
+            id=row[2],
+            version=int(row[3]),
+            op=row[4],
+            properties=None if row[5] is None else json.loads(row[5]),
+            tier=row[6],
+            status=row[7],
+            valid_from=row[8],
+            valid_to=row[9],
+            recorded_at=row[10],
+            superseded_at=row[11],
+            authored_by=row[12],
+            grounding=summary,
+            grounding_detail=detail,
         )
 
     def history(self, ref: Ref) -> list[EntityVersion]:
         with self._lock:
             rows = self._connection.execute(
-                """SELECT type, id, version, op, properties, tier, status, valid_from, valid_to,
-                          recorded_at, superseded_at, authored_by, grounding
-                   FROM entity_history
-                   WHERE type = ? AND id = ?
-                   ORDER BY version ASC""",
+                f"SELECT {self._VERSION_COLS} FROM entity_versions WHERE type = ? AND id = ? ORDER BY version ASC",
                 (ref.type, ref.id),
             )
             return [self._row_to_version(row) for row in rows]
@@ -492,11 +503,7 @@ class SqliteStore:
     def version_at(self, ref: Ref, *, valid_at: str | None = None, recorded_at: str | None = None) -> EntityVersion | None:
         tx = _norm_iso_utc(recorded_at)
         vt = _norm_iso_utc(valid_at)
-        sql = (
-            "SELECT type, id, version, op, properties, tier, status, valid_from, valid_to,"
-            " recorded_at, superseded_at, authored_by, grounding"
-            " FROM entity_history WHERE type = ? AND id = ?"
-        )
+        sql = f"SELECT {self._VERSION_COLS} FROM entity_versions WHERE type = ? AND id = ?"
         args: list[Any] = [ref.type, ref.id]
         if tx is not None:
             sql += " AND recorded_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)"
@@ -525,11 +532,7 @@ class SqliteStore:
     ) -> list[EntityVersion]:
         tx = _norm_iso_utc(recorded_at)
         vt = _norm_iso_utc(valid_at)
-        sql = (
-            "SELECT type, id, version, op, properties, tier, status, valid_from, valid_to,"
-            " recorded_at, superseded_at, authored_by, grounding"
-            " FROM entity_history WHERE type = ?"
-        )
+        sql = f"SELECT {self._VERSION_COLS} FROM entity_versions WHERE type = ?"
         args: list[Any] = [type]
         if tx is not None:
             sql += " AND recorded_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)"
@@ -553,6 +556,35 @@ class SqliteStore:
             sql += " AND op != 'delete'"
         sql += " ORDER BY CASE tier WHEN 'gold' THEN 0 WHEN 'silver' THEN 1 ELSE 2 END, id ASC LIMIT ? OFFSET ?"
         args.extend([limit, offset])
+        with self._lock:
+            rows = self._connection.execute(sql, args)
+            return [self._row_to_version(row) for row in rows]
+
+    def history_since(
+        self,
+        after_seq: int = 0,
+        *,
+        types: Sequence[str] | None = None,
+        tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        limit: int = 100,
+    ) -> list[EntityVersion]:
+        sql = f"SELECT {self._VERSION_COLS} FROM entity_versions WHERE seq > ? AND op != 'delete'"
+        args: list[Any] = [after_seq]
+        if types is not None:
+            type_list = list(types)
+            if not type_list:
+                return []
+            sql += f" AND type IN ({', '.join('?' for _ in type_list)})"
+            args.extend(type_list)
+        if tier is not None:
+            sql += " AND tier = ?"
+            args.append(tier)
+        if status is not None:
+            sql += " AND status = ?"
+            args.append(status)
+        sql += " ORDER BY seq ASC LIMIT ?"
+        args.append(limit)
         with self._lock:
             rows = self._connection.execute(sql, args)
             return [self._row_to_version(row) for row in rows]

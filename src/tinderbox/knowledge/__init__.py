@@ -35,6 +35,7 @@ from tinderbox.knowledge.model import (
     Delete,
     Entity,
     EntityVersion,
+    Grounding,
     Join,
     Link,
     Merge,
@@ -45,8 +46,20 @@ from tinderbox.knowledge.model import (
     RecordStatus,
     Ref,
     SearchHit,
+    decode_grounding,
+    encode_grounding,
 )
-from tinderbox.knowledge.ontology import Cell, EntityType, EnumValue, Ontology, Property, Relationship, SchemaViolationError
+from tinderbox.knowledge.ontology import (
+    Cell,
+    EntityType,
+    EnumValue,
+    Ontology,
+    Property,
+    Relationship,
+    SchemaViolationError,
+    TinderboxExtension,
+    parse_duration,
+)
 from tinderbox.knowledge.query import ParsedQuery, QueryParseError, QueryValidationError, parse_query_params
 from tinderbox.knowledge.selection import Condition, Group, Order, Selection, compile_query
 from tinderbox.knowledge.sqlite import InvalidStoreError, SqliteStore
@@ -54,7 +67,7 @@ from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, 
 
 __all__ = [
     "AddLink", "AuthorityError", "AuthorityTier", "Candidate", "Cell", "Change", "Condition", "DEFAULT_SILVER_TTL", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EntityVersion", "EnumValue",
-    "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
-    "QueryParseError", "QueryValidationError", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "Write",
-    "compile_query", "fold", "parse_query_params", "trigrams",
+    "Grounding", "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
+    "QueryParseError", "QueryValidationError", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "TinderboxExtension", "Write",
+    "compile_query", "decode_grounding", "encode_grounding", "fold", "parse_duration", "parse_query_params", "trigrams",
 ]

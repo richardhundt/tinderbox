@@ -36,10 +36,10 @@ from tinderbox.bridge.bridge import MARK, Bridge
 from tinderbox.bridge.facts import EntityFact, Facts
 from tinderbox.gate import READ, WRITE
 from firebox import Context, Plugin, PluginConfig
-from tinderbox.knowledge import Knowledge
+from tinderbox.knowledge import AuthorityTier, Knowledge
 from tinderbox.log import Log
 from tinderbox.runtime import Runtime
-from tinderbox.service import MARKS, GatedKnowledge, KnowledgeService
+from tinderbox.service import GOLD, MARKS, SILVER, GatedKnowledge, KnowledgeService
 
 
 class GatedBridge(Bridge):
@@ -50,7 +50,7 @@ class GatedBridge(Bridge):
     """
 
     def __init__(self, log: Log, service: KnowledgeService, role: str, protocols: list[Protocol], facts: Facts, **more: Any) -> None:
-        super().__init__(log, service.knowledge, protocols, facts, **more)
+        super().__init__(log, service.knowledge, protocols, facts, actor=more.pop("actor", role), **more)
         self.service = service
         self.role = role
 
@@ -61,7 +61,9 @@ class GatedBridge(Bridge):
         """Validate facts against protocols/ontology and verify all required role scopes.
 
         Checks ``knowledge.marks:read``, ``knowledge.marks:write``, write access on
-        every mutated entity type, and read access on link target types.
+        every mutated entity type, read access on link target types, and
+        ``knowledge.silver:write`` / ``knowledge.gold:write`` for any fact resolving
+        to Silver or Gold.
 
         Raises:
             InvalidFactsError: If the facts do not match the protocols or ontology.
@@ -71,11 +73,17 @@ class GatedBridge(Bridge):
         view = GatedKnowledge(self.service.knowledge, await self.service.scopes(self.role))
         view.require(READ, MARKS)
         view.require(WRITE, MARKS)
+        ontology = self.service.knowledge.ontology
         for by_message in self.facts.by_protocol.values():
             for facts in by_message.values():
                 for fact in facts:
                     if isinstance(fact, EntityFact):
                         view.require(WRITE, fact.entity)
+                        tier = self.facts.resolved_tier(fact, ontology, default_tier=self.default_tier)
+                        if tier == "gold":
+                            view.require(WRITE, GOLD)
+                        elif tier == "silver" and not view.scopes.allows(WRITE, GOLD):
+                            view.require(WRITE, SILVER)
                     else:
                         (source, _), (target, _) = fact.ends()
                         view.require(WRITE, source)
@@ -91,6 +99,8 @@ class BridgeConfig(PluginConfig):
     """Message-to-fact declarations keyed by protocol name and message name (``tinderbox.bridge.Facts``)."""
     mark: str = MARK
     """Mark name storing the bridge's log position in the knowledge base."""
+    default_tier: AuthorityTier | None = None
+    """Optional global medallion tier override for all facts projected by this bridge (e.g. ``gold`` or ``silver``)."""
 
 
 class BridgePlugin(Plugin[BridgeConfig]):
@@ -118,4 +128,12 @@ class BridgePlugin(Plugin[BridgeConfig]):
 
     def bridge(self, log: Log, service: KnowledgeService, protocols: list[Protocol]) -> Bridge:
         """Construct the ``Bridge`` instance for this deployment."""
-        return GatedBridge(log, service, self.config.role, protocols, Facts.from_mapping(self.config.facts), name=self.config.mark)
+        return GatedBridge(
+            log,
+            service,
+            self.config.role,
+            protocols,
+            Facts.from_mapping(self.config.facts),
+            name=self.config.mark,
+            default_tier=self.config.default_tier,
+        )

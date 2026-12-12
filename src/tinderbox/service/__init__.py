@@ -25,8 +25,8 @@ for rules, design choices, and limits.
 """
 
 from tinderbox.service.admin import GRANTS, ONTOLOGY, OWNED, PRINCIPALS, Administration, GatedAdministration, nouns
-from tinderbox.service.gated import MARKS, GatedKnowledge, PermissionDeniedError
+from tinderbox.service.gated import GOLD, MARKS, SILVER, GatedKnowledge, PermissionDeniedError
 from tinderbox.service.plugin import KnowledgeServer, KnowledgeServerConfig
 from tinderbox.service.service import KnowledgeService, RoleRemovedError
 
-__all__ = ["Administration", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "OWNED", "PRINCIPALS", "PermissionDeniedError", "RoleRemovedError", "nouns"]
+__all__ = ["Administration", "GOLD", "GRANTS", "GatedAdministration", "GatedKnowledge", "KnowledgeServer", "KnowledgeServerConfig", "KnowledgeService", "MARKS", "ONTOLOGY", "OWNED", "PRINCIPALS", "PermissionDeniedError", "RoleRemovedError", "SILVER", "nouns"]

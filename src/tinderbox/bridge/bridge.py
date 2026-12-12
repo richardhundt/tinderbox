@@ -37,7 +37,7 @@ from pydantic import JsonValue
 
 from tinderbox.bridge.facts import Facts
 from tinderbox.host import FORM, PROTOCOL_FORM, SENT
-from tinderbox.knowledge import Change, Knowledge, Ontology
+from tinderbox.knowledge import AuthorityTier, Change, Knowledge, Ontology
 from tinderbox.log import Entry, Log
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,19 @@ class Bridge:
         on_set_aside: Handle notification or logging when an entry is set aside.
     """
 
-    def __init__(self, log: Log, knowledge: Knowledge, protocols: Iterable[Protocol], facts: Facts, *, name: str = MARK, idle: float = IDLE, batch: int = 100) -> None:
+    def __init__(
+        self,
+        log: Log,
+        knowledge: Knowledge,
+        protocols: Iterable[Protocol],
+        facts: Facts,
+        *,
+        name: str = MARK,
+        idle: float = IDLE,
+        batch: int = 100,
+        default_tier: AuthorityTier | None = None,
+        actor: str | None = None,
+    ) -> None:
         self.log = log
         self.knowledge = knowledge
         self.protocols = list(protocols)
@@ -140,6 +152,8 @@ class Bridge:
         self.name = name
         self.idle = idle
         self.batch = batch
+        self.default_tier = default_tier
+        self.actor = actor
         self._names = {protocol.content_hash: protocol.name for protocol in self.protocols}
         self._known_protocol_names = {protocol.name for protocol in self.protocols}
         self._position: Position | None = None
@@ -176,7 +190,14 @@ class Bridge:
         if protocol is None:
             return []
         values = {**message.get("keys", {}), **message.get("in", {}), **message.get("out", {})}
-        return self.facts.changes(protocol, message["message"], values, ontology)
+        return self.facts.changes(
+            protocol,
+            message["message"],
+            values,
+            ontology,
+            default_tier=self.default_tier,
+            actor=self.actor,
+        )
 
     def on_set_aside(self, entry: Entry, error: Exception) -> None:
         """Handle a rejected entry that has been set aside.

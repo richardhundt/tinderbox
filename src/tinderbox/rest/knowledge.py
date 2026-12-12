@@ -20,6 +20,7 @@ from tinderbox.knowledge import (
     Change,
     Entity,
     EntityVersion,
+    Grounding,
     Link,
     Ontology,
     RecordStatus,
@@ -135,7 +136,7 @@ class PromoteBody(BaseModel):
     """Request body for ``POST /medallion/{type}/{id}/promote``."""
 
     target_tier: AuthorityTier
-    grounding: str | None = None
+    grounding: Grounding | str | None = None
     ttl_days: int | None = Field(default=30, ge=1, le=3650)
     valid_to: str | None = None
 

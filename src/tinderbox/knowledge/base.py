@@ -29,6 +29,7 @@ from tinderbox.knowledge.model import (
     Delete,
     Entity,
     EntityVersion,
+    Grounding,
     Join,
     Link,
     Merge,
@@ -39,6 +40,7 @@ from tinderbox.knowledge.model import (
     RecordStatus,
     Ref,
     SearchHit,
+    encode_grounding,
 )
 from tinderbox.knowledge.ontology import Ontology, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery
@@ -128,6 +130,16 @@ class Knowledge(Protocol):
         offset: int = 0,
     ) -> list[EntityVersion]: ...
 
+    async def history_since(
+        self,
+        after_seq: int = 0,
+        *,
+        types: Sequence[str] | None = None,
+        tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        limit: int = 100,
+    ) -> list[EntityVersion]: ...
+
     async def promote(
         self,
         type: str,
@@ -135,7 +147,7 @@ class Knowledge(Protocol):
         *,
         tier: AuthorityTier,
         actor: str,
-        grounding: str | None = None,
+        grounding: Grounding | str | None = None,
         valid_to: str | None = None,
         ttl: timedelta | None = DEFAULT_SILVER_TTL,
         allow_gold: bool = False,
@@ -232,7 +244,12 @@ class KnowledgeBase:
         Raises:
             OntologyMigrationError: If any entity or link does not conform to *ontology*.
         """
-        same = {one.label for one in ontology.entity_types if one in self.ontology.entity_types} if ontology.enumerations == self.ontology.enumerations else set()
+        prev_semantic = {one.label: one.without_extensions() for one in self.ontology.entity_types}
+        same = (
+            {one.label for one in ontology.entity_types if prev_semantic.get(one.label) == one.without_extensions()}
+            if ontology.enumerations == self.ontology.enumerations
+            else set()
+        )
         writes: list[Write] = []
         misfits: list[str] = []
         for ref in self.store.refs():
@@ -374,9 +391,12 @@ class KnowledgeBase:
             return after[ref]
 
         writes: list[Write] = []
+        now_dt = datetime.now(timezone.utc)
         for change in changes:
             if isinstance(change, (Put, Patch, Merge)):
+                et = self.ontology.entity_type(change.type)
                 properties = dict(change.properties)
+                held: dict[str, JsonValue] | None = None
                 if isinstance(change, Patch):
                     held = now(Ref(type=change.type, id=change.id))
                     if held is None:
@@ -384,14 +404,40 @@ class KnowledgeBase:
                     properties = {name: value for name, value in {**held, **change.properties}.items() if value is not None}
                 elif isinstance(change, Merge):
                     # Merge incoming properties onto the existing entity (if any), looked up by identity.
-                    identity = self.ontology.entity_type(change.type).identity.name
+                    identity = et.identity.name
                     if identity not in properties:
                         raise SchemaViolationError(f"a merge of a {change.type} names its '{identity}'")
                     held = now(Ref(type=change.type, id=str(properties[identity])))
                     properties = {name: value for name, value in {**(held or {}), **change.properties}.items() if value is not None}
-                write = self._set(self.ontology, change.type, properties)
-                if isinstance(change, Patch) and write.ref.id != change.id:
+                else:
+                    identity = et.identity.name
+                    if identity in properties:
+                        held = now(Ref(type=change.type, id=str(properties[identity])))
+
+                is_new = held is None
+                eff_tier: AuthorityTier | None = change.tier
+                if eff_tier is None and is_new:
+                    eff_tier = et.default_tier
+                eff_valid_to: str | None = change.valid_to
+                if eff_valid_to is None and is_new:
+                    if eff_tier == "bronze" and et.bronze_ttl is not None:
+                        eff_valid_to = _iso_utc(now_dt + et.bronze_ttl)
+                    elif eff_tier == "silver" and et.silver_ttl is not None:
+                        eff_valid_to = _iso_utc(now_dt + et.silver_ttl)
+                eff_grounding = encode_grounding(change.grounding)
+
+                base_write = self._set(self.ontology, change.type, properties)
+                if isinstance(change, Patch) and base_write.ref.id != change.id:
                     raise SchemaViolationError(f"the identity of {change.type} '{change.id}' does not change")
+                write = SetEntity(
+                    ref=base_write.ref,
+                    cells=base_write.cells,
+                    texts=base_write.texts,
+                    tier=eff_tier,
+                    valid_to=eff_valid_to,
+                    authored_by=change.authored_by,
+                    grounding=eff_grounding,
+                )
                 after[write.ref] = {name: cell.value for name, cell in write.cells.items()}
                 writes.append(write)
             elif isinstance(change, Delete):
@@ -499,40 +545,28 @@ class KnowledgeBase:
             )
         )
 
-    def _sync_optional_medallion_props(
+    async def history_since(
         self,
-        type: str,
-        props: dict[str, Any],
+        after_seq: int = 0,
         *,
-        tier: AuthorityTier,
-        status: RecordStatus,
-        valid_from: str | None,
-        valid_to: str | None,
-        clear_valid_to: bool,
-        authored_by: str,
-        grounding: str | None,
-    ) -> dict[str, Any]:
-        """Mirror medallion metadata into ontology properties whenever the active ontology declares them."""
-        et = self.ontology.entity_type(type)
-        merged = dict(props)
-        updates: dict[str, Any] = {
-            "tier": tier,
-            "status": status,
-            "authored_by": authored_by,
-        }
-        if valid_from is not None:
-            updates["valid_from"] = valid_from
-        if grounding is not None:
-            updates["grounding"] = grounding
-        for key, value in updates.items():
-            if et.get_property(key) is not None:
-                merged[key] = value
-        if et.get_property("valid_to") is not None:
-            if clear_valid_to:
-                merged.pop("valid_to", None)
-            elif valid_to is not None:
-                merged["valid_to"] = valid_to
-        return merged
+        types: Sequence[str] | None = None,
+        tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        limit: int = 100,
+    ) -> list[EntityVersion]:
+        """Return ``entity_versions`` rows with ``seq > after_seq`` ordered ascending by ``seq``."""
+        if types is not None:
+            for label in types:
+                self.ontology.entity_type(label)
+        return await asyncio.to_thread(
+            lambda: self.store.history_since(
+                after_seq,
+                types=types,
+                tier=tier,
+                status=status,
+                limit=limit,
+            )
+        )
 
     async def promote(
         self,
@@ -541,17 +575,20 @@ class KnowledgeBase:
         *,
         tier: AuthorityTier,
         actor: str,
-        grounding: str | None = None,
+        grounding: Grounding | str | None = None,
         valid_to: str | None = None,
         ttl: timedelta | None = DEFAULT_SILVER_TTL,
         allow_gold: bool = False,
     ) -> EntityVersion:
         """Promote an active entity to ``silver`` or ``gold`` with structural gates.
 
-        - Promoting to ``silver`` requires non-empty empirical ``grounding``.
+        Domain ``attributes`` are never mutated; medallion tier, TTL, and
+        grounding live exclusively in ``entity_versions``.
+
+        - Promoting to ``silver`` requires non-empty empirical ``grounding`` (string or structured ``Grounding``).
         - Promoting to ``gold`` requires ``allow_gold=True`` (guarded by ``knowledge.gold:write`` in ``GatedKnowledge``).
         """
-        self.ontology.entity_type(type)
+        et = self.ontology.entity_type(type)
         ref = Ref(type=type, id=id)
 
         def _do_promote() -> EntityVersion:
@@ -563,8 +600,23 @@ class KnowledgeBase:
                 raise AuthorityError(f"cannot promote {type} '{id}' with status '{latest.status}'")
             if tier == "gold" and not allow_gold:
                 raise AuthorityError("promoting to gold requires gold authority (knowledge.gold:write)")
-            eff_grounding = (grounding or (latest.grounding if latest else None) or str(current_props.get("grounding") or "")).strip() or None
-            if tier == "silver" and not eff_grounding:
+
+            if isinstance(grounding, Grounding):
+                eff_summary: str | None = grounding.summary.strip() or None
+                encoded_grounding: str | None = encode_grounding(grounding) if eff_summary else None
+            elif isinstance(grounding, str):
+                eff_summary = grounding.strip() or None
+                encoded_grounding = eff_summary
+            else:
+                if latest is not None and latest.grounding_detail is not None:
+                    eff_summary = latest.grounding_detail.summary.strip() or None
+                    encoded_grounding = encode_grounding(latest.grounding_detail)
+                else:
+                    eff_summary = (latest.grounding if latest else None)
+                    eff_summary = eff_summary.strip() or None if isinstance(eff_summary, str) else None
+                    encoded_grounding = eff_summary
+
+            if tier == "silver" and not eff_summary:
                 raise AuthorityError("promoting to silver requires empirical grounding (commit, test, pass, or eval reference)")
 
             now_dt = datetime.now(timezone.utc)
@@ -575,21 +627,12 @@ class KnowledgeBase:
             if tier == "gold":
                 clear_vto = True
                 eff_vto = None
-            elif tier == "silver" and eff_vto is None and ttl is not None:
-                eff_vto = _iso_utc(now_dt + ttl)
+            elif tier == "silver" and eff_vto is None:
+                eff_ttl = et.silver_ttl if (ttl == DEFAULT_SILVER_TTL and et.silver_ttl is not None) else ttl
+                if eff_ttl is not None:
+                    eff_vto = _iso_utc(now_dt + eff_ttl)
 
-            synced = self._sync_optional_medallion_props(
-                type,
-                current_props,
-                tier=tier,
-                status="active",
-                valid_from=vfrom,
-                valid_to=eff_vto,
-                clear_valid_to=clear_vto,
-                authored_by=actor,
-                grounding=eff_grounding,
-            )
-            base_write = self._set(self.ontology, type, synced)
+            base_write = self._set(self.ontology, type, current_props)
             write = SetEntity(
                 ref=base_write.ref,
                 cells=base_write.cells,
@@ -601,7 +644,7 @@ class KnowledgeBase:
                 valid_to=eff_vto,
                 clear_valid_to=clear_vto,
                 authored_by=actor,
-                grounding=eff_grounding,
+                grounding=encoded_grounding,
                 recorded_at=now_iso,
             )
             self.store.apply([write])
@@ -621,7 +664,7 @@ class KnowledgeBase:
         superseded_by: str | None = None,
         valid_to: str | None = None,
     ) -> EntityVersion:
-        """Immediately revoke or supersede an entity in valid time while preserving history."""
+        """Immediately revoke or supersede an entity in valid time while preserving version history."""
         self.ontology.entity_type(type)
         ref = Ref(type=type, id=id)
 
@@ -633,29 +676,27 @@ class KnowledgeBase:
             now_iso = _iso_utc()
             eff_vto = valid_to or now_iso
             new_status: RecordStatus = "superseded" if superseded_by else "revoked"
-            prev_ground = (latest.grounding if latest is not None else None) or (
-                str(current_props["grounding"]) if isinstance(current_props.get("grounding"), str) else None
-            )
+            prev_detail = latest.grounding_detail if latest is not None else None
+            prev_summary = latest.grounding if latest is not None else None
             if reason and reason.strip():
                 note = f"retracted: {reason.strip()}"
-                eff_grounding: str | None = f"{prev_ground}; {note}" if prev_ground else note
+                eff_summary: str | None = f"{prev_summary}; {note}" if prev_summary else note
+                if prev_detail is not None:
+                    updated_detail = prev_detail.model_copy(
+                        update={
+                            "summary": eff_summary,
+                            "metadata": {**prev_detail.metadata, "retracted_reason": reason.strip()},
+                        }
+                    )
+                    eff_grounding = encode_grounding(updated_detail)
+                else:
+                    eff_grounding = eff_summary
             else:
-                eff_grounding = prev_ground
+                eff_grounding = encode_grounding(prev_detail) if prev_detail is not None else prev_summary
             tier: AuthorityTier = latest.tier if latest is not None else "bronze"
             vfrom = (latest.valid_from if latest is not None else None) or now_iso
 
-            synced = self._sync_optional_medallion_props(
-                type,
-                current_props,
-                tier=tier,
-                status=new_status,
-                valid_from=vfrom,
-                valid_to=eff_vto,
-                clear_valid_to=False,
-                authored_by=actor,
-                grounding=eff_grounding,
-            )
-            base_write = self._set(self.ontology, type, synced)
+            base_write = self._set(self.ontology, type, current_props)
             writes: list[Write] = [
                 SetEntity(
                     ref=base_write.ref,

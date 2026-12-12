@@ -173,6 +173,18 @@ class Store(Protocol):
         """Query bi-temporal entity versions of *type* filtered by medallion tier and time."""
         ...
 
+    def history_since(
+        self,
+        after_seq: int = 0,
+        *,
+        types: Sequence[str] | None = None,
+        tier: AuthorityTier | None = None,
+        status: RecordStatus | None = None,
+        limit: int = 100,
+    ) -> list[EntityVersion]:
+        """Return ``entity_versions`` rows with ``seq > after_seq`` ordered ascending by ``seq``."""
+        ...
+
     def close(self) -> None:
         """Close underlying store resources."""
         ...

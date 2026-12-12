@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 SCALARS = ("string", "integer", "float", "decimal", "boolean", "date", "datetime", "json")
 """Built-in scalar property types (all property types other than enumerations)."""
@@ -28,6 +28,87 @@ Column = Literal["text", "number"]
 """Store index column used for comparisons: ``"text"`` or ``"number"``."""
 
 _DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+_NAMESPACE = re.compile(r"^[a-z][a-z0-9_]*$")
+_SHORT_DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$", re.IGNORECASE)
+_ISO_DURATION = re.compile(
+    r"^P(?:(?P<weeks>\d+)W|(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_duration(raw: str | int | float | timedelta | None) -> timedelta | None:
+    """Parse a human shorthand (``'7d'``, ``'24h'``, ``'30m'``, ``'10s'``, ``'2w'``),
+    ISO-8601 duration (``'P7D'``, ``'PT12H'``), or positive seconds into a ``timedelta``.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, timedelta):
+        if raw.total_seconds() <= 0:
+            raise ValueError("duration must be positive")
+        return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if raw <= 0 or not math.isfinite(raw):
+            raise ValueError(f"duration must be a positive finite number of seconds, got {raw!r}")
+        return timedelta(seconds=float(raw))
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid duration {raw!r}: expected text like '7d', '24h', or 'P7D'")
+    text = raw.strip()
+    if not text:
+        return None
+    short = _SHORT_DURATION.fullmatch(text)
+    if short is not None:
+        amount = float(short.group(1))
+        unit = short.group(2).lower()
+        if amount <= 0:
+            raise ValueError(f"duration must be positive, got {raw!r}")
+        scale = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0, "w": 604800.0}[unit]
+        return timedelta(seconds=amount * scale)
+    iso = _ISO_DURATION.fullmatch(text)
+    if iso is not None and any(iso.groupdict().values()):
+        weeks = int(iso.group("weeks") or 0)
+        days = int(iso.group("days") or 0)
+        hours = int(iso.group("hours") or 0)
+        minutes = int(iso.group("minutes") or 0)
+        seconds = float(iso.group("seconds") or 0.0)
+        delta = timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
+        if delta.total_seconds() <= 0:
+            raise ValueError(f"duration must be positive, got {raw!r}")
+        return delta
+    raise ValueError(f"invalid duration {raw!r}: expected shorthand like '7d', '24h', '30m' or ISO-8601 like 'P7D'")
+
+
+class TinderboxExtension(BaseModel):
+    """Typed built-in ``extensions.tinderbox`` lifecycle configuration on an ``EntityType``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_tier: Literal["bronze", "silver", "gold"] = "bronze"
+    bronze_ttl: str | None = None
+    silver_ttl: str | None = None
+
+    @field_validator("bronze_ttl", "silver_ttl")
+    @classmethod
+    def _valid_ttl(cls, value: str | None) -> str | None:
+        if value is not None:
+            parse_duration(value)
+        return value
+
+
+def _validate_extensions(value: Any, *, validate_tinderbox_type: bool = False) -> dict[str, dict[str, JsonValue]]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("extensions must be a mapping of namespace -> object")
+    out: dict[str, dict[str, JsonValue]] = {}
+    for ns, payload in value.items():
+        if not isinstance(ns, str) or _NAMESPACE.fullmatch(ns) is None:
+            raise ValueError(f"extension namespace {ns!r} must match ^[a-z][a-z0-9_]*$")
+        if not isinstance(payload, dict):
+            raise ValueError(f"extension namespace '{ns}' must map to an object, not {type(payload).__name__}")
+        if validate_tinderbox_type and ns == "tinderbox":
+            TinderboxExtension.model_validate(payload)
+        out[ns] = payload
+    return out
 
 
 class SchemaViolationError(ValueError):
@@ -69,6 +150,7 @@ class Property(BaseModel):
         required: Whether the property must be present on every entity of this type.
         identity: Whether this property serves as the entity's unique identity.
         description: Optional human-readable description.
+        extensions: Optional namespaced application/plugin metadata (outside core schema identity).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -78,6 +160,12 @@ class Property(BaseModel):
     required: bool = False
     identity: bool = False
     description: str | None = None
+    extensions: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
+
+    @field_validator("extensions", mode="before")
+    @classmethod
+    def _check_extensions(cls, value: Any) -> dict[str, dict[str, JsonValue]]:
+        return _validate_extensions(value, validate_tinderbox_type=False)
 
 
 class EntityType(BaseModel):
@@ -88,6 +176,42 @@ class EntityType(BaseModel):
     label: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
     description: str | None = None
     properties: list[Property]
+    extensions: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
+
+    @field_validator("extensions", mode="before")
+    @classmethod
+    def _check_extensions(cls, value: Any) -> dict[str, dict[str, JsonValue]]:
+        return _validate_extensions(value, validate_tinderbox_type=True)
+
+    @property
+    def medallion(self) -> TinderboxExtension:
+        """Parsed ``extensions.tinderbox`` lifecycle configuration (with backward-compatible defaults)."""
+        raw = self.extensions.get("tinderbox")
+        return TinderboxExtension.model_validate(raw) if raw is not None else TinderboxExtension()
+
+    @property
+    def default_tier(self) -> Literal["bronze", "silver", "gold"]:
+        """Default medallion tier for newly written entities of this type."""
+        return self.medallion.default_tier
+
+    @property
+    def bronze_ttl(self) -> timedelta | None:
+        """Default valid-time TTL applied to newly written Bronze entities of this type, if configured."""
+        return parse_duration(self.medallion.bronze_ttl)
+
+    @property
+    def silver_ttl(self) -> timedelta | None:
+        """Default re-verification TTL applied when promoting entities of this type to Silver, if configured."""
+        return parse_duration(self.medallion.silver_ttl)
+
+    def without_extensions(self) -> EntityType:
+        """Return a copy stripped of ``extensions`` (used to check semantic schema equality)."""
+        return self.model_copy(
+            update={
+                "extensions": {},
+                "properties": [prop.model_copy(update={"extensions": {}}) for prop in self.properties],
+            }
+        )
 
     def get_property(self, name: str) -> Property | None:
         """Return the property named *name*, or ``None`` if undefined."""

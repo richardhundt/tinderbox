@@ -27,7 +27,7 @@ GRANTS = "gate.grants"
 PRINCIPALS = "identity.principals"
 
 OWNED: dict[str, frozenset[str]] = {
-    "knowledge": frozenset({"ontology", "marks", "gold"}),
+    "knowledge": frozenset({"ontology", "marks", "silver", "gold"}),
     "gate": frozenset({"grants"}),
     "identity": frozenset({"principals"}),
 }

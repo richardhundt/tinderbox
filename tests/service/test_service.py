@@ -35,7 +35,7 @@ async def test_service_1_a_deployment_is_a_directory_with_a_file_for_each_store_
         assert again.knowledge.ontology == ontology and (await again.claims(token.text)).principal == "loader"
         # The gate has the entity types as its nouns, and is told of the nouns that are the three components' own.
         assert again.gate.nouns == {"Customer", "Order", "Ticket"} and again.gate.owned == OWNED
-        assert OWNED == {"knowledge": {"ontology", "marks", "gold"}, "gate": {"grants"}, "identity": {"principals"}}
+        assert OWNED == {"knowledge": {"ontology", "marks", "silver", "gold"}, "gate": {"grants"}, "identity": {"principals"}}
     with pytest.raises(FileExistsError, match="is not empty"):
         KnowledgeService.create(where, ontology)
     with pytest.raises(FileNotFoundError, match="is no deployment"):

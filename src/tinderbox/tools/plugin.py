@@ -15,6 +15,7 @@ registrations fail fast at startup. Load protocols into the gate first via
 from __future__ import annotations
 
 from firebox import Context, Plugin, PluginConfig
+from tinderbox.knowledge import AuthorityTier
 from tinderbox.runtime import Toolsets
 from tinderbox.service import KnowledgeService
 from tinderbox.tools.knowledge import KnowledgeTools
@@ -31,6 +32,12 @@ class KnowledgeToolsConfig(PluginConfig):
     """Overrides for default tool descriptions, keyed by ``types``, ``get``, ``find``, ``search``, or ``neighbours``."""
     limit: int = 20
     """Default maximum number of entities returned when the model omits a limit."""
+    include_types: bool = True
+    """Whether to register the ``<prefix>types`` schema-inspection tool."""
+    min_tier: AuthorityTier | None = None
+    """Optional minimum medallion authority tier visible to these roles."""
+    active_only: bool = False
+    """If ``True``, excludes expired, revoked, and superseded records from reads."""
 
 
 class KnowledgeToolsPlugin(Plugin[KnowledgeToolsConfig]):
@@ -50,4 +57,12 @@ class KnowledgeToolsPlugin(Plugin[KnowledgeToolsConfig]):
 
     def tools(self, service: KnowledgeService) -> KnowledgeTools:
         """Construct the ``KnowledgeTools`` toolset backed by ``service``."""
-        return KnowledgeTools(service, prefix=self.config.prefix, descriptions=self.config.descriptions, limit=self.config.limit)
+        return KnowledgeTools(
+            service,
+            prefix=self.config.prefix,
+            descriptions=self.config.descriptions,
+            limit=self.config.limit,
+            include_types=self.config.include_types,
+            min_tier=self.config.min_tier,
+            active_only=self.config.active_only,
+        )

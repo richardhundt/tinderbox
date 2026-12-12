@@ -20,13 +20,14 @@ bridge to safely retry entries out of order or more than once.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from charter.model.models import Adornment
 from charter.model.protocol import Protocol
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from tinderbox.knowledge import Change, Join, Merge, Ontology, Ref
+from tinderbox.knowledge import AuthorityTier, Change, Grounding, Join, Merge, Ontology, Ref, parse_duration
 
 
 class InvalidFactsError(ValueError):
@@ -37,7 +38,8 @@ class EntityFact(BaseModel):
     """Fact that creates or updates an entity from a message's parameters.
 
     Creates the entity if it does not exist and assigns each property in ``set``
-    from the corresponding message parameter.
+    from the corresponding message parameter. Optional ``tier``, ``ttl``, and
+    ``grounding`` override the bridge and entity-type medallion defaults.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -48,6 +50,19 @@ class EntityFact(BaseModel):
     """Message parameter supplying the entity's identity value."""
     set: dict[str, str] = {}
     """Mapping from entity property name to message parameter name."""
+    tier: AuthorityTier | None = None
+    """Optional medallion tier override for this projection."""
+    ttl: str | None = None
+    """Optional valid-time TTL shorthand (e.g. ``'7d'``, ``'24h'``) for this projection."""
+    grounding: str | None = None
+    """Optional grounding summary override (defaults to ``'<Protocol>.<Message>'``)."""
+
+    @field_validator("ttl")
+    @classmethod
+    def _check_ttl(cls, value: str | None) -> str | None:
+        if value is not None:
+            parse_duration(value)
+        return value
 
 
 class LinkFact(BaseModel):
@@ -146,14 +161,66 @@ class Facts(BaseModel):
         if not ontology.joins(source, fact.link, target):
             raise InvalidFactsError(f"{location}: no relationship '{fact.link}' joins a {source} to a {target}")
 
-    def changes(self, protocol: str, message: str, values: Mapping[str, Any], ontology: Ontology) -> list[Change]:
+    @staticmethod
+    def resolved_tier(fact: EntityFact, ontology: Ontology, *, default_tier: AuthorityTier | None = None) -> AuthorityTier:
+        """Resolve effective medallion tier with precedence: per-fact > bridge default > entity-type default > bronze."""
+        if fact.tier is not None:
+            return fact.tier
+        if default_tier is not None:
+            return default_tier
+        return ontology.entity_type(fact.entity).default_tier
+
+    def changes(
+        self,
+        protocol: str,
+        message: str,
+        values: Mapping[str, Any],
+        ontology: Ontology,
+        *,
+        default_tier: AuthorityTier | None = None,
+        actor: str | None = None,
+    ) -> list[Change]:
         """Build knowledge base ``Change`` operations for *message* of *protocol* using parameter *values*."""
         made: list[Change] = []
+        now_dt = datetime.now(timezone.utc)
         for fact in self.for_message(protocol, message):
             if isinstance(fact, EntityFact):
-                identity = ontology.entity_type(fact.entity).identity.name
+                et = ontology.entity_type(fact.entity)
+                identity = et.identity.name
                 properties = {identity: values[fact.id], **{name: values[named] for name, named in fact.set.items()}}
-                made.append(Merge(type=fact.entity, properties=properties))
+                has_medallion = (
+                    fact.tier is not None
+                    or default_tier is not None
+                    or fact.ttl is not None
+                    or fact.grounding is not None
+                    or actor is not None
+                    or "tinderbox" in et.extensions
+                )
+                if not has_medallion:
+                    made.append(Merge(type=fact.entity, properties=properties))
+                else:
+                    eff_tier = self.resolved_tier(fact, ontology, default_tier=default_tier)
+                    ttl_delta = parse_duration(fact.ttl)
+                    if ttl_delta is None and eff_tier == "bronze":
+                        ttl_delta = et.bronze_ttl
+                    elif ttl_delta is None and eff_tier == "silver":
+                        ttl_delta = et.silver_ttl
+                    valid_to = (now_dt + ttl_delta).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if (ttl_delta is not None and eff_tier != "gold") else None
+                    grounding = Grounding(
+                        scheme="protocol",
+                        summary=fact.grounding or f"{protocol}.{message}",
+                        verifier=actor or "bridge",
+                    )
+                    made.append(
+                        Merge(
+                            type=fact.entity,
+                            properties=properties,
+                            tier=eff_tier,
+                            valid_to=valid_to,
+                            authored_by=actor or f"bridge:{protocol}/{message}",
+                            grounding=grounding,
+                        )
+                    )
             else:
                 (source, source_id), (target, target_id) = fact.ends()
                 made.append(Join(source=Ref(type=source, id=str(values[source_id])), type=fact.link, target=Ref(type=target, id=str(values[target_id]))))

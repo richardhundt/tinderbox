@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -24,6 +25,8 @@ RecordStatus = Literal["active", "superseded", "revoked", "expired"]
 TIER_RANK: dict[str, int] = {"gold": 0, "silver": 1, "bronze": 2}
 """Sort precedence for medallion tiers (lower is higher authority)."""
 
+_GROUNDING_ENVELOPE = "__grounding__"
+
 
 class Ref(BaseModel):
     """Entity reference pairing an entity type label with its stringified identity."""
@@ -32,6 +35,53 @@ class Ref(BaseModel):
 
     type: str
     id: str
+
+
+class Grounding(BaseModel):
+    """Structured empirical grounding record attached to an ``EntityVersion``.
+
+    Carries the promotion/verification scheme (e.g. ``confidence``, ``corroboration``,
+    ``roi``, ``witness``, ``protocol``, ``auto``, ``manual``), a human-readable
+    summary, optional calibrated score, referenced KB entities, verifier identity,
+    and arbitrary scheme-specific metadata (such as VLM token logprobs).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scheme: str = "manual"
+    summary: str
+    score: float | None = None
+    refs: list[Ref] = Field(default_factory=list)
+    verifier: str | None = None
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+def encode_grounding(value: Grounding | str | None) -> str | None:
+    """Serialize *value* for the SQLite ``entity_versions.grounding`` column."""
+    if value is None:
+        return None
+    if isinstance(value, Grounding):
+        payload = value.model_dump(mode="json", exclude_none=True)
+        return json.dumps({_GROUNDING_ENVELOPE: 1, **payload}, ensure_ascii=False, separators=(",", ":"))
+    text = value.strip()
+    return text or None
+
+
+def decode_grounding(raw: str | None) -> tuple[str | None, Grounding | None]:
+    """Decode a stored ``grounding`` column into ``(summary_text, structured_grounding)``."""
+    if raw is None:
+        return None, None
+    stripped = raw.strip()
+    if stripped.startswith("{") and f'"{_GROUNDING_ENVELOPE}"' in stripped:
+        try:
+            data = json.loads(stripped)
+            if isinstance(data, dict) and data.get(_GROUNDING_ENVELOPE) == 1:
+                body = {k: v for k, v in data.items() if k != _GROUNDING_ENVELOPE}
+                detail = Grounding.model_validate(body)
+                return detail.summary, detail
+        except Exception:
+            pass
+    return raw, None
 
 
 class Entity(BaseModel):
@@ -72,6 +122,7 @@ class EntityVersion(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    seq: int | None = None
     type: str
     id: str
     version: int
@@ -85,6 +136,7 @@ class EntityVersion(BaseModel):
     superseded_at: str | None = None
     authored_by: str | None = None
     grounding: str | None = None
+    grounding_detail: Grounding | None = None
 
     @property
     def ref(self) -> Ref:
@@ -122,6 +174,10 @@ class Put(BaseModel):
     op: Literal["put"] = "put"
     type: str
     properties: dict[str, JsonValue]
+    tier: AuthorityTier | None = None
+    valid_to: str | None = None
+    authored_by: str | None = None
+    grounding: Grounding | str | None = None
 
 
 class Patch(BaseModel):
@@ -136,6 +192,10 @@ class Patch(BaseModel):
     type: str
     id: str
     properties: dict[str, JsonValue]
+    tier: AuthorityTier | None = None
+    valid_to: str | None = None
+    authored_by: str | None = None
+    grounding: Grounding | str | None = None
 
 
 class Merge(BaseModel):
@@ -151,6 +211,10 @@ class Merge(BaseModel):
     op: Literal["merge"] = "merge"
     type: str
     properties: dict[str, JsonValue]
+    tier: AuthorityTier | None = None
+    valid_to: str | None = None
+    authored_by: str | None = None
+    grounding: Grounding | str | None = None
 
 
 class Delete(BaseModel):
