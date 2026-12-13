@@ -108,17 +108,25 @@ from tinderbox.runtime.runtime import (
     compile_protocol,
     load_protocol,
 )
+from tinderbox.actors import (
+    Compactor,
+    MemoryMode,
+    MemoryStore,
+    PeerDirectoryCapability,
+    RoleCard,
+    RoleDirectory,
+)
 from tinderbox.runtime.toolsets import Toolsets
 
 __all__ = [
     "ActiveDispatch", "AgentConfig", "AgentEvent", "AgentLimits", "AgentRole", "AlreadyRunningError", "BUDGET", "CONSUMERS",
-    "Consumer", "ConsumerPosition", "ConsumerStatus", "DecisionConfig", "DecisionRole", "DispatchFinished",
+    "Compactor", "Consumer", "ConsumerPosition", "ConsumerStatus", "DecisionConfig", "DecisionRole", "DispatchFinished",
     "Dispatching", "DuplicateActorError", "DuplicateConsumerError", "DuplicateProtocolError", "Feed",
-    "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "ModelConfig", "ModelRequesting",
-    "MultiRoleWatcher", "NOUNS", "OWNER", "OperatorClient", "PARKED", "ParkedTurn", "ProtocolNotFoundError", "ProtocolRuntime",
-    "Recorder", "RetentionConfig", "RetryConfig", "RetryResult", "RoleActor", "RoleClient", "RoleConfig",
-    "Runtime", "RuntimeConfig", "RuntimeEventsCapability", "SetAsideEntry", "SetAsideRecord", "StateFile",
-    "StateFileConfig", "StateInMemory", "ToolCalling", "Toolsets", "TrajectoryConfig", "TrajectoryFile",
-    "TurnParked", "UnauthorizedRoleError", "UnknownConsumerError", "UnknownRoleError", "UnsafeProtocolError",
-    "compile_protocol", "load_protocol",
+    "FunctionConfig", "FunctionRole", "IDLE", "LOG", "LogFile", "LogFileConfig", "MemoryMode", "MemoryStore",
+    "ModelConfig", "ModelRequesting", "MultiRoleWatcher", "NOUNS", "OWNER", "OperatorClient", "PARKED", "ParkedTurn",
+    "PeerDirectoryCapability", "ProtocolNotFoundError", "ProtocolRuntime", "Recorder", "RetentionConfig", "RetryConfig",
+    "RetryResult", "RoleActor", "RoleCard", "RoleClient", "RoleConfig", "RoleDirectory", "Runtime", "RuntimeConfig",
+    "RuntimeEventsCapability", "SetAsideEntry", "SetAsideRecord", "StateFile", "StateFileConfig", "StateInMemory",
+    "ToolCalling", "Toolsets", "TrajectoryConfig", "TrajectoryFile", "TurnParked", "UnauthorizedRoleError",
+    "UnknownConsumerError", "UnknownRoleError", "UnsafeProtocolError", "compile_protocol", "load_protocol",
 ]

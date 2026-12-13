@@ -45,10 +45,22 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
+from tinderbox.actors.memory import Compactor, MemoryMode, MemoryStore, expects_reply, trim_history_window
 from tinderbox.actors.model import ModelActor, NoMessageError, TurnContext
 from tinderbox.actors.observing import AgUi, Observe, as_json
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, template_of, validate_turn
+from tinderbox.actors.turns import Turn, template_of, turn_values, validate_turn
+
+RESUME_ENACTMENT_PROMPT = (
+    "A protocol reply has arrived in your updated enactment record above. "
+    "Continue from your restored working state, incorporate the new reply, and complete your turn."
+)
+
+RESUME_ELEPHANT_PROMPT = (
+    "A new protocol turn has arrived (shown above). "
+    "Your prior working memory from earlier turns/enactments is preserved above; "
+    "use it to avoid redundant re-orientation while grounding any new decisions in the current turn record."
+)
 
 
 @dataclass
@@ -123,6 +135,11 @@ class AgentActor(ModelActor):
         events: AgUi | None = None,
         capabilities: Sequence[AbstractCapability[TurnContext]] = (),
         harness: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
+        memory: MemoryMode = "goldfish",
+        memory_store: MemoryStore | None = None,
+        session_field: str | None = None,
+        max_history_messages: int | None = None,
+        compactor: Compactor | None = None,
     ) -> None:
         if attempts < 1:
             raise ValueError("the model answers the decision once or more")
@@ -135,6 +152,11 @@ class AgentActor(ModelActor):
         self.events = events if events is not None else AgUi()
         self.capabilities = list(capabilities)
         self._harness = harness
+        self.memory: MemoryMode = memory
+        self._memory_store: MemoryStore | None = memory_store if memory_store is not None else (MemoryStore() if memory != "goldfish" else None)
+        self.session_field = session_field
+        self.max_history_messages = max_history_messages
+        self.compactor = compactor
         self._own: list[AbstractToolset[TurnContext]] = [FunctionToolset(list(tools))] if len(tools) > 0 else []
         self._toolsets = toolsets
         # Toolsets are supplied per run rather than bound to the shared worker agent.
@@ -166,6 +188,27 @@ class AgentActor(ModelActor):
         toolsets = self.resolve_toolsets()
         return replace(super().context(turn), tools=len(toolsets) > 0, toolsets=tuple(toolsets))
 
+    def _memory_key(self, turn: Turn) -> str | None:
+        if self.memory == "goldfish":
+            return None
+        role = turn["role"]
+        if self.memory == "enactment":
+            templates = turn.get("templates") or []
+            if not templates:
+                return None
+            keys = templates[0].get("keys")
+            if not isinstance(keys, Mapping):
+                return None
+            return MemoryStore.enactment_key(self.protocol.content_hash, role, keys)
+        # elephant: cross-enactment memory keyed by optional session_field (or "default").
+        session_id = "default"
+        if self.session_field:
+            vals = turn_values(turn)
+            raw = vals.get(self.session_field)
+            if raw is not None and str(raw).strip():
+                session_id = str(raw).strip()
+        return MemoryStore.session_key(self.protocol.content_hash, role, session_id)
+
     async def __call__(self, turn: Turn) -> Transaction:
         """Execute ``turn`` and return the accepted ``Transaction``.
 
@@ -175,14 +218,86 @@ class AgentActor(ModelActor):
             UsageLimitExceeded: If the work stage hits a usage limit before
                 producing any model response.
         """
-        context = self.context(validate_turn(self.protocol, turn))
+        validated = validate_turn(self.protocol, turn)
+        mkey = self._memory_key(validated)
+        prior: list[ModelMessage] = (
+            self._memory_store.load(mkey)
+            if (self.memory != "goldfish" and self._memory_store is not None and mkey is not None)
+            else []
+        )
+        if prior and self.max_history_messages is not None:
+            prior = trim_history_window(prior, self.max_history_messages)
+        context = replace(self.context(validated), resumed=bool(prior), restored_messages=len(prior))
         if self._harness is not None:
             metadata = self._harness() if callable(self._harness) else self._harness
             await self.notify_observer(context, self.events.harness_event(metadata))
         try:
-            return await self.decide(context, await self.work(context))
+            history = await self.work_with_history(context, prior) if prior else await self.work(context)
+            tx = await self.decide(context, history)
         except UnexpectedModelBehavior as error:
             raise NoMessageError(turn["role"], str(error)) from error
+        if self.memory != "goldfish" and self._memory_store is not None and mkey is not None:
+            await self._persist_memory(mkey, context, history, tx)
+        return tx
+
+    async def _persist_memory(
+        self,
+        key: str,
+        context: TurnContext,
+        history: Sequence[ModelMessage],
+        tx: Transaction,
+    ) -> None:
+        assert self._memory_store is not None
+        if self.memory == "enactment":
+            sent_name = tx.get("message") if isinstance(tx, Mapping) else None
+            if isinstance(sent_name, str) and expects_reply(self.protocol, context.turn["role"], sent_name) and history:
+                kept = await self._compact_history(history, context)
+                self._memory_store.save(key, kept)
+            else:
+                self._memory_store.clear(key)
+            return
+        # elephant: always persist (after optional compactor + sliding window).
+        if history:
+            kept = await self._compact_history(history, context)
+            self._memory_store.save(key, kept)
+
+    async def _compact_history(self, history: Sequence[ModelMessage], context: TurnContext) -> list[ModelMessage]:
+        kept = list(history)
+        if self.compactor is not None:
+            compacted = self.compactor(kept, context)
+            if inspect.isawaitable(compacted):
+                compacted = await compacted
+            kept = list(compacted)
+        if self.max_history_messages is not None:
+            kept = trim_history_window(kept, self.max_history_messages)
+        return self.trim_incomplete_messages(kept)
+
+    async def work_with_history(self, context: TurnContext, prior_history: Sequence[ModelMessage]) -> list[ModelMessage]:
+        """Run the work stage continuing from ``prior_history`` (``enactment`` or ``elephant`` mode)."""
+        if not prior_history:
+            return await self.work(context)
+        if self.limits.request_limit == 0:
+            return list(prior_history)
+        cue = RESUME_ENACTMENT_PROMPT if self.memory == "enactment" else RESUME_ELEPHANT_PROMPT
+        resume_prompt = self.prompts.turn(context) + "\n\n" + cue
+        with capture_run_messages() as messages:
+            try:
+                await self.run_step(
+                    self.worker,
+                    context,
+                    "work",
+                    resume_prompt,
+                    message_history=list(prior_history),
+                    usage_limits=self.limits,
+                    toolsets=list(context.toolsets) or None,
+                )
+            except UsageLimitExceeded:
+                trimmed = self.trim_incomplete_messages(messages)
+                new_part = trimmed[len(prior_history) :]
+                if not any(isinstance(message, ModelResponse) for message in new_part):
+                    raise
+                return trimmed
+        return self.trim_incomplete_messages(messages)
 
     def _instructions(self, ctx: RunContext[TurnContext]) -> str:
         return self.prompts.instructions(ctx.deps)

@@ -78,6 +78,10 @@ class TurnContext:
     """Whether the role has tools in this turn."""
     toolsets: tuple[Any, ...] = ()
     """Toolsets offered to the role in this turn."""
+    resumed: bool = False
+    """Whether prior ``message_history`` was restored into this turn (``enactment`` or ``elephant`` memory)."""
+    restored_messages: int = 0
+    """Number of prior ``ModelMessage`` entries restored into this turn."""
 
     def variables(self) -> dict[str, Any]:
         """Return the template variable mapping exposed to Jinja prompt templates."""
@@ -88,6 +92,8 @@ class TurnContext:
             "record": self.turn["record"],
             "offers": self.offers,
             "tools": self.tools,
+            "resumed": self.resumed,
+            "restored_messages": self.restored_messages,
         }
 
 

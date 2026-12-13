@@ -55,7 +55,20 @@ from pydantic_ai.providers.system_one import SystemOneProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.actors import PERMANENT, TRANSIENT, AgentActor, DecisionActor, Prompts, TurnContext
+from tinderbox.actors import (
+    PERMANENT,
+    TRANSIENT,
+    AgentActor,
+    Compactor,
+    DecisionActor,
+    MemoryMode,
+    MemoryStore,
+    PeerDirectoryCapability,
+    Prompts,
+    RoleCard,
+    RoleDirectory,
+    TurnContext,
+)
 from tinderbox.host import Actor, MemoryState, RetryPolicy, SqliteState, StateStore
 from firebox import BadEntry, Context, Plugin, PluginConfig, member
 from tinderbox.log import Log, SqliteLog
@@ -152,10 +165,12 @@ class RuntimeConfig(PluginConfig):
     protocols: list[Path]
     """Paths to protocol JSON documents, each containing a verifier verdict proving the protocol safe."""
     retry: RetryConfig = RetryConfig()
+    sessions_dir: Path | None = None
+    """Optional directory for persistent ``MemoryStore`` JSON histories (relative to deployment root); defaults to in-memory when unset."""
 
 
 class ProtocolRuntime(Plugin[RuntimeConfig]):
-    """Provides `Runtime` and `Toolsets`, and runs `Runtime.run` as a background task.
+    """Provides `Runtime`, `Toolsets`, `RoleDirectory`, and `MemoryStore`, and runs `Runtime.run` as a background task.
 
     Subclass hooks:
         - `runtime()`: construct the `Runtime` (or a subclass).
@@ -163,7 +178,7 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
     """
 
     needs = (Log, StateStore)
-    provides = (Runtime, Toolsets)
+    provides = (Runtime, Toolsets, RoleDirectory, MemoryStore)
 
     async def mount(self, ctx: Context) -> None:
         runtime = self.runtime(ctx.get(Log), ctx.get(StateStore), [load_protocol(ctx.root / path) for path in self.config.protocols])
@@ -171,6 +186,9 @@ class ProtocolRuntime(Plugin[RuntimeConfig]):
         runtime.events = ctx.events
         ctx.provide(Runtime, runtime)
         ctx.provide(Toolsets, Toolsets(runtime))
+        ctx.provide(RoleDirectory, RoleDirectory())
+        sessions_path = (ctx.root / self.config.sessions_dir) if self.config.sessions_dir is not None else None
+        ctx.provide(MemoryStore, MemoryStore(sessions_path))
         ctx.spawn(runtime.run, stop=runtime.stop)
 
     def runtime(self, log: Log, state: StateStore, protocols: list[Protocol]) -> Runtime:
@@ -192,6 +210,8 @@ class RoleConfig(PluginConfig):
     """Which hosted versions of `role`'s protocol this actor serves: `all` (active plus draining versions, default) or `active` only."""
     protocol_hash: str | None = None
     """Optional protocol content hash pinning this actor to a single version (overrides `versions`)."""
+    role_card: RoleCard | str | None = None
+    """Optional peer-facing description shown to protocol peers that can message this role."""
 
 
 class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
@@ -250,6 +270,11 @@ class RoleActor[C: RoleConfig = RoleConfig](Plugin[C]):
             # Propagates any unhandled actor fault so the kernel marks this plugin failed.
             await faulted
 
+        if self.config.role_card is not None:
+            try:
+                ctx.get(RoleDirectory).register(self.config.role, self.config.role_card)
+            except LookupError:
+                pass
         for protocol, role in targets:
             await ctx.enter(runtime.assign(self.config.role, self.actor(ctx, protocol, role), fault=fault, protocol=protocol.content_hash))
         ctx.spawn(watch)
@@ -349,6 +374,14 @@ class AgentConfig(ModelRoleConfig):
     """Maximum decision-validation attempts allowed to the model per turn."""
     capabilities: list[str] = []
     """Optional dotted import paths (`module:name`) to Pydantic AI `AbstractCapability` instances or zero-arg factories wrapping model requests and tool calls."""
+    memory: MemoryMode = "goldfish"
+    """Per-role memory continuity mode: `goldfish` (fresh per turn), `enactment` (restored on replies within one enactment), or `elephant` (persisted across enactments)."""
+    session_field: str | None = None
+    """Optional enactment binding name used to partition `elephant` memory sessions (defaults to `"default"`)."""
+    max_history_messages: int | None = None
+    """Optional turn-aligned sliding window cap on persisted `message_history` entries."""
+    compactor: str | None = None
+    """Optional dotted import path (`module:name`) to a `Compactor` callable or zero-arg factory compressing saved history."""
 
 
 class AgentRole(RoleActor[AgentConfig]):
@@ -357,22 +390,26 @@ class AgentRole(RoleActor[AgentConfig]):
     On each turn, the agent receives the toolsets currently offered to its role
     and emits an AG-UI ``CUSTOM`` ``harness`` event stamped with a canonical
     ``harness_hash`` covering its prompts, brief, instructions, limits,
-    settings, configured capabilities, and offered toolset fingerprints.
+    settings, configured capabilities, memory policy, peer role cards, and
+    offered toolset fingerprints.
 
     Subclass hooks:
         - `model()`: configure the backing LLM.
         - `prompts()`: load prompt templates.
         - `capabilities()`: resolve configured Pydantic AI capabilities.
+        - `compactor()`: resolve optional history compactor callback.
         - `harness_metadata()`: build per-turn harness provenance metadata.
         - `kind`: class attribute selecting the `AgentActor` subclass.
     """
 
-    needs = (Runtime, Toolsets)
+    needs = (Runtime, Toolsets, RoleDirectory, MemoryStore)
     kind: ClassVar[type[AgentActor]] = AgentActor
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
         toolsets = ctx.get(Toolsets)
+        directory = ctx.get(RoleDirectory)
+        memory_store = ctx.get(MemoryStore)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
@@ -389,12 +426,32 @@ class AgentRole(RoleActor[AgentConfig]):
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
             capabilities=self.capabilities(ctx),
-            harness=lambda: self.harness_metadata(toolsets, prompts),
+            harness=lambda: self.harness_metadata(toolsets, prompts, protocol=protocol, directory=directory),
+            memory=config.memory,
+            memory_store=memory_store,
+            session_field=config.session_field,
+            max_history_messages=config.max_history_messages,
+            compactor=self.compactor(),
         )
 
+    def compactor(self) -> Compactor | None:
+        """Resolve `AgentConfig.compactor` import path, if configured."""
+        if self.config.compactor is None:
+            return None
+        target = member(self.config.compactor)
+        if not callable(target):
+            raise BadEntry(f"'{self.config.compactor}', the compactor of '{self.config.role}', is not callable")
+        return cast(Compactor, target)
+
     def capabilities(self, ctx: Context) -> list[AbstractCapability[TurnContext]]:
-        """Return runtime capabilities plus any capabilities configured on `AgentConfig.capabilities`."""
+        """Return runtime capabilities plus peer directory injection and configured `AgentConfig.capabilities`."""
         resolved: list[AbstractCapability[TurnContext]] = [RuntimeEventsCapability(ctx.events)]
+        try:
+            directory = ctx.get(RoleDirectory)
+        except LookupError:
+            directory = None
+        if directory is not None:
+            resolved.append(PeerDirectoryCapability(directory))
         for path in self.config.capabilities:
             target = member(path)
             instance = target() if callable(target) and not isinstance(target, AbstractCapability) else target
@@ -403,10 +460,18 @@ class AgentRole(RoleActor[AgentConfig]):
             resolved.append(instance)
         return resolved
 
-    def harness_metadata(self, toolsets: Toolsets, prompts: Prompts) -> dict[str, Any]:
+    def harness_metadata(
+        self,
+        toolsets: Toolsets,
+        prompts: Prompts,
+        *,
+        protocol: Protocol | None = None,
+        directory: RoleDirectory | None = None,
+    ) -> dict[str, Any]:
         """Compute canonical per-turn harness identity metadata including `harness_hash`."""
         config = self.config
         toolset_fps = toolsets.fingerprints(config.role)
+        role_cards_fp = directory.fingerprint_for(protocol, config.role) if (protocol is not None and directory is not None) else None
         spec: dict[str, Any] = {
             "actor": f"{self.kind.__module__}:{self.kind.__qualname__}",
             "role": config.role,
@@ -426,16 +491,25 @@ class AgentRole(RoleActor[AgentConfig]):
             "settings": dict(config.settings),
             "capabilities": list(config.capabilities),
             "toolsets": toolset_fps,
+            "memory": config.memory,
+            "session_field": config.session_field,
+            "max_history_messages": config.max_history_messages,
+            "compactor": config.compactor,
+            "role_cards": role_cards_fp,
         }
         canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        return {
+        meta: dict[str, Any] = {
             "harness_hash": f"sha256:{hashlib.sha256(canonical).hexdigest()}",
             "role": config.role,
             "model": config.model.name,
             "prompts": spec["prompts"],
             "capabilities": spec["capabilities"],
             "toolsets": toolset_fps,
+            "memory": config.memory,
         }
+        if role_cards_fp is not None:
+            meta["role_cards_hash"] = role_cards_fp
+        return meta
 
     def model(self) -> Model | str:
         """Return an OpenAI-compatible `OpenAIChatModel` for `url`, or a Pydantic AI `provider:model` string if `url` is unset."""

@@ -366,7 +366,7 @@ def test_role_8_the_plugins_are_named_by_entry_points_and_the_plan_says_what_eac
     # Listed with the actors first: the order is found from what each needs.
     kernel = Kernel({id: made[id] for id in ("support", "carrier", "triage", "runtime", "state", "log")})
     assert kernel.order() == ["state", "log", "runtime", "support", "carrier", "triage"]
-    assert [one.__name__ for one in made["support"].needs] == ["Runtime", "Toolsets"] and [one.__name__ for one in made["runtime"].provides] == ["Runtime", "Toolsets"]
+    assert [one.__name__ for one in made["support"].needs] == ["Runtime", "Toolsets", "RoleDirectory", "MemoryStore"] and [one.__name__ for one in made["runtime"].provides] == ["Runtime", "Toolsets", "RoleDirectory", "MemoryStore"]
     assert [one.__name__ for one in made["runtime"].needs] == ["Log", "StateStore"] and [one.__name__ for one in made["state"].provides] == ["StateStore"]
 
 
