@@ -28,12 +28,13 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
 from charter.engine.types import Transaction
 from charter.model.protocol import Protocol
-from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, capture_run_messages
+from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, ToolOutput, capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability
 from ag_ui.core import BaseEvent
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
@@ -41,15 +42,17 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Tool
 from pydantic_ai.models import Model
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.tools import Tool
+from pydantic_ai.tools import Tool, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from tinderbox.actors.memory import Compactor, MemoryMode, MemoryStore, expects_reply, trim_history_window
-from tinderbox.actors.model import ModelActor, NoMessageError, TurnContext
+from tinderbox.actors.model import ModelActor, NoMessageError, Offer, TurnContext
 from tinderbox.actors.observing import AgUi, Observe, as_json
 from tinderbox.actors.prompts import Prompts
-from tinderbox.actors.turns import Turn, template_of, turn_values, validate_turn
+from tinderbox.actors.turns import Template, Turn, template_of, turn_values, validate_turn
+
+_YIELDED_TX: ContextVar[list[Transaction] | None] = ContextVar("_tinderbox_yielded_tx", default=None)
 
 RESUME_ENACTMENT_PROMPT = (
     "A protocol reply has arrived in your updated enactment record above. "
@@ -79,6 +82,49 @@ class ClosedToolset(WrapperToolset[TurnContext]):
 
     async def call_tool(self, name: str, tool_args: dict[str, Any], ctx: RunContext[TurnContext], tool: ToolsetTool[TurnContext]) -> Any:
         raise ModelRetry(self.prompts.closed(ctx.deps))
+
+
+class _HistoricalClosedToolset(AbstractToolset[TurnContext]):
+    """Read-only stub toolset exposing previously called tool names (e.g. yielded
+    message tools from earlier rounds) as closed tools so provider tool-call
+    histories remain schema-valid during ``decide`` or later turns."""
+
+    def __init__(self, names: Sequence[str], prompts: Prompts) -> None:
+        self._names = tuple(dict.fromkeys(names))
+        self._prompts = prompts
+
+    @property
+    def id(self) -> str | None:
+        return "tinderbox-historical-closed"
+
+    async def get_tools(self, ctx: RunContext[TurnContext]) -> dict[str, ToolsetTool[TurnContext]]:
+        return {
+            name: ToolsetTool(
+                toolset=self,
+                tool_def=ToolDefinition(
+                    name=name,
+                    description="Closed protocol message tool from an earlier step.",
+                    parameters_json_schema={"type": "object", "properties": {}, "additionalProperties": True},
+                ),
+                max_retries=0,
+                args_validator=None,  # type: ignore[arg-type]
+            )
+            for name in self._names
+        }
+
+    async def call_tool(self, name: str, tool_args: dict[str, Any], ctx: RunContext[TurnContext], tool: ToolsetTool[TurnContext]) -> Any:
+        raise ModelRetry(self._prompts.closed(ctx.deps))
+
+
+def _historical_tool_names(history: Sequence[ModelMessage]) -> list[str]:
+    """Return distinct tool names referenced in ``ToolCallPart``s of *history*."""
+    seen: list[str] = []
+    for msg in history:
+        if isinstance(msg, ModelResponse):
+            for part in msg.parts:
+                if isinstance(part, ToolCallPart) and part.tool_name not in seen:
+                    seen.append(part.tool_name)
+    return seen
 
 
 class AgentActor(ModelActor):
@@ -140,6 +186,7 @@ class AgentActor(ModelActor):
         session_field: str | None = None,
         max_history_messages: int | None = None,
         compactor: Compactor | None = None,
+        message_tools: Sequence[str] = (),
     ) -> None:
         if attempts < 1:
             raise ValueError("the model answers the decision once or more")
@@ -157,6 +204,7 @@ class AgentActor(ModelActor):
         self.session_field = session_field
         self.max_history_messages = max_history_messages
         self.compactor = compactor
+        self.message_tools: tuple[str, ...] = tuple(message_tools)
         self._own: list[AbstractToolset[TurnContext]] = [FunctionToolset(list(tools))] if len(tools) > 0 else []
         self._toolsets = toolsets
         # Toolsets are supplied per run rather than bound to the shared worker agent.
@@ -186,7 +234,80 @@ class AgentActor(ModelActor):
     def context(self, turn: Turn) -> TurnContext:
         """Build the ``TurnContext`` for ``turn`` with the currently offered toolsets."""
         toolsets = self.resolve_toolsets()
-        return replace(super().context(turn), tools=len(toolsets) > 0, toolsets=tuple(toolsets))
+        base = super().context(turn)
+        has_msg_tools = bool(self._allowed_message_tools(base))
+        return replace(base, tools=len(toolsets) > 0 or has_msg_tools, toolsets=tuple(toolsets))
+
+    def _allowed_message_tools(self, context: TurnContext) -> list[tuple[Offer, Template]]:
+        """Return ``(offer, template)`` pairs explicitly allowed to be emitted as mid-work tools."""
+        if not self.message_tools:
+            return []
+        allow_all = "*" in self.message_tools
+        allowed = set(self.message_tools)
+        matched: list[tuple[Offer, Template]] = []
+        for offer, template in zip(context.offers, context.turn["templates"]):
+            if allow_all or template["message"] in allowed or offer.label in allowed:
+                matched.append((offer, template))
+        return matched
+
+    @staticmethod
+    def message_tool_name(label: str) -> str:
+        """Canonical mid-work tool name for an allowed Charter message offer."""
+        return f"send_{label}"
+
+    def _build_work_agent(self, context: TurnContext) -> tuple[Agent[TurnContext, Any], set[str]]:
+        """Return the Pydantic AI agent for ``work`` and the set of active message tool names.
+
+        When no ``message_tools`` match the turn's enabled offers, returns ``(self.worker, set())``
+        with zero overhead. Otherwise returns a per-turn agent exposing each allowed Charter
+        message as a ``sequential=True`` ``ToolOutput`` alongside ``str`` (so plain-text
+        completion falls through to Phase 2 ``decide`` cleanly).
+        """
+        allowed = self._allowed_message_tools(context)
+        if not allowed:
+            return self.worker, set()
+        tool_outputs: list[ToolOutput[Any]] = []
+        by_tool_name: dict[str, Offer] = {}
+        for offer, template in allowed:
+            tname = self.message_tool_name(offer.label)
+            by_tool_name[tname] = offer
+            schema = dict(self.schemas.supply(template))
+            props = {k: dict(v) for k, v in (schema.get("properties") or {}).items()}
+            for param, pschema in props.items():
+                desc = self.instructions.get(f"{template['message']}.{param}") or self.instructions.get(param)
+                if desc and "description" not in pschema:
+                    pschema["description"] = desc
+            schema["properties"] = props
+            msg_desc = self.instructions.get(template["message"]) or f"Emit protocol message '{template['message']}' and yield the turn."
+            tool_outputs.append(
+                ToolOutput(
+                    StructuredDict(schema, name=offer.label),
+                    name=tname,
+                    description=msg_desc,
+                    sequential=True,
+                )
+            )
+
+        agent: Agent[TurnContext, Any] = Agent(
+            self.model,
+            output_type=[*tool_outputs, str],
+            deps_type=TurnContext,
+            instructions=self._instructions,
+            retries=self.attempts - 1,
+            model_settings=self.settings,
+        )
+
+        @agent.output_validator
+        def _validate_message_tool(ctx: RunContext[TurnContext], output: Any) -> Any:
+            if isinstance(output, str):
+                return output
+            tool_name = ctx.tool_name
+            if not tool_name or tool_name not in by_tool_name:
+                raise ModelRetry(self.prompts.refused(ctx.deps, f"unexpected message tool {tool_name!r}"))
+            offer = by_tool_name[tool_name]
+            return self.validate_decision(ctx, {"decision": {"message": offer.label, "out": output}})
+
+        return agent, set(by_tool_name)
 
     def _memory_key(self, turn: Turn) -> str | None:
         if self.memory == "goldfish":
@@ -231,11 +352,15 @@ class AgentActor(ModelActor):
         if self._harness is not None:
             metadata = self._harness() if callable(self._harness) else self._harness
             await self.notify_observer(context, self.events.harness_event(metadata))
+        yielded_box: list[Transaction] = []
+        token = _YIELDED_TX.set(yielded_box)
         try:
             history = await self.work_with_history(context, prior) if prior else await self.work(context)
-            tx = await self.decide(context, history)
+            tx = yielded_box[-1] if yielded_box else await self.decide(context, history)
         except UnexpectedModelBehavior as error:
             raise NoMessageError(turn["role"], str(error)) from error
+        finally:
+            _YIELDED_TX.reset(token)
         if self.memory != "goldfish" and self._memory_store is not None and mkey is not None:
             await self._persist_memory(mkey, context, history, tx)
         return tx
@@ -280,17 +405,28 @@ class AgentActor(ModelActor):
             return list(prior_history)
         cue = RESUME_ENACTMENT_PROMPT if self.memory == "enactment" else RESUME_ELEPHANT_PROMPT
         resume_prompt = self.prompts.turn(context) + "\n\n" + cue
+        work_agent, active_msg_tools = self._build_work_agent(context)
+        extra_closed = [
+            name for name in _historical_tool_names(prior_history) if name.startswith("send_") and name not in active_msg_tools
+        ]
+        run_toolsets: list[AbstractToolset[TurnContext]] = list(context.toolsets)
+        if extra_closed:
+            run_toolsets.append(_HistoricalClosedToolset(extra_closed, self.prompts))
         with capture_run_messages() as messages:
             try:
-                await self.run_step(
-                    self.worker,
+                res = await self.run_step(
+                    work_agent,
                     context,
                     "work",
                     resume_prompt,
                     message_history=list(prior_history),
                     usage_limits=self.limits,
-                    toolsets=list(context.toolsets) or None,
+                    toolsets=run_toolsets or None,
                 )
+                if isinstance(res.output, dict) and "protocol" in res.output and "message" in res.output:
+                    box = _YIELDED_TX.get()
+                    if box is not None:
+                        box.append(res.output)
             except UsageLimitExceeded:
                 trimmed = self.trim_incomplete_messages(messages)
                 new_part = trimmed[len(prior_history) :]
@@ -359,22 +495,30 @@ class AgentActor(ModelActor):
         """Run the work stage and return the resulting trimmed message history.
 
         Returns an empty list immediately if ``limits.request_limit == 0``.
+        If an explicitly allowed message tool yields a valid Charter transaction,
+        stores it on ``self._yielded_transaction`` so ``__call__`` skips the
+        redundant ``decide`` stage.
         If ``UsageLimitExceeded`` occurs after at least one complete
         ``ModelResponse``, returns the history gathered so far; otherwise
         re-raises the exception.
         """
         if self.limits.request_limit == 0:
             return []
+        work_agent, _ = self._build_work_agent(context)
         with capture_run_messages() as messages:
             try:
-                await self.run_step(
-                    self.worker,
+                res = await self.run_step(
+                    work_agent,
                     context,
                     "work",
                     self.prompts.turn(context) + "\n\n" + self.prompts.work(context),
                     usage_limits=self.limits,
                     toolsets=list(context.toolsets) or None,
                 )
+                if isinstance(res.output, dict) and "protocol" in res.output and "message" in res.output:
+                    box = _YIELDED_TX.get()
+                    if box is not None:
+                        box.append(res.output)
             except UsageLimitExceeded:
                 # Decide using whatever history was gathered; if the limit tripped before any
                 # model response, re-raise so the dispatcher treats the turn as failed.
@@ -407,17 +551,23 @@ class AgentActor(ModelActor):
         prompt = self.prompts.decide(context)
         if len(history) == 0:
             prompt = self.prompts.turn(context) + "\n\n" + prompt
-        result = await self.run_step(self.build_decision_agent(context), context, "decide", prompt, message_history=list(history))
+        result = await self.run_step(self.build_decision_agent(context, history), context, "decide", prompt, message_history=list(history))
         return result.output
 
-    def build_decision_agent(self, context: TurnContext) -> Agent[TurnContext, Transaction]:
+    def build_decision_agent(self, context: TurnContext, history: Sequence[ModelMessage] = ()) -> Agent[TurnContext, Transaction]:
         """Construct a per-turn decision agent whose output schema matches ``context``."""
+        closed_sets: list[AbstractToolset[TurnContext]] = []
+        if context.toolsets:
+            closed_sets.append(ClosedToolset(CombinedToolset(list(context.toolsets)), self.prompts))
+        hist_msg_tools = [name for name in _historical_tool_names(history) if name.startswith("send_")]
+        if hist_msg_tools:
+            closed_sets.append(_HistoricalClosedToolset(hist_msg_tools, self.prompts))
         agent: Agent[TurnContext, Any] = Agent(
             self.model,
             output_type=self.build_output_spec(context),
             deps_type=TurnContext,
             instructions=self._instructions,
-            toolsets=[ClosedToolset(CombinedToolset(list(context.toolsets)), self.prompts)] if context.tools else None,
+            toolsets=closed_sets or None,
             retries=self.attempts - 1,
             model_settings=ModelSettings(**{**(self.settings or {}), "tool_choice": "none"}),
         )

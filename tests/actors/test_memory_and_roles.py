@@ -325,3 +325,109 @@ def test_role_directory_fingerprint_and_coercion() -> None:
     directory.register("Consult/advisor", RoleCard(summary="Updated advisor card", when_to_message="When stuck", read_only=True))
     fp2 = directory.fingerprint_for(proto, "Consult/worker")
     assert fp1 != fp2
+
+
+@pytest.mark.asyncio
+async def test_explicit_message_tools_yield_mid_work_skip_decide_and_resume_cleanly(tmp_path: Path) -> None:
+    """Explicitly allowed `message_tools=['Ask']` exposes ONLY `send_Ask` during `work`,
+    runs parallel regular tools first (`sequential=True`), immediately yields a valid Charter
+    transaction skipping Phase 2 `decide`, persists valid closed history in `MemoryStore`,
+    and keeps resumed turn + Phase 2 `decide` tool schemas valid via `_HistoricalClosedToolset`."""
+    proto = _consult_protocol()
+    store = MemoryStore(tmp_path / "sessions")
+    engine, recs = _start_enactment(proto, task_id="MT-1")
+
+    regular_ran: list[str] = []
+
+    def inspect_code(sym: str) -> str:
+        regular_ran.append(sym)
+        return f"FOUND_{sym}"
+
+    toolset: FunctionToolset[Any] = FunctionToolset([inspect_code])
+    observed_steps: list[str] = []
+    seen_tools: list[tuple[list[str], list[str]]] = []
+    step = 0
+
+    def fake_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        step += 1
+        seen_tools.append(([t.name for t in info.function_tools], [t.name for t in info.output_tools]))
+        # Turn 1 step 1: invoke regular tool + allowed message tool `send_Ask` in parallel!
+        if step == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(tool_name="inspect_code", args={"sym": "Alpha"}, tool_call_id="r1"),
+                    ToolCallPart(tool_name="send_Ask", args={"question": "Does Beta mirror Alpha?"}, tool_call_id="m1"),
+                ]
+            )
+        # Turn 2 (resumed after Answer): `send_Ask` is no longer enabled, so it is closed in function_tools;
+        # respond with plain text -> falls through to Phase 2 decide!
+        if step == 2:
+            return ModelResponse(parts=[TextPart(content="Both Alpha and Beta handled.")])
+        # Turn 2 Phase 2 decide: emit DoneAfterAsk
+        return ModelResponse(
+            parts=[TextPart(content=json.dumps({"decision": {"message": "DoneAfterAsk", "out": {"result": "updated both"}}}))]
+        )
+
+    def _obs(turn: Any, ev: dict[str, Any]) -> None:
+        if ev.get("type") == "STEP_STARTED":
+            observed_steps.append(str(ev.get("stepName")))
+
+    actor = AgentActor(
+        proto,
+        FunctionModel(fake_model),
+        instructions={"Ask": "Ask the advisor a focused question.", "Ask.question": "Concrete question to answer."},
+        memory="enactment",
+        memory_store=store,
+        toolsets=[toolset],
+        message_tools=["Ask"],
+        observe=_obs,
+        limits=UsageLimits(request_limit=5),
+    )
+
+    # Turn 1: `send_Ask` yields mid-work -> NO Phase 2 `decide` step!
+    turn1 = {"protocol": proto.content_hash, "role": "worker", "record": recs["worker"], "templates": engine.enabled(recs["worker"], "worker")}
+    tx1 = await actor(turn1)
+    assert tx1["message"] == "Ask"
+    assert tx1["out"] == {"question": "Does Beta mirror Alpha?"}
+    assert regular_ran == ["Alpha"]
+    assert observed_steps == ["work"]
+    # Only `send_Ask` (explicitly allowed) was exposed as an output tool — NOT `send_Done`!
+    assert seen_tools[0][1] == ["send_Ask"]
+
+    # Deliver Ask -> Reply in Charter
+    d_ask = engine.decide(recs["worker"], tx1)
+    assert d_ask["outcome"] == "accepted"
+    s_ask = engine.sent_message(d_ask)
+    recs["worker"] = engine.apply(recs["worker"], d_ask)
+    recs["advisor"] = engine.apply(recs["advisor"], engine.receive(recs["advisor"], s_ask))
+    ans_tpl = next(t for t in engine.enabled(recs["advisor"], "advisor") if t["message"] == "Reply")
+    d_ans = engine.decide(recs["advisor"], Engine.fill(ans_tpl, {"answer": "Yes, Beta mirrors Alpha."}))
+    recs["worker"] = engine.apply(recs["worker"], engine.receive(recs["worker"], engine.sent_message(d_ans)))
+
+    # Turn 2: resumed after Reply! Plain text falls through to Phase 2 decide; historical `send_Ask` stays schema-valid.
+    turn2 = {"protocol": proto.content_hash, "role": "worker", "record": recs["worker"], "templates": engine.enabled(recs["worker"], "worker")}
+    tx2 = await actor(turn2)
+    assert tx2["message"] == "DoneAfterAsk"
+    assert tx2["out"] == {"result": "updated both"}
+    assert observed_steps == ["work", "work", "decide"]
+    assert "send_Ask" in seen_tools[1][0]  # closed historical tool kept in function_tools
+    assert seen_tools[1][1] == []  # Ask no longer enabled
+    assert "send_Ask" in seen_tools[2][0]  # closed historical tool also kept in Phase 2 decide!
+
+
+def test_agent_config_message_tools_affects_harness_hash() -> None:
+    from tinderbox.actors.prompts import Prompts
+    from tinderbox.runtime.plugin import AgentConfig, AgentRole, ModelConfig
+
+    class _StubToolsets:
+        def fingerprints(self, role: str) -> list[dict[str, str]]:
+            return []
+
+    base_cfg = AgentConfig(role="Consult/worker", model=ModelConfig(name="test-model"))
+    with_mt_cfg = AgentConfig(role="Consult/worker", model=ModelConfig(name="test-model"), message_tools=["Ask"])
+    ts: Any = _StubToolsets()
+    prompts = Prompts()
+    m1 = AgentRole(base_cfg).harness_metadata(ts, prompts)
+    m2 = AgentRole(with_mt_cfg).harness_metadata(ts, prompts)
+    assert m1["harness_hash"] != m2["harness_hash"]

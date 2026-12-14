@@ -382,6 +382,8 @@ class AgentConfig(ModelRoleConfig):
     """Optional turn-aligned sliding window cap on persisted `message_history` entries."""
     compactor: str | None = None
     """Optional dotted import path (`module:name`) to a `Compactor` callable or zero-arg factory compressing saved history."""
+    message_tools: list[str] = []
+    """Explicit list of Charter message names (or `"*"`) exposed as mid-work yielding tools (`send_<Message>`) during `work`."""
 
 
 class AgentRole(RoleActor[AgentConfig]):
@@ -432,6 +434,7 @@ class AgentRole(RoleActor[AgentConfig]):
             session_field=config.session_field,
             max_history_messages=config.max_history_messages,
             compactor=self.compactor(),
+            message_tools=config.message_tools,
         )
 
     def compactor(self) -> Compactor | None:
@@ -496,6 +499,7 @@ class AgentRole(RoleActor[AgentConfig]):
             "max_history_messages": config.max_history_messages,
             "compactor": config.compactor,
             "role_cards": role_cards_fp,
+            **({"message_tools": list(config.message_tools)} if config.message_tools else {}),
         }
         canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         meta: dict[str, Any] = {
