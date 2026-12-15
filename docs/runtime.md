@@ -513,7 +513,7 @@ This was a single manual run against one model. Stopping mid-dispatch and resumi
 - **No bundled web UI.** Tinderbox exposes JSON routes only. Browser frontends authenticate via `session` ([server.md](server.md), "Browser clients"); `tinderbox.actors.form` builds turn form descriptions.
 - **No read-only scope for a protocol role's own turns.** Authenticating as a protocol role grants both reading turns and submitting messages; runtime scopes govern operator endpoints only.
 - **`GET /turns` loads all enabled turns for the role before slicing to `limit`.** The limit is not pushed down to the state store.
-- **One version per protocol name.** Two versions of the same protocol cannot run side by side, and the host rejects a log containing entries for an unloaded protocol version.
+- **One active version per protocol name.** Configuring two versions raises `DuplicateProtocolError`. Earlier versions run only as draining versions: the host recovers them from the log or the state store, their in-flight enactments continue, and `RoleClient.opening()` starts new enactments on the active version only ([host.md](host.md)). The host does not migrate an enactment to another version, and it rejects a log that contains entries of a protocol whose name is not configured.
 - **All roles run on one host.** See the fourth design choice above.
 - **Starting enactments is deployment-specific.** The returns-desk example supplies its own plugin (`deployment.Returns`) to initiate returns.
 - **Logging output from `firebox run` is not covered by automated tests.** Under `pytest`, logging is already configured, so the CLI leaves logging setup untouched.
