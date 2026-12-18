@@ -670,3 +670,74 @@ async def test_enactment_memory_preserves_history_across_one_way_posts_without_r
     assert "PRIVATE_WORK_ALPHA" in seen_history_turn3[0]
     assert "PRIVATE_WORK_BETA" in seen_history_turn3[0]
     assert store.load(ekey) == []
+
+
+@pytest.mark.asyncio
+async def test_calling_historical_closed_message_tool_returns_closed_feedback_and_recovers(tmp_path: Path) -> None:
+    """When a resumed turn invokes a previously yielded message tool that is now closed
+    in ``_HistoricalClosedToolset``, argument validation succeeds, the model receives the
+    standard closed-tool retry feedback, and both ``work`` and ``decide`` recover cleanly."""
+    proto = _consult_protocol()
+    store = MemoryStore(tmp_path / "sessions")
+    engine, recs = _start_enactment(proto, task_id="MT-CLOSED")
+
+    seen_retry_prompts: list[str] = []
+    step = 0
+
+    def fake_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        step += 1
+        # Collect closed-tool retry feedback sent back after invoking a closed historical tool.
+        last_req = [m for m in messages if isinstance(m, ModelRequest)][-1]
+        for part in last_req.parts:
+            if isinstance(part, ToolReturnPart) and isinstance(part.content, str) and "tools are closed" in part.content.lower():
+                seen_retry_prompts.append(part.content)
+
+        # Turn 1: yield send_Ask mid-work.
+        if step == 1:
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="send_Ask", args={"question": "First question?"}, tool_call_id="m1")]
+            )
+        # Turn 2 (work): model mistakenly calls now-closed historical send_Ask.
+        if step == 2:
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="send_Ask", args={"question": "Stale follow-up?"}, tool_call_id="m2")]
+            )
+        # Turn 2 (work, after closed-tool retry feedback): finish work in plain text -> enters decide.
+        if step == 3:
+            return ModelResponse(parts=[TextPart(content="Understood, ready to decide.")])
+        # Turn 2 (decide): model again tries closed send_Ask, receives retry feedback, then emits DoneAfterAsk.
+        if step == 4:
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="send_Ask", args={"question": "Stale in decide?"}, tool_call_id="m3")]
+            )
+        return ModelResponse(
+            parts=[TextPart(content=json.dumps({"decision": {"message": "DoneAfterAsk", "out": {"result": "recovered"}}}))]
+        )
+
+    actor = AgentActor(
+        proto,
+        FunctionModel(fake_model),
+        memory="enactment",
+        memory_store=store,
+        message_tools=["Ask"],
+        limits=UsageLimits(request_limit=6),
+    )
+
+    turn1 = {"protocol": proto.content_hash, "role": "worker", "record": recs["worker"], "templates": engine.enabled(recs["worker"], "worker")}
+    tx1 = await actor(turn1)
+    assert tx1["message"] == "Ask"
+
+    # Deliver Ask -> Reply so Turn 2 no longer has Ask enabled.
+    d_ask = engine.decide(recs["worker"], tx1)
+    recs["worker"] = engine.apply(recs["worker"], d_ask)
+    recs["advisor"] = engine.apply(recs["advisor"], engine.receive(recs["advisor"], engine.sent_message(d_ask)))
+    ans_tpl = next(t for t in engine.enabled(recs["advisor"], "advisor") if t["message"] == "Reply")
+    d_ans = engine.decide(recs["advisor"], Engine.fill(ans_tpl, {"answer": "Use rule B."}))
+    recs["worker"] = engine.apply(recs["worker"], engine.receive(recs["worker"], engine.sent_message(d_ans)))
+
+    turn2 = {"protocol": proto.content_hash, "role": "worker", "record": recs["worker"], "templates": engine.enabled(recs["worker"], "worker")}
+    tx2 = await actor(turn2)
+    assert tx2["message"] == "DoneAfterAsk"
+    assert tx2["out"] == {"result": "recovered"}
+    assert len(seen_retry_prompts) >= 2

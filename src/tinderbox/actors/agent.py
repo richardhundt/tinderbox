@@ -44,6 +44,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import Tool, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
+from pydantic_ai.toolsets.external import TOOL_SCHEMA_VALIDATOR
 from pydantic_ai.usage import UsageLimits
 
 from tinderbox.actors.memory import (
@@ -97,9 +98,10 @@ class _HistoricalClosedToolset(AbstractToolset[TurnContext]):
     message tools from earlier rounds) as closed tools so provider tool-call
     histories remain schema-valid during ``decide`` or later turns."""
 
-    def __init__(self, names: Sequence[str], prompts: Prompts) -> None:
+    def __init__(self, names: Sequence[str], prompts: Prompts, *, max_retries: int = 3) -> None:
         self._names = tuple(dict.fromkeys(names))
         self._prompts = prompts
+        self._max_retries = max(1, max_retries)
 
     @property
     def id(self) -> str | None:
@@ -114,8 +116,8 @@ class _HistoricalClosedToolset(AbstractToolset[TurnContext]):
                     description="Closed protocol message tool from an earlier step.",
                     parameters_json_schema={"type": "object", "properties": {}, "additionalProperties": True},
                 ),
-                max_retries=0,
-                args_validator=None,  # type: ignore[arg-type]
+                max_retries=self._max_retries,
+                args_validator=TOOL_SCHEMA_VALIDATOR,
             )
             for name in self._names
         }
@@ -438,7 +440,7 @@ class AgentActor(ModelActor):
         ]
         run_toolsets: list[AbstractToolset[TurnContext]] = list(context.toolsets)
         if extra_closed:
-            run_toolsets.append(_HistoricalClosedToolset(extra_closed, self.prompts))
+            run_toolsets.append(_HistoricalClosedToolset(extra_closed, self.prompts, max_retries=max(self.attempts, 3)))
         with capture_run_messages() as messages:
             try:
                 res = await self.run_step(
@@ -588,7 +590,7 @@ class AgentActor(ModelActor):
             closed_sets.append(ClosedToolset(CombinedToolset(list(context.toolsets)), self.prompts))
         hist_msg_tools = [name for name in _historical_tool_names(history) if name.startswith("send_")]
         if hist_msg_tools:
-            closed_sets.append(_HistoricalClosedToolset(hist_msg_tools, self.prompts))
+            closed_sets.append(_HistoricalClosedToolset(hist_msg_tools, self.prompts, max_retries=max(self.attempts, 3)))
         agent: Agent[TurnContext, Any] = Agent(
             self.model,
             output_type=self.build_output_spec(context),
