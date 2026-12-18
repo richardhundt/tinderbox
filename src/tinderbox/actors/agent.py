@@ -46,7 +46,15 @@ from pydantic_ai.tools import Tool, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, FunctionToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
-from tinderbox.actors.memory import Compactor, MemoryMode, MemoryStore, expects_reply, trim_history_window
+from tinderbox.actors.memory import (
+    Compactor,
+    MemoryMode,
+    MemoryStore,
+    can_continue_enactment,
+    enactment_keys,
+    expects_reply,
+    trim_history_window,
+)
 from tinderbox.actors.model import ModelActor, NoMessageError, Offer, TurnContext
 from tinderbox.actors.observing import AgUi, Observe, as_json
 from tinderbox.actors.prompts import Prompts
@@ -55,8 +63,8 @@ from tinderbox.actors.turns import Template, Turn, template_of, turn_values, val
 _YIELDED_TX: ContextVar[list[Transaction] | None] = ContextVar("_tinderbox_yielded_tx", default=None)
 
 RESUME_ENACTMENT_PROMPT = (
-    "A protocol reply has arrived in your updated enactment record above. "
-    "Continue from your restored working state, incorporate the new reply, and complete your turn."
+    "Your enactment turn has resumed with the updated enactment record above. "
+    "Continue from your restored working state, incorporate any new information in the record, and complete your turn."
 )
 
 RESUME_ELEPHANT_PROMPT = (
@@ -314,6 +322,12 @@ class AgentActor(ModelActor):
             return None
         role = turn["role"]
         if self.memory == "enactment":
+            record = turn.get("record")
+            if isinstance(record, Mapping):
+                ekeys = enactment_keys(self.protocol, record)
+                if ekeys is not None:
+                    return MemoryStore.enactment_key(self.protocol.content_hash, role, ekeys)
+                return None
             templates = turn.get("templates") or []
             if not templates:
                 return None
@@ -361,28 +375,41 @@ class AgentActor(ModelActor):
             raise NoMessageError(turn["role"], str(error)) from error
         finally:
             _YIELDED_TX.reset(token)
-        if self.memory != "goldfish" and self._memory_store is not None and mkey is not None:
+        if self.memory != "goldfish" and self._memory_store is not None:
             await self._persist_memory(mkey, context, history, tx)
         return tx
 
     async def _persist_memory(
         self,
-        key: str,
+        key: str | None,
         context: TurnContext,
         history: Sequence[ModelMessage],
         tx: Transaction,
     ) -> None:
         assert self._memory_store is not None
         if self.memory == "enactment":
-            sent_name = tx.get("message") if isinstance(tx, Mapping) else None
-            if isinstance(sent_name, str) and expects_reply(self.protocol, context.turn["role"], sent_name) and history:
-                kept = await self._compact_history(history, context)
-                self._memory_store.save(key, kept)
+            role = context.turn["role"]
+            record = context.turn["record"]
+            outcome = self.engine.decide(record, tx)
+            if outcome["outcome"] == "accepted":
+                next_record = self.engine.apply(record, outcome)
+                ekeys = enactment_keys(self.protocol, next_record)
+                save_key = MemoryStore.enactment_key(self.protocol.content_hash, role, ekeys) if ekeys is not None else key
+                keep = can_continue_enactment(self.protocol, role, next_record, engine=self.engine)
             else:
-                self._memory_store.clear(key)
+                save_key = key
+                sent_name = tx.get("message") if isinstance(tx, Mapping) else None
+                keep = isinstance(sent_name, str) and expects_reply(self.protocol, role, sent_name)
+            if save_key is None:
+                return
+            if keep and history:
+                kept = await self._compact_history(history, context)
+                self._memory_store.save(save_key, kept)
+            else:
+                self._memory_store.clear(save_key)
             return
         # elephant: always persist (after optional compactor + sliding window).
-        if history:
+        if key is not None and history:
             kept = await self._compact_history(history, context)
             self._memory_store.save(key, kept)
 

@@ -34,7 +34,15 @@ See ``docs/actors.md`` for the ``Turn`` schema, rules, and limits.
 from tinderbox.actors.agent import AgentActor, ClosedToolset
 from tinderbox.actors.decision import DecisionActor
 from tinderbox.actors.form import form, transaction
-from tinderbox.actors.memory import Compactor, MemoryMode, MemoryStore, expects_reply, trim_history_window
+from tinderbox.actors.memory import (
+    Compactor,
+    MemoryMode,
+    MemoryStore,
+    can_continue_enactment,
+    enactment_keys,
+    expects_reply,
+    trim_history_window,
+)
 from tinderbox.actors.observing import HARNESS, REFUSED, USAGE, AgUi, Observe
 from tinderbox.actors.model import PERMANENT, TRANSIENT, LowConfidenceError, ModelActor, NoMessageError, Offer, Supply, TurnContext, UndecidedError
 from tinderbox.actors.prompts import Prompts
@@ -67,8 +75,10 @@ __all__ = [
     "TurnContext",
     "USAGE",
     "UndecidedError",
+    "can_continue_enactment",
     "coerce_role_card",
     "describe_schema",
+    "enactment_keys",
     "expects_reply",
     "form",
     "is_nullable",

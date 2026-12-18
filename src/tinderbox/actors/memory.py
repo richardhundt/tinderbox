@@ -5,9 +5,11 @@ Supports three explicit memory policies configured per role:
 - ``goldfish`` (default): stateless fresh context on every protocol turn, built
   solely from ``turn["record"]``.
 - ``enactment``: persists Pydantic AI ``message_history`` keyed by
-  ``(protocol_hash, role, enactment_keys)`` whenever the actor emits a message
-  that expects a protocol reply (``expects_reply``), restores that history when
-  the reply arrives, and clears it on terminal messages for the role.
+  ``(protocol_hash, role, enactment_keys)`` while the role can still continue
+  participating in the enactment (``can_continue_enactment`` — whether via
+  immediately enabled outgoing messages or future incoming messages), restores
+  that history on subsequent turns, and clears it once no further outgoing
+  messages are possible for the role.
 - ``elephant``: persists Pydantic AI ``message_history`` *across enactments*
   keyed by ``(protocol_hash, role, session_id)`` (default ``"default"`` or
   extracted from a configured enactment binding via ``session_field``), with
@@ -24,6 +26,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from charter.engine import Engine
 from charter.model.protocol import Adornment, Protocol
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 
@@ -58,6 +61,117 @@ def expects_reply(protocol: Protocol, role: str, sent_message: str) -> bool:
             continue
         read_params = {p.name for p in msg.parameters if p.adornment == Adornment.IN}
         if produced & read_params:
+            return True
+    return False
+
+
+def enactment_keys(protocol: Protocol, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return bound enactment entry-key values from *record* (``entry`` and ``seed``).
+
+    Returns ``None`` if any entry key declared by *protocol* is not yet bound in
+    *record* (for example, on an enactment-initiating turn before the entry keys
+    are minted).
+    """
+    entry_names = protocol.entry_keys()
+    entry = record.get("entry") if isinstance(record.get("entry"), Mapping) else {}
+    seed = record.get("seed") if isinstance(record.get("seed"), Mapping) else {}
+    keys: dict[str, Any] = {}
+    for name in entry_names:
+        if name in entry:
+            keys[name] = entry[name]
+        elif name in seed:
+            keys[name] = seed[name]
+        else:
+            return None
+    return keys
+
+
+def _record_known_params(record: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+    """Return ``(root_known, all_known)`` parameter names bound in *record*.
+
+    ``root_known`` contains parameters bound at the enactment root (``seed``,
+    ``entry``, and root cells with empty ``keys``), which are permanently bound
+    for the entire enactment. ``all_known`` additionally includes sub-key and
+    cell-scoped parameters bound on any cell.
+    """
+    root_known: set[str] = set()
+    all_known: set[str] = set()
+    seed = record.get("seed")
+    if isinstance(seed, Mapping):
+        root_known.update(seed.keys())
+        all_known.update(seed.keys())
+    entry = record.get("entry")
+    if isinstance(entry, Mapping):
+        root_known.update(entry.keys())
+        all_known.update(entry.keys())
+    cells = record.get("cells")
+    if isinstance(cells, Sequence):
+        for cell in cells:
+            if not isinstance(cell, Mapping):
+                continue
+            cell_keys = cell.get("keys")
+            values = cell.get("values")
+            is_root = not cell_keys
+            if isinstance(cell_keys, Mapping):
+                all_known.update(cell_keys.keys())
+            if isinstance(values, Mapping):
+                all_known.update(values.keys())
+                if is_root:
+                    root_known.update(values.keys())
+    return root_known, all_known
+
+
+def can_continue_enactment(
+    protocol: Protocol,
+    role: str,
+    record: Mapping[str, Any],
+    *,
+    engine: Engine | None = None,
+) -> bool:
+    """Return whether *role* can still participate further in the enactment from *record*.
+
+    Checks two ways *role* may receive another turn after updating its local
+    enactment record:
+
+    1. **Immediate participation:** *role* already has at least one enabled
+       outgoing message in *record* (for example, after a one-way notification
+       or multi-step self-continuation).
+    2. **Future participation:** *role* has at least one outgoing message that
+       is not permanently blocked at the enactment root (no ``out`` or ``nil``
+       parameter already bound at the root) and whose remaining required inputs
+       (or a fresh non-entry sub-key) can still arrive via incoming messages
+       addressed to *role*.
+    """
+    short = _short_role(role)
+    eng = engine if engine is not None else Engine(protocol)
+    if eng.enabled(record, short):
+        return True
+
+    root_known, all_known = _record_known_params(record)
+    entry_names = set(protocol.entry_keys())
+    sub_keys = {p.name for p in protocol.key_parameters()} - entry_names
+
+    receivable: set[str] = set()
+    for msg in protocol.messages:
+        if msg.receiver != short:
+            continue
+        for param in msg.parameters:
+            if param.adornment in (Adornment.IN, Adornment.OUT):
+                receivable.add(param.name)
+
+    for msg in protocol.messages:
+        if msg.sender != short:
+            continue
+        out_params = {p.name for p in msg.parameters if p.adornment == Adornment.OUT}
+        nil_params = {p.name for p in msg.parameters if p.adornment == Adornment.NIL}
+        if (out_params & root_known) or (nil_params & root_known):
+            continue
+        in_params = {p.name for p in msg.parameters if p.adornment == Adornment.IN}
+        missing_in = in_params - all_known
+        if missing_in:
+            if missing_in <= receivable:
+                return True
+        elif in_params & sub_keys & receivable:
             return True
     return False
 

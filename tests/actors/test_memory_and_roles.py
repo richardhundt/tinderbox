@@ -32,6 +32,7 @@ from tinderbox.actors import (
     RoleCard,
     RoleDirectory,
     TurnContext,
+    can_continue_enactment,
     expects_reply,
     trim_history_window,
 )
@@ -155,6 +156,7 @@ async def test_agent_actor_enactment_vs_goldfish_reply_restoration(tmp_path: Pat
     toolset: FunctionToolset[Any] = FunctionToolset([read_note])
     seen_turn1: list[str] = []
     seen_turn2: list[str] = []
+    seen_turn2_prompt: list[str] = []
     seen_resumed: list[bool] = []
     calls = 0
 
@@ -177,6 +179,10 @@ async def test_agent_actor_enactment_vs_goldfish_reply_restoration(tmp_path: Pat
             return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Ask", "out": {"question": "What rule?"}}}))])
         if calls == 4:
             seen_turn2.append(flat)
+            last_req = [m for m in messages if isinstance(m, ModelRequest)][-1]
+            seen_turn2_prompt.append(
+                "\n".join(p.content for p in last_req.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str))
+            )
             return ModelResponse(parts=[TextPart(content="Got answer, finishing.")])
         return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "DoneAfterAsk", "out": {"result": "fixed"}}}))])
 
@@ -220,7 +226,7 @@ async def test_agent_actor_enactment_vs_goldfish_reply_restoration(tmp_path: Pat
     assert tx2["message"] == "DoneAfterAsk"
     assert "Use rule B" in seen_turn2[0]
     # Advisor disappears from peer block once Ask is no longer enabled.
-    assert "Peer Roles You Can Message" not in seen_turn2[0].split("A protocol reply")[-1]
+    assert "Peer Roles You Can Message" not in seen_turn2_prompt[0]
     if mode == "enactment":
         assert seen_resumed == [False, True]
         assert "TURN1_NOTE_alpha" in seen_turn2[0]
@@ -431,3 +437,236 @@ def test_agent_config_message_tools_affects_harness_hash() -> None:
     m1 = AgentRole(base_cfg).harness_metadata(ts, prompts)
     m2 = AgentRole(with_mt_cfg).harness_metadata(ts, prompts)
     assert m1["harness_hash"] != m2["harness_hash"]
+
+
+NOTIFY_CHARTER = """
+protocol Notify {
+  roles {
+    lead: Agent;
+    worker: Agent;
+    channel: Agent;
+  }
+  bindings {
+    taskId: String @key;
+    postId: String @key;
+    brief: String;
+    note: String @private;
+    result: String;
+  }
+  messages {
+    lead -> worker.Assign {
+      out taskId;
+      out brief;
+    }
+    worker -> channel.Post {
+      in taskId;
+      in brief;
+      out postId;
+      out note;
+      nil result;
+    }
+    worker -> lead.Done {
+      in taskId;
+      in brief;
+      out result;
+    }
+  }
+}
+"""
+
+MULTIHOP_CHARTER = """
+protocol MultiHop {
+  roles {
+    lead: Agent;
+    worker: Agent;
+    router: Agent;
+    advisor: Agent;
+  }
+  bindings {
+    taskId: String @key;
+    brief: String;
+    reqId: String @private;
+    ticketId: String @private;
+    answer: String @private;
+    result: String;
+  }
+  messages {
+    lead -> worker.Assign {
+      out taskId;
+      out brief;
+    }
+    worker -> router.Request {
+      in taskId;
+      in brief;
+      out reqId;
+      nil result;
+    }
+    router -> advisor.Forward {
+      in taskId;
+      in reqId;
+      out ticketId;
+    }
+    advisor -> worker.Reply {
+      in taskId;
+      in ticketId;
+      out answer;
+    }
+    worker -> lead.Done {
+      in taskId;
+      in brief;
+      in answer;
+      out result;
+    }
+  }
+}
+"""
+
+
+def test_can_continue_enactment_covers_immediate_sends_multihop_and_terminal() -> None:
+    # 1. Consult: direct reply vs terminal states.
+    consult = _consult_protocol()
+    eng, recs = _start_enactment(consult, task_id="C-1")
+    assert can_continue_enactment(consult, "Consult/lead", recs["lead"], engine=eng) is False
+
+    ask_tpl = next(t for t in eng.enabled(recs["worker"], "worker") if t["message"] == "Ask")
+    ask_out = eng.decide(recs["worker"], Engine.fill(ask_tpl, {"question": "Q?"}))
+    w_after_ask = eng.apply(recs["worker"], ask_out)
+    assert can_continue_enactment(consult, "Consult/worker", w_after_ask, engine=eng) is True
+
+    adv_rec = eng.apply(recs["advisor"], eng.receive(recs["advisor"], eng.sent_message(ask_out)))
+    rep_out = eng.decide(adv_rec, Engine.fill(eng.enabled(adv_rec, "advisor")[0], {"answer": "A!"}))
+    adv_after_rep = eng.apply(adv_rec, rep_out)
+    assert can_continue_enactment(consult, "Consult/advisor", adv_after_rep, engine=eng) is False
+
+    w_after_rep = eng.apply(w_after_ask, eng.receive(w_after_ask, eng.sent_message(rep_out)))
+    done_after_out = eng.decide(w_after_rep, Engine.fill(eng.enabled(w_after_rep, "worker")[0], {"result": "ok"}))
+    w_after_done = eng.apply(w_after_rep, done_after_out)
+    assert can_continue_enactment(consult, "Consult/worker", w_after_done, engine=eng) is False
+
+    # 2. One-way always-enabled channel Post (no Reply/Receipt in protocol): stays True until Done.
+    notify = Compiler().compile(parse_charter(NOTIFY_CHARTER), source=NOTIFY_CHARTER)["Notify"]
+    n_eng = Engine(notify)
+    n_lead = n_eng.initial_record({})
+    n_assign = n_eng.decide(n_lead, Engine.fill(n_eng.enabled(n_lead, "lead")[0], {"taskId": "N-1", "brief": "Ship"}))
+    n_worker = n_eng.apply(n_eng.initial_record({}), n_eng.receive(n_eng.initial_record({}), n_eng.sent_message(n_assign)))
+    assert expects_reply(notify, "Notify/worker", "Post") is False
+
+    post_tpl = next(t for t in n_eng.enabled(n_worker, "worker") if t["message"] == "Post")
+    n_worker = n_eng.apply(n_worker, n_eng.decide(n_worker, Engine.fill(post_tpl, {"postId": "p1", "note": "step 1"})))
+    assert can_continue_enactment(notify, "Notify/worker", n_worker, engine=n_eng) is True
+
+    done_tpl = next(t for t in n_eng.enabled(n_worker, "worker") if t["message"] == "Done")
+    n_worker = n_eng.apply(n_worker, n_eng.decide(n_worker, Engine.fill(done_tpl, {"result": "shipped"})))
+    assert can_continue_enactment(notify, "Notify/worker", n_worker, engine=n_eng) is False
+
+    # 3. Multi-hop reply where Reply reads an intermediary parameter rather than worker's direct out param.
+    mh = Compiler().compile(parse_charter(MULTIHOP_CHARTER), source=MULTIHOP_CHARTER)["MultiHop"]
+    m_eng = Engine(mh)
+    m_lead = m_eng.initial_record({})
+    m_assign = m_eng.decide(m_lead, Engine.fill(m_eng.enabled(m_lead, "lead")[0], {"taskId": "M-1", "brief": "Check"}))
+    m_worker = m_eng.apply(m_eng.initial_record({}), m_eng.receive(m_eng.initial_record({}), m_eng.sent_message(m_assign)))
+    assert expects_reply(mh, "MultiHop/worker", "Request") is False
+    req_tpl = m_eng.enabled(m_worker, "worker")[0]
+    m_worker = m_eng.apply(m_worker, m_eng.decide(m_worker, Engine.fill(req_tpl, {"reqId": "r1"})))
+    assert can_continue_enactment(mh, "MultiHop/worker", m_worker, engine=m_eng) is True
+
+
+@pytest.mark.asyncio
+async def test_enactment_memory_preserves_history_across_one_way_posts_without_reply(tmp_path: Path) -> None:
+    """In ``enactment`` mode, emitting a one-way notification that leaves the role with
+    further enabled messages preserves private working history on immediate redispatch,
+    does not falsely claim a protocol reply arrived, and clears memory on terminal Done."""
+    proto = Compiler().compile(parse_charter(NOTIFY_CHARTER), source=NOTIFY_CHARTER)["Notify"]
+    eng = Engine(proto)
+    lead_rec = eng.initial_record({})
+    assign_out = eng.decide(lead_rec, Engine.fill(eng.enabled(lead_rec, "lead")[0], {"taskId": "N-42", "brief": "Audit"}))
+    worker_rec = eng.apply(eng.initial_record({}), eng.receive(eng.initial_record({}), eng.sent_message(assign_out)))
+
+    store = MemoryStore(tmp_path / "sessions")
+
+    def inspect_private(item: str) -> str:
+        return f"PRIVATE_WORK_{item}"
+
+    toolset: FunctionToolset[Any] = FunctionToolset([inspect_private])
+    seen_history_turn2: list[str] = []
+    seen_prompt_turn2: list[str] = []
+    seen_history_turn3: list[str] = []
+    seen_resumed: list[bool] = []
+    step = 0
+
+    def fake_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        step += 1
+        flat = "\n".join(
+            part.content
+            for m in messages
+            if isinstance(m, ModelRequest)
+            for part in m.parts
+            if isinstance(part, (UserPromptPart, ToolReturnPart)) and isinstance(part.content, str)
+        )
+        last_req = [m for m in messages if isinstance(m, ModelRequest)][-1]
+        last_prompt = "\n".join(p.content for p in last_req.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str))
+
+        # Turn 1: private tool call -> one-way Post p1
+        if step == 1:
+            return ModelResponse(parts=[ToolCallPart(tool_name="inspect_private", args={"item": "ALPHA"}, tool_call_id="t1")])
+        if step == 2:
+            return ModelResponse(parts=[TextPart(content="Posting first status update.")])
+        if step == 3:
+            return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Post", "out": {"postId": "p1", "note": "found alpha"}}}))])
+        # Turn 2 (immediate redispatch, NO incoming message): private tool call -> second one-way Post p2
+        if step == 4:
+            seen_history_turn2.append(flat)
+            seen_prompt_turn2.append(last_prompt)
+            return ModelResponse(parts=[ToolCallPart(tool_name="inspect_private", args={"item": "BETA"}, tool_call_id="t2")])
+        if step == 5:
+            return ModelResponse(parts=[TextPart(content="Posting second status update.")])
+        if step == 6:
+            return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Post", "out": {"postId": "p2", "note": "found beta"}}}))])
+        # Turn 3 (immediate redispatch again): emit terminal Done
+        if step == 7:
+            seen_history_turn3.append(flat)
+            return ModelResponse(parts=[TextPart(content="All checks complete.")])
+        return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Done", "out": {"result": "audited alpha+beta"}}}))])
+
+    class SpyActor(AgentActor):
+        async def work(self, context: TurnContext) -> list[ModelMessage]:
+            seen_resumed.append(context.resumed)
+            return await super().work(context)
+
+        async def work_with_history(self, context: TurnContext, prior_history: Any) -> list[ModelMessage]:
+            seen_resumed.append(context.resumed)
+            return await super().work_with_history(context, prior_history)
+
+    actor = SpyActor(
+        proto,
+        FunctionModel(fake_model),
+        memory="enactment",
+        memory_store=store,
+        toolsets=[toolset],
+        limits=UsageLimits(request_limit=5),
+    )
+
+    ekey = MemoryStore.enactment_key(proto.content_hash, "worker", {"taskId": "N-42"})
+
+    # Turn 1: one-way Post p1 -> memory MUST persist.
+    tx1 = await actor({"protocol": proto.content_hash, "role": "worker", "record": worker_rec, "templates": eng.enabled(worker_rec, "worker")})
+    assert tx1["message"] == "Post"
+    assert store.load(ekey) != []
+    worker_rec = eng.apply(worker_rec, eng.decide(worker_rec, tx1))
+
+    # Turn 2: immediate redispatch with no reply -> history restored, prompt does not falsely claim a reply arrived.
+    tx2 = await actor({"protocol": proto.content_hash, "role": "worker", "record": worker_rec, "templates": eng.enabled(worker_rec, "worker")})
+    assert tx2["message"] == "Post"
+    assert "PRIVATE_WORK_ALPHA" in seen_history_turn2[0]
+    assert "protocol reply has arrived" not in seen_prompt_turn2[0].lower()
+    assert store.load(ekey) != []
+    worker_rec = eng.apply(worker_rec, eng.decide(worker_rec, tx2))
+
+    # Turn 3: immediate redispatch again -> sees both Turn 1 and Turn 2 private work, then Done clears memory.
+    tx3 = await actor({"protocol": proto.content_hash, "role": "worker", "record": worker_rec, "templates": eng.enabled(worker_rec, "worker")})
+    assert tx3["message"] == "Done"
+    assert seen_resumed == [False, True, True]
+    assert "PRIVATE_WORK_ALPHA" in seen_history_turn3[0]
+    assert "PRIVATE_WORK_BETA" in seen_history_turn3[0]
+    assert store.load(ekey) == []
