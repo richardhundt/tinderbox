@@ -50,6 +50,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.decision import DecisionModel, DecisionModelSettings
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.system_one import SystemOneModel
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.system_one import SystemOneProvider
 from pydantic_ai.settings import ModelSettings
@@ -308,6 +309,10 @@ class ModelConfig(PluginConfig):
     """Endpoint base URL (without `/chat/completions` or `/systemone`). If `None`, uses the provider's default endpoint from the environment."""
     key_env: str | None = None
     """Name of the environment variable holding the endpoint API key (the key itself is never stored in config files)."""
+    thinking_parts: Literal["auto", "tags", "field", False] | None = None
+    """How OpenAI-compatible `OpenAIChatModel` sends prior thinking parts back (`auto`, `tags`, `field`, or `false`). Omit to keep Pydantic AI's default."""
+    thinking_field: str | None = None
+    """JSON field name used for thinking parts on OpenAI-compatible endpoints (defaults to `reasoning_content` when `thinking_parts` is `field`)."""
 
     def key(self) -> str | None:
         """Return the API key from `os.environ[key_env]`, or `None` if `key_env` is unset.
@@ -520,7 +525,21 @@ class AgentRole(RoleActor[AgentConfig]):
         config = self.config.model
         if config.url is None:
             return config.name
-        return OpenAIChatModel(config.name, provider=OpenAIProvider(base_url=config.url, api_key=config.key()))
+        profile: OpenAIModelProfile | None = None
+        if config.thinking_parts is not None or config.thinking_field is not None:
+            profile_kwargs: dict[str, Any] = {}
+            if config.thinking_parts is not None:
+                profile_kwargs["openai_chat_send_back_thinking_parts"] = config.thinking_parts
+            if config.thinking_field is not None:
+                profile_kwargs["openai_chat_thinking_field"] = config.thinking_field
+            elif config.thinking_parts == "field":
+                profile_kwargs["openai_chat_thinking_field"] = "reasoning_content"
+            profile = OpenAIModelProfile(**profile_kwargs)
+        return OpenAIChatModel(
+            config.name,
+            provider=OpenAIProvider(base_url=config.url, api_key=config.key()),
+            profile=profile,
+        )
 
     def prompts(self, root: Path) -> Prompts:
         """Load prompt templates from `prompts` (relative to `root`) or return defaults."""
