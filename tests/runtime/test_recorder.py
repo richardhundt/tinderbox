@@ -122,7 +122,7 @@ async def test_traj_8_an_ask_that_failed_ends_its_run_as_an_error_and_the_next_a
         DESK.begin(runtime.host, refund, 1)
         with assigned(runtime, {**ACTORS, "support": telling(runtime, support, custom("tried"))}), recorder.listening(runtime.events):
             task = asyncio.create_task(runtime.run())
-            await until(lambda: len(runtime.parked()) == 1)
+            await until(lambda: len(runtime.parked()) == 1 and len(recorder.runs("Refund/support", R1)) >= 2 and recorder.runs("Refund/support", R1)[1].ended is not None)
             # Two asks, two runs: the first is asked again, and the second is parked.
             first, second = recorder.runs("Refund/support", R1)
             assert first.outcome is not None and first.outcome == {"cause": first.outcome["cause"], "attempt": 1, "error": "Flaky", "why": "the endpoint is down", "retry_after": 0.01}
