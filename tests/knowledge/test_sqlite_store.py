@@ -44,7 +44,7 @@ def test_store_6_a_store_that_is_opened_again_has_what_was_written_and_a_file_th
     with pytest.raises(InvalidStoreError, match="is not a database"):
         SqliteStore.open(tmp_path / "text.sqlite")
     sqlite3.connect(tmp_path / "other.sqlite").execute("create table t (x)").connection.close()
-    with pytest.raises(InvalidStoreError, match="is not a knowledge store of form 5"):
+    with pytest.raises(InvalidStoreError, match="is not a knowledge store of form 6"):
         SqliteStore.open(tmp_path / "other.sqlite")
 
 

@@ -24,15 +24,23 @@ from typing import Any, Self
 
 from pydantic import JsonValue
 
-from tinderbox.knowledge.model import AuthorityTier, EntityVersion, Link, RecordStatus, Ref, decode_grounding
+from tinderbox.knowledge.model import (
+    DEFAULT_SCOPE,
+    AuthorityTier,
+    EntityVersion,
+    Link,
+    RecordStatus,
+    Ref,
+    decode_grounding,
+)
 from tinderbox.knowledge.selection import Condition, Group, Selection
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Write
 
 APPLICATION_ID = 0x544B4E57
 """SQLite ``application_id`` magic number marking a Tinderbox knowledge store (``"TKNW"``)."""
 
-FORM = 5
-"""Database schema version stored in ``PRAGMA user_version``; ``open`` auto-upgrades forms 3 and 4 and rejects others."""
+FORM = 6
+"""Database schema version stored in ``PRAGMA user_version``; ``open`` auto-upgrades forms 3, 4, and 5 and rejects others."""
 
 _VERSION_TABLES = (
     """CREATE TABLE entity_versions (
@@ -42,6 +50,7 @@ _VERSION_TABLES = (
            version INTEGER NOT NULL,
            op TEXT NOT NULL,
            properties TEXT,
+           scope TEXT NOT NULL DEFAULT 'default',
            tier TEXT NOT NULL DEFAULT 'bronze',
            status TEXT NOT NULL DEFAULT 'active',
            valid_from TEXT NOT NULL,
@@ -53,10 +62,12 @@ _VERSION_TABLES = (
     "CREATE INDEX entity_versions_ref ON entity_versions (type, id, version)",
     "CREATE INDEX entity_versions_tx ON entity_versions (type, id, recorded_at, superseded_at)",
     "CREATE INDEX entity_versions_tier ON entity_versions (type, tier, status)",
+    "CREATE INDEX entity_versions_scope ON entity_versions (type, scope, tier, status)",
 )
 
 _TABLES = (
-    "CREATE TABLE entities (type TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (type, id)) WITHOUT ROWID",
+    "CREATE TABLE entities (type TEXT NOT NULL, id TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'default', PRIMARY KEY (type, id)) WITHOUT ROWID",
+    "CREATE INDEX entities_scope ON entities (type, scope, id)",
     """CREATE TABLE attributes (
            type TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
            value TEXT NOT NULL, text TEXT, number REAL,
@@ -169,13 +180,17 @@ class SqliteStore:
         except sqlite3.DatabaseError as error:
             connection.close()
             raise InvalidStoreError(f"{file_path} is not a database: {error}") from error
-        if application != APPLICATION_ID or form not in (3, 4, FORM):
+        if application != APPLICATION_ID or form not in (3, 4, 5, FORM):
             connection.close()
             raise InvalidStoreError(f"{file_path} is not a knowledge store of form {FORM}")
         if form == 3:
             cls._upgrade_3_to_5(connection)
+            cls._upgrade_5_to_6(connection)
         elif form == 4:
             cls._upgrade_4_to_5(connection)
+            cls._upgrade_5_to_6(connection)
+        elif form == 5:
+            cls._upgrade_5_to_6(connection)
         return cls(connection)
 
     @staticmethod
@@ -203,7 +218,7 @@ class SqliteStore:
                        VALUES (?, ?, 1, 'put', ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
                     (etype, eid, json.dumps(props, ensure_ascii=False), tier, status, vfrom or now, vto, now, authored_by, grounding),
                 )
-            connection.execute(f"PRAGMA user_version = {FORM}")
+            connection.execute("PRAGMA user_version = 5")
 
     @staticmethod
     def _upgrade_4_to_5(connection: sqlite3.Connection) -> None:
@@ -213,8 +228,22 @@ class SqliteStore:
             connection.execute("DROP INDEX IF EXISTS entity_history_tx")
             connection.execute("DROP INDEX IF EXISTS entity_history_tier")
             connection.execute("ALTER TABLE entity_history RENAME TO entity_versions")
-            for statement in _VERSION_TABLES[1:]:
+            for statement in _VERSION_TABLES[1:4]:
                 connection.execute(statement)
+            connection.execute("PRAGMA user_version = 5")
+
+    @staticmethod
+    def _upgrade_5_to_6(connection: sqlite3.Connection) -> None:
+        """Upgrade a form-5 store in place by adding ``scope`` columns and indexes."""
+        with connection:
+            ent_cols = {row[1] for row in connection.execute("PRAGMA table_info(entities)")}
+            if "scope" not in ent_cols:
+                connection.execute("ALTER TABLE entities ADD COLUMN scope TEXT NOT NULL DEFAULT 'default'")
+            connection.execute("CREATE INDEX IF NOT EXISTS entities_scope ON entities (type, scope, id)")
+            ver_cols = {row[1] for row in connection.execute("PRAGMA table_info(entity_versions)")}
+            if "scope" not in ver_cols:
+                connection.execute("ALTER TABLE entity_versions ADD COLUMN scope TEXT NOT NULL DEFAULT 'default'")
+            connection.execute("CREATE INDEX IF NOT EXISTS entity_versions_scope ON entity_versions (type, scope, tier, status)")
             connection.execute(f"PRAGMA user_version = {FORM}")
 
     @staticmethod
@@ -275,7 +304,26 @@ class SqliteStore:
 
     def _upsert_entity(self, connection: sqlite3.Connection, write: SetEntity) -> None:
         key = (write.ref.type, write.ref.id)
-        connection.execute("INSERT OR IGNORE INTO entities VALUES (?, ?)", key)
+        prev = connection.execute(
+            """SELECT version, scope, tier, status, valid_from, valid_to, recorded_at, authored_by, grounding
+               FROM entity_versions WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
+            key,
+        ).fetchone()
+        prev_ver = int(prev[0]) if prev is not None else 0
+        prev_scope = prev[1] if prev is not None else DEFAULT_SCOPE
+        prev_tier = prev[2] if prev is not None else "bronze"
+        prev_status = prev[3] if prev is not None else "active"
+        prev_vfrom = prev[4] if prev is not None else None
+        prev_vto = prev[5] if prev is not None else None
+        prev_rec = prev[6] if prev is not None else None
+        prev_author = prev[7] if prev is not None else None
+        prev_ground = prev[8] if prev is not None else None
+
+        scope = write.scope if write.scope is not None else prev_scope
+        connection.execute(
+            "INSERT INTO entities (type, id, scope) VALUES (?, ?, ?) ON CONFLICT(type, id) DO UPDATE SET scope = excluded.scope",
+            (*key, scope),
+        )
         connection.execute("DELETE FROM attributes WHERE type = ? AND id = ?", key)
         connection.execute("DELETE FROM search WHERE type = ? AND id = ?", key)
         connection.executemany(
@@ -284,24 +332,10 @@ class SqliteStore:
         )
         connection.executemany("INSERT INTO search VALUES (?, ?, ?, ?)", [(*key, name, text) for name, text in write.texts.items()])
 
-        prev = connection.execute(
-            """SELECT version, tier, status, valid_from, valid_to, recorded_at, authored_by, grounding
-               FROM entity_versions WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
-            key,
-        ).fetchone()
-        prev_ver = int(prev[0]) if prev is not None else 0
-        prev_tier = prev[1] if prev is not None else "bronze"
-        prev_status = prev[2] if prev is not None else "active"
-        prev_vfrom = prev[3] if prev is not None else None
-        prev_vto = prev[4] if prev is not None else None
-        prev_rec = prev[5] if prev is not None else None
-        prev_author = prev[6] if prev is not None else None
-        prev_ground = prev[7] if prev is not None else None
-
         props = {name: cell.value for name, cell in write.cells.items()}
         rec_at = _bump_timestamp(_norm_iso_utc(write.recorded_at) or _iso_utc(), prev_rec)
 
-        # System medallion & bi-temporal columns are strictly owned by SetEntity / entity_versions,
+        # System medallion, scope & bi-temporal columns are strictly owned by SetEntity / entity_versions,
         # completely isolated from domain properties in `attributes`.
         tier = write.tier or prev_tier
         status = write.status or (prev_status if prev is not None and prev_status == "active" else "active")
@@ -321,13 +355,14 @@ class SqliteStore:
         )
         connection.execute(
             """INSERT INTO entity_versions
-               (type, id, version, op, properties, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
+               (type, id, version, op, properties, scope, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
             (
                 *key,
                 prev_ver + 1,
                 write.op,
                 json.dumps(props, ensure_ascii=False),
+                scope,
                 tier,
                 status,
                 valid_from,
@@ -346,21 +381,21 @@ class SqliteStore:
         connection.execute("DELETE FROM links WHERE (source_type = ? AND source_id = ?) OR (target_type = ? AND target_id = ?)", (*key, *key))
 
         prev = connection.execute(
-            """SELECT version, tier, valid_from, recorded_at, authored_by, grounding
+            """SELECT version, scope, tier, valid_from, recorded_at, authored_by, grounding
                FROM entity_versions WHERE type = ? AND id = ? ORDER BY version DESC LIMIT 1""",
             key,
         ).fetchone()
         if prev is not None:
-            rec_at = _bump_timestamp(_norm_iso_utc(write.recorded_at) or _iso_utc(), prev[3])
+            rec_at = _bump_timestamp(_norm_iso_utc(write.recorded_at) or _iso_utc(), prev[4])
             connection.execute(
                 "UPDATE entity_versions SET superseded_at = ? WHERE type = ? AND id = ? AND superseded_at IS NULL",
                 (rec_at, *key),
             )
             connection.execute(
                 """INSERT INTO entity_versions
-                   (type, id, version, op, properties, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
-                   VALUES (?, ?, ?, 'delete', NULL, ?, 'revoked', ?, ?, ?, NULL, ?, ?)""",
-                (*key, int(prev[0]) + 1, prev[1], prev[2], rec_at, rec_at, write.authored_by or prev[4], prev[5]),
+                   (type, id, version, op, properties, scope, tier, status, valid_from, valid_to, recorded_at, superseded_at, authored_by, grounding)
+                   VALUES (?, ?, ?, 'delete', NULL, ?, ?, 'revoked', ?, ?, ?, NULL, ?, ?)""",
+                (*key, int(prev[0]) + 1, prev[1], prev[2], prev[3], rec_at, rec_at, write.authored_by or prev[5], prev[6]),
             )
 
     @staticmethod
@@ -380,9 +415,27 @@ class SqliteStore:
             rows = self._connection.execute("SELECT name, value FROM attributes WHERE type = ? AND id = ? ORDER BY name", (ref.type, ref.id))
             return {name: json.loads(value) for name, value in rows}
 
+    def entity_scope(self, ref: Ref) -> str | None:
+        with self._lock:
+            row = self._connection.execute("SELECT scope FROM entities WHERE type = ? AND id = ?", (ref.type, ref.id)).fetchone()
+            return None if row is None else str(row[0])
+
+    def list_scopes(self, type: str | None = None) -> list[str]:
+        with self._lock:
+            if type is not None:
+                rows = self._connection.execute("SELECT DISTINCT scope FROM entities WHERE type = ? ORDER BY scope ASC", (type,))
+            else:
+                rows = self._connection.execute("SELECT DISTINCT scope FROM entities ORDER BY scope ASC")
+            return [str(scope) for (scope,) in rows]
+
     def entities(self, selection: Selection) -> list[tuple[Ref, dict[str, JsonValue]]]:
         arguments: list[Any] = [selection.type]
         sql = "SELECT e.id FROM entities e WHERE e.type = ?"
+        if selection.scopes is not None:
+            if len(selection.scopes) == 0:
+                return []
+            sql += f" AND e.scope IN ({', '.join('?' for _ in selection.scopes)})"
+            arguments.extend(selection.scopes)
         for node in selection.where:
             sql += " AND " + self._compile_where(node, arguments)
         orders = []
@@ -452,28 +505,51 @@ class SqliteStore:
                 for source_type, source_id, link, target_type, target_id in self._connection.execute(sql, arguments)
             ]
 
-    def candidates(self, trigrams: Sequence[str], type: str | None, limit: int) -> list[Candidate]:
+    def candidates(
+        self,
+        trigrams: Sequence[str],
+        type: str | None,
+        limit: int,
+        *,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Candidate]:
         if len(trigrams) == 0:
             return []
+        scope_list = list(scopes) if scopes is not None else None
+        if scope_list is not None and len(scope_list) == 0:
+            return []
         match = "body : (" + " OR ".join('"' + trigram.replace('"', '""') + '"' for trigram in trigrams) + ")"
-        sql, arguments = "SELECT type, id, name, body FROM search WHERE search MATCH ?", [match]
-        if type is not None:
-            sql += " AND type = ?"
-            arguments.append(type)
+        if scope_list is None:
+            sql, arguments = "SELECT type, id, name, body FROM search WHERE search MATCH ?", [match]
+            if type is not None:
+                sql += " AND type = ?"
+                arguments.append(type)
+            order_col = "rank"
+        else:
+            sql = (
+                "SELECT s.type, s.id, s.name, s.body FROM search s "
+                "JOIN entities e ON e.type = s.type AND e.id = s.id "
+                f"WHERE search MATCH ? AND e.scope IN ({', '.join('?' for _ in scope_list)})"
+            )
+            arguments = [match, *scope_list]
+            if type is not None:
+                sql += " AND s.type = ?"
+                arguments.append(type)
+            order_col = "s.rank"
         with self._lock:
-            rows = self._connection.execute(sql + " ORDER BY rank LIMIT ?", [*arguments, limit])
+            rows = self._connection.execute(f"{sql} ORDER BY {order_col} LIMIT ?", [*arguments, limit])
             return [Candidate(ref=Ref(type=type_, id=id), name=name, text=text) for type_, id, name, text in rows]
 
     # -- bi-temporal & medallion history reads -----------------------------------------
 
     _VERSION_COLS = (
-        "seq, type, id, version, op, properties, tier, status, valid_from, valid_to,"
+        "seq, type, id, version, op, properties, scope, tier, status, valid_from, valid_to,"
         " recorded_at, superseded_at, authored_by, grounding"
     )
 
     @staticmethod
     def _row_to_version(row: tuple[Any, ...]) -> EntityVersion:
-        summary, detail = decode_grounding(row[13])
+        summary, detail = decode_grounding(row[14])
         return EntityVersion(
             seq=int(row[0]),
             type=row[1],
@@ -481,13 +557,14 @@ class SqliteStore:
             version=int(row[3]),
             op=row[4],
             properties=None if row[5] is None else json.loads(row[5]),
-            tier=row[6],
-            status=row[7],
-            valid_from=row[8],
-            valid_to=row[9],
-            recorded_at=row[10],
-            superseded_at=row[11],
-            authored_by=row[12],
+            scope=row[6],
+            tier=row[7],
+            status=row[8],
+            valid_from=row[9],
+            valid_to=row[10],
+            recorded_at=row[11],
+            superseded_at=row[12],
+            authored_by=row[13],
             grounding=summary,
             grounding_detail=detail,
         )
@@ -525,6 +602,7 @@ class SqliteStore:
         tier: AuthorityTier | None = None,
         min_tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         valid_at: str | None = None,
         recorded_at: str | None = None,
         limit: int = 50,
@@ -539,6 +617,12 @@ class SqliteStore:
             args.extend([tx, tx])
         else:
             sql += " AND superseded_at IS NULL"
+        if scopes is not None:
+            scope_list = list(scopes)
+            if not scope_list:
+                return []
+            sql += f" AND scope IN ({', '.join('?' for _ in scope_list)})"
+            args.extend(scope_list)
         if tier is not None:
             sql += " AND tier = ?"
             args.append(tier)
@@ -567,6 +651,7 @@ class SqliteStore:
         types: Sequence[str] | None = None,
         tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[EntityVersion]:
         sql = f"SELECT {self._VERSION_COLS} FROM entity_versions WHERE seq > ? AND op != 'delete'"
@@ -577,6 +662,12 @@ class SqliteStore:
                 return []
             sql += f" AND type IN ({', '.join('?' for _ in type_list)})"
             args.extend(type_list)
+        if scopes is not None:
+            scope_list = list(scopes)
+            if not scope_list:
+                return []
+            sql += f" AND scope IN ({', '.join('?' for _ in scope_list)})"
+            args.extend(scope_list)
         if tier is not None:
             sql += " AND tier = ?"
             args.append(tier)

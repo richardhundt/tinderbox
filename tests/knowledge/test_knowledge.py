@@ -188,7 +188,7 @@ async def test_ont_7_an_ontology_that_what_is_there_does_not_fit_is_refused_and_
 
 async def test_kb_1_an_entity_is_put_and_got_with_each_value_in_its_normal_form(empty: KnowledgeBase) -> None:
     made = await empty.put("Customer", {"customer_id": "C-1", "name": "Hans Müller", "since": "2024-03-01T09:00:00+01:00"})
-    assert made.model_dump() == {"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Hans Müller", "since": "2024-03-01T08:00:00.000000Z"}}
+    assert made.model_dump() == {"type": "Customer", "id": "C-1", "properties": {"customer_id": "C-1", "name": "Hans Müller", "since": "2024-03-01T08:00:00.000000Z"}, "scope": "default"}
     assert await empty.get("Customer", "C-1") == made and made.ref == customer("C-1")
     with pytest.raises(NotFoundError, match="there is no Customer 'C-9'"):
         await empty.get("Customer", "C-9")

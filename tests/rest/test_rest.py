@@ -26,7 +26,7 @@ def test_rest_1_the_ontology_and_one_entity(client: TestClient) -> None:
     assert client.get("/ontology").json()["entity_types"][0]["label"] == "Customer"
     assert Ontology.model_validate(client.get("/ontology").json()) == Ontology.model_validate(SHOP)
     got = client.get("/entities/Order/O-1")
-    assert got.status_code == 200 and got.json() == {"type": "Order", "id": "O-1", "properties": ORDERS[0]}
+    assert got.status_code == 200 and got.json() == {"type": "Order", "id": "O-1", "properties": ORDERS[0], "scope": "default"}
     missing = client.get("/entities/Order/O-9")
     assert missing.status_code == 404 and missing.json() == {"error": "NotFoundError", "why": "there is no Order 'O-9'"}
 
@@ -217,7 +217,7 @@ def test_rest_11_the_api_says_what_it_is_and_no_route_but_the_sign_in_is_open(ap
     }
     open_routes = sorted(f"{method.upper()} {path}" for path, item in spec["paths"].items() for method, said in item.items() if said.get("security") != [{"OAuth2PasswordBearer": []}])
     assert open_routes == ["POST /token"]
-    assert len(spec["paths"]) == 23 and spec["info"]["title"] == "Tinderbox knowledge server"
+    assert len(spec["paths"]) == 24 and spec["info"]["title"] == "Tinderbox knowledge server"
     # Each body and answer is a model with a name.
     for name in ("Entity", "EntityVersion", "Link", "SearchHit", "Ontology", "Put", "Patch", "Grant", "CreatedPrincipalResponse", "TokenResponse", "Me", "PrincipalResponse"):
         assert name in spec["components"]["schemas"], name
@@ -252,7 +252,7 @@ def test_rest_13_the_id_of_one_entity_is_the_rest_of_the_path(client: TestClient
     for id in ("docs/server.md:3", "a/b/c", "a//b", "/a", "a/", "50% off/a?b#c", "é/ü"):
         path = f"/entities/Order/{quote(id, safe='')}"
         made = client.put(path, json={"price": "1.00"})
-        assert made.status_code == 200 and made.json() == {"type": "Order", "id": id, "properties": {"order_id": id, "price": "1.00"}}
+        assert made.status_code == 200 and made.json() == {"type": "Order", "id": id, "properties": {"order_id": id, "price": "1.00"}, "scope": "default"}
         assert client.get(path).json()["id"] == id
         assert client.patch(path, json={"note": "kept"}).json()["properties"]["note"] == "kept"
         assert ids(client.get("/entities/Order", params={"order_id": f'in.("{id}")'})) == [id]

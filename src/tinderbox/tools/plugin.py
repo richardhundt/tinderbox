@@ -38,6 +38,8 @@ class KnowledgeToolsConfig(PluginConfig):
     """Optional minimum medallion authority tier visible to these roles."""
     active_only: bool = False
     """If ``True``, excludes expired, revoked, and superseded records from reads."""
+    scopes: list[str] | None = None
+    """Optional knowledge-graph scope partition restricting every read tool call."""
 
 
 class KnowledgeToolsPlugin(Plugin[KnowledgeToolsConfig]):
@@ -65,4 +67,5 @@ class KnowledgeToolsPlugin(Plugin[KnowledgeToolsConfig]):
             include_types=self.config.include_types,
             min_tier=self.config.min_tier,
             active_only=self.config.active_only,
+            scopes=self.config.scopes,
         )

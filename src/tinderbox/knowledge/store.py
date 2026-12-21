@@ -52,6 +52,7 @@ class SetEntity:
     ref: Ref
     cells: Mapping[str, Cell]
     texts: Mapping[str, str]
+    scope: str | None = None
     op: Literal["put", "promote", "revoke"] = "put"
     tier: AuthorityTier | None = None
     status: RecordStatus | None = None
@@ -135,6 +136,14 @@ class Store(Protocol):
         """Return the property map of *ref*, or ``None`` if the entity does not exist."""
         ...
 
+    def entity_scope(self, ref: Ref) -> str | None:
+        """Return the scope of *ref*, or ``None`` if the entity does not exist."""
+        ...
+
+    def list_scopes(self, type: str | None = None) -> list[str]:
+        """Return sorted distinct scopes present among stored entities, optionally restricted to *type*."""
+        ...
+
     def entities(self, selection: Selection) -> list[tuple[Ref, dict[str, JsonValue]]]:
         """Return entities matching *selection* in the selection's requested order."""
         ...
@@ -143,10 +152,18 @@ class Store(Protocol):
         """Return links matching all non-``None`` filters among *source*, *type*, and *target*."""
         ...
 
-    def candidates(self, trigrams: Sequence[str], type: str | None, limit: int) -> list[Candidate]:
+    def candidates(
+        self,
+        trigrams: Sequence[str],
+        type: str | None,
+        limit: int,
+        *,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Candidate]:
         """Return up to *limit* candidate texts containing at least one trigram in *trigrams*.
 
         If *type* is not ``None``, restricts results to entities of that type.
+        If *scopes* is not ``None``, restricts results to entities in those scopes.
         """
         ...
 
@@ -165,12 +182,13 @@ class Store(Protocol):
         tier: AuthorityTier | None = None,
         min_tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         valid_at: str | None = None,
         recorded_at: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[EntityVersion]:
-        """Query bi-temporal entity versions of *type* filtered by medallion tier and time."""
+        """Query bi-temporal entity versions of *type* filtered by medallion tier, scope, and time."""
         ...
 
     def history_since(
@@ -180,6 +198,7 @@ class Store(Protocol):
         types: Sequence[str] | None = None,
         tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[EntityVersion]:
         """Return ``entity_versions`` rows with ``seq > after_seq`` ordered ascending by ``seq``."""

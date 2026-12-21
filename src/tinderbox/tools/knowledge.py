@@ -18,7 +18,7 @@ can correct and retry its query.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,7 +28,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from tinderbox.actors import TurnContext
 from tinderbox.gate import READ
-from tinderbox.knowledge import TIER_RANK, AuthorityTier, Entity, Knowledge, NotFoundError, Ref, parse_query_params
+from tinderbox.knowledge import TIER_RANK, AuthorityTier, Entity, Knowledge, NotFoundError, Ref, parse_query_params, validate_scope
 from tinderbox.service import KnowledgeService
 
 DESCRIPTIONS: dict[str, str] = {
@@ -80,6 +80,7 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         include_types: bool = True,
         min_tier: AuthorityTier | None = None,
         active_only: bool = False,
+        scopes: Sequence[str] | None = None,
     ) -> None:
         super().__init__()
         unknown = sorted(set(descriptions or {}) - set(DESCRIPTIONS))
@@ -92,6 +93,10 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         """Optional minimum medallion authority tier visible through these read tools."""
         self.active_only = active_only
         """If ``True``, excludes expired, revoked, and superseded records at read time."""
+        self.scopes: tuple[str, ...] | None = (
+            tuple(dict.fromkeys(validate_scope(one) for one in scopes)) if scopes is not None else None
+        )
+        """Optional knowledge-graph scope partition restricting every read tool call."""
         texts = {**DESCRIPTIONS, **(descriptions or {})}
         if include_types:
             self.add_function(self.types, takes_ctx=True, name=f"{prefix}types", description=texts["types"])
@@ -100,7 +105,18 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         self.add_function(self.search, takes_ctx=True, name=f"{prefix}search", description=texts["search"])
         self.add_function(self.neighbours, takes_ctx=True, name=f"{prefix}neighbours", description=texts["neighbours"])
 
+    def _effective_scopes(self, requested: Sequence[str] | None) -> tuple[str, ...] | None:
+        norm = tuple(dict.fromkeys(validate_scope(one) for one in requested)) if requested is not None else None
+        if self.scopes is None:
+            return norm
+        if norm is None:
+            return self.scopes
+        allowed = set(self.scopes)
+        return tuple(one for one in norm if one in allowed)
+
     async def _visible(self, kb: Knowledge, entity: Entity) -> bool:
+        if self.scopes is not None and entity.scope not in self.scopes:
+            return False
         if self.min_tier is None and not self.active_only:
             return True
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if self.active_only else None
@@ -183,14 +199,16 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         type: str,
         query: dict[str, str] | None = None,
         limit: int | None = None,
+        scopes: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Args:
             type: The type of the entities, as `knowledge_types` names it.
             query: Conditions, order, limit and select, in PostgREST's syntax. Left out: the first entities by their id.
             limit: Optional maximum number of entities to return.
+            scopes: Optional knowledge-graph scopes to restrict results.
         """
-        return await self.run_read(self._find(ctx, type, query, limit))
+        return await self.run_read(self._find(ctx, type, query, limit, scopes))
 
     async def _find(
         self,
@@ -198,7 +216,9 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
         type: str,
         query: dict[str, str] | None,
         limit: int | None = None,
+        scopes: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        eff_scopes = self._effective_scopes(scopes)
         q = dict(query or {})
         if limit is not None and "limit" not in q:
             q["limit"] = str(limit)
@@ -216,39 +236,75 @@ class KnowledgeTools(FunctionToolset[TurnContext]):
                 kb = await self.scoped_knowledge(ctx)
                 try:
                     entity = await kb.get(type, target_id)
+                    if eff_scopes is not None and entity.scope not in eff_scopes:
+                        return []
                     return [entity.model_dump()] if await self._visible(kb, entity) else []
                 except NotFoundError:
                     return []
         kb = await self.scoped_knowledge(ctx)
         parsed = parse_query_params({"limit": str(self.limit), **q})
-        found = await kb.find(type, parsed)
+        found = await kb.find(type, parsed, scopes=eff_scopes)
         return [one.model_dump() for one in found if await self._visible(kb, one)]
 
-    async def search(self, ctx: RunContext[TurnContext], text: str, type: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
+    async def search(
+        self,
+        ctx: RunContext[TurnContext],
+        text: str,
+        type: str | None = None,
+        limit: int = 10,
+        scopes: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Args:
             text: The text to look for.
             type: Look in one type only. Left out: in every type that you may read.
             limit: How many results at most.
+            scopes: Optional knowledge-graph scopes to restrict results.
         """
-        return await self.run_read(self._search(ctx, text, type, limit))
+        return await self.run_read(self._search(ctx, text, type, limit, scopes))
 
-    async def _search(self, ctx: RunContext[TurnContext], text: str, type: str | None, limit: int) -> list[dict[str, Any]]:
+    async def _search(
+        self,
+        ctx: RunContext[TurnContext],
+        text: str,
+        type: str | None,
+        limit: int,
+        scopes: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         kb = await self.scoped_knowledge(ctx)
-        hits = await kb.search(text, type=type, limit=limit)
+        eff_scopes = self._effective_scopes(scopes)
+        hits = await kb.search(text, type=type, scopes=eff_scopes, limit=limit)
         return [one.model_dump() for one in hits if await self._visible(kb, one.entity)]
 
-    async def neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool = False) -> list[dict[str, Any]]:
+    async def neighbours(
+        self,
+        ctx: RunContext[TurnContext],
+        type: str,
+        id: str,
+        relationship: str,
+        incoming: bool = False,
+        scopes: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Args:
             type: The type of the entity.
             id: The id of the entity.
             relationship: The type of the relationship, as `knowledge_types` names it.
             incoming: False for the entities that this one links to; true for the ones that link to it.
+            scopes: Optional knowledge-graph scopes to restrict neighbouring entities.
         """
-        return await self.run_read(self._neighbours(ctx, type, id, relationship, incoming))
+        return await self.run_read(self._neighbours(ctx, type, id, relationship, incoming, scopes))
 
-    async def _neighbours(self, ctx: RunContext[TurnContext], type: str, id: str, relationship: str, incoming: bool) -> list[dict[str, Any]]:
+    async def _neighbours(
+        self,
+        ctx: RunContext[TurnContext],
+        type: str,
+        id: str,
+        relationship: str,
+        incoming: bool,
+        scopes: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         kb = await self.scoped_knowledge(ctx)
-        found = await kb.neighbours(Ref(type=type, id=id), relationship, incoming=incoming)
+        eff_scopes = self._effective_scopes(scopes)
+        found = await kb.neighbours(Ref(type=type, id=id), relationship, incoming=incoming, scopes=eff_scopes)
         return [one.model_dump() for one in found if await self._visible(kb, one)]

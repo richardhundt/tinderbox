@@ -23,6 +23,7 @@ from typing import Any, Protocol, Self
 from pydantic import JsonValue
 
 from tinderbox.knowledge.model import (
+    DEFAULT_SCOPE,
     AuthorityError,
     AuthorityTier,
     Change,
@@ -41,6 +42,7 @@ from tinderbox.knowledge.model import (
     Ref,
     SearchHit,
     encode_grounding,
+    validate_scope,
 )
 from tinderbox.knowledge.ontology import Ontology, SchemaViolationError
 from tinderbox.knowledge.query import ParsedQuery
@@ -91,21 +93,38 @@ class Knowledge(Protocol):
 
     async def get(self, type: str, id: str) -> Entity: ...
 
-    async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]: ...
+    async def find(self, type: str, query: ParsedQuery | None = None, *, scopes: Sequence[str] | None = None) -> list[Entity]: ...
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]: ...
+    async def search(
+        self,
+        text: str,
+        *,
+        type: str | None = None,
+        scopes: Sequence[str] | None = None,
+        limit: int = 20,
+        min_score: float = 0.5,
+    ) -> list[SearchHit]: ...
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]: ...
 
-    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]: ...
+    async def neighbours(
+        self,
+        entity: Ref,
+        type: str,
+        *,
+        incoming: bool = False,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Entity]: ...
+
+    async def list_scopes(self, type: str | None = None) -> list[str]: ...
 
     async def apply(self, changes: Sequence[Change], *, mark: tuple[str, JsonValue] | None = None) -> None: ...
 
     async def mark(self, name: str) -> JsonValue | None: ...
 
-    async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity: ...
+    async def put(self, type: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity: ...
 
-    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity: ...
+    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity: ...
 
     async def delete(self, type: str, id: str) -> None: ...
 
@@ -124,6 +143,7 @@ class Knowledge(Protocol):
         tier: AuthorityTier | None = None,
         min_tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         valid_at: str | None = None,
         recorded_at: str | None = None,
         limit: int = 50,
@@ -137,6 +157,7 @@ class Knowledge(Protocol):
         types: Sequence[str] | None = None,
         tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[EntityVersion]: ...
 
@@ -272,6 +293,12 @@ class KnowledgeBase:
 
     # -- reads -------------------------------------------------------------------------
 
+    @staticmethod
+    def _normalize_scopes(scopes: Sequence[str] | None) -> tuple[str, ...] | None:
+        if scopes is None:
+            return None
+        return tuple(dict.fromkeys(validate_scope(one) for one in scopes))
+
     async def get(self, type: str, id: str) -> Entity:
         """Return the entity identified by *type* and *id*.
 
@@ -280,25 +307,58 @@ class KnowledgeBase:
             NotFoundError: If no matching entity exists.
         """
         self.ontology.entity_type(type)
-        properties = await asyncio.to_thread(self.store.entity, Ref(type=type, id=id))
+        ref = Ref(type=type, id=id)
+
+        def _fetch() -> tuple[dict[str, JsonValue] | None, str | None]:
+            props = self.store.entity(ref)
+            if props is None:
+                return None, None
+            return props, self.store.entity_scope(ref)
+
+        properties, scope = await asyncio.to_thread(_fetch)
         if properties is None:
             raise NotFoundError(f"there is no {type} '{id}'")
-        return Entity(type=type, id=id, properties=properties)
+        return Entity(type=type, id=id, properties=properties, scope=scope or DEFAULT_SCOPE)
 
-    async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
-        """Return entities of *type* matching *query*.
+    async def find(
+        self,
+        type: str,
+        query: ParsedQuery | None = None,
+        *,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Entity]:
+        """Return entities of *type* matching *query* and optional *scopes*.
 
         If *query* is ``None``, returns the first 50 entities ordered by id.
         """
-        selection = compile_query(self.ontology, type, query if query is not None else ParsedQuery())
-        rows = await asyncio.to_thread(self.store.entities, selection)
+        norm_scopes = self._normalize_scopes(scopes)
+        selection = compile_query(self.ontology, type, query if query is not None else ParsedQuery(), scopes=norm_scopes)
+
+        def _fetch() -> list[tuple[Ref, dict[str, JsonValue], str]]:
+            rows = self.store.entities(selection)
+            return [(ref, props, self.store.entity_scope(ref) or DEFAULT_SCOPE) for ref, props in rows]
+
+        rows = await asyncio.to_thread(_fetch)
         chosen = selection.select
         return [
-            Entity(type=ref.type, id=ref.id, properties=properties if chosen is None else {name: properties[name] for name in chosen if name in properties})
-            for ref, properties in rows
+            Entity(
+                type=ref.type,
+                id=ref.id,
+                properties=properties if chosen is None else {name: properties[name] for name in chosen if name in properties},
+                scope=scope,
+            )
+            for ref, properties, scope in rows
         ]
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]:
+    async def search(
+        self,
+        text: str,
+        *,
+        type: str | None = None,
+        scopes: Sequence[str] | None = None,
+        limit: int = 20,
+        min_score: float = 0.5,
+    ) -> list[SearchHit]:
         """Search text properties by trigram overlap and return matches ranked best-first.
 
         Matching is case-insensitive with diacritics stripped. A score of ``1.0``
@@ -307,19 +367,25 @@ class KnowledgeBase:
         Args:
             text: Search string (must fold to at least three characters).
             type: Optional entity type label to restrict results.
+            scopes: Optional entity scopes to restrict results.
             limit: Maximum number of matches to return.
             min_score: Minimum trigram overlap fraction required to include a match.
 
         Raises:
             SchemaViolationError: If *type* is given and not in the ontology.
-            ValueError: If *text* folds to fewer than three characters.
+            ValueError: If *text* folds to fewer than three characters or any scope is blank.
         """
         if type is not None:
             self.ontology.entity_type(type)
+        norm_scopes = self._normalize_scopes(scopes)
         wanted = trigrams(self.fold(text))
         if len(wanted) == 0:
             raise ValueError("a search needs three characters or more")
-        candidates = await asyncio.to_thread(self.store.candidates, sorted(set(wanted)), type, CANDIDATES)
+        if norm_scopes is not None and len(norm_scopes) == 0:
+            return []
+        candidates = await asyncio.to_thread(
+            lambda: self.store.candidates(sorted(set(wanted)), type, CANDIDATES, scopes=norm_scopes)
+        )
         best: dict[Ref, float] = {}
         for candidate in candidates:
             score = self.score(wanted, candidate.text)
@@ -341,14 +407,33 @@ class KnowledgeBase:
         """Return all links matching the provided *source*, *type*, and *target* filters."""
         return await asyncio.to_thread(self.store.links, source, type, target)
 
-    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
+    async def neighbours(
+        self,
+        entity: Ref,
+        type: str,
+        *,
+        incoming: bool = False,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Entity]:
         """Return entities one *type* link away from *entity*.
 
         Returns outgoing targets by default, or incoming sources if *incoming* is ``True``.
+        When *scopes* is provided, includes only neighbouring entities whose scope is in *scopes*.
         """
+        norm_scopes = self._normalize_scopes(scopes)
         found = await (self.links(target=entity, type=type) if incoming else self.links(source=entity, type=type))
         refs = [link.source if incoming else link.target for link in found]
-        return [await self.get(ref.type, ref.id) for ref in refs]
+        entities = [await self.get(ref.type, ref.id) for ref in refs]
+        if norm_scopes is not None:
+            allowed = set(norm_scopes)
+            return [one for one in entities if one.scope in allowed]
+        return entities
+
+    async def list_scopes(self, type: str | None = None) -> list[str]:
+        """Return sorted distinct entity scopes present in the store, optionally restricted to *type*."""
+        if type is not None:
+            self.ontology.entity_type(type)
+        return await asyncio.to_thread(self.store.list_scopes, type)
 
     # -- writes ------------------------------------------------------------------------
 
@@ -426,6 +511,7 @@ class KnowledgeBase:
                         eff_valid_to = _iso_utc(now_dt + et.silver_ttl)
                 eff_grounding = encode_grounding(change.grounding)
 
+                eff_scope = validate_scope(change.scope) if change.scope is not None else None
                 base_write = self._set(self.ontology, change.type, properties)
                 if isinstance(change, Patch) and base_write.ref.id != change.id:
                     raise SchemaViolationError(f"the identity of {change.type} '{change.id}' does not change")
@@ -433,6 +519,7 @@ class KnowledgeBase:
                     ref=base_write.ref,
                     cells=base_write.cells,
                     texts=base_write.texts,
+                    scope=eff_scope,
                     tier=eff_tier,
                     valid_to=eff_valid_to,
                     authored_by=change.authored_by,
@@ -474,14 +561,14 @@ class KnowledgeBase:
             raise SchemaViolationError(f"a {type} has {', '.join(repr(name) for name in missing)}")
         return SetEntity(Ref(type=type, id=str(cells[entity_type.identity.name].value)), cells, texts)
 
-    async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
+    async def put(self, type: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity:
         """Create an entity of *type*, or replace all properties of the existing entity with the same identity."""
-        await self.apply([Put(type=type, properties=dict(properties))])
+        await self.apply([Put(type=type, properties=dict(properties), scope=scope)])
         return await self.get(type, str(properties[self.ontology.entity_type(type).identity.name]))
 
-    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
+    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity:
         """Update selected properties on an existing entity; ``None`` values unset those properties."""
-        await self.apply([Patch(type=type, id=id, properties=dict(properties))])
+        await self.apply([Patch(type=type, id=id, properties=dict(properties), scope=scope)])
         return await self.get(type, id)
 
     async def delete(self, type: str, id: str) -> None:
@@ -525,19 +612,22 @@ class KnowledgeBase:
         tier: AuthorityTier | None = None,
         min_tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         valid_at: str | None = None,
         recorded_at: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[EntityVersion]:
-        """Query bi-temporal versions of *type* filtered by medallion tier, status, and time."""
+        """Query bi-temporal versions of *type* filtered by medallion tier, status, scope, and time."""
         self.ontology.entity_type(type)
+        norm_scopes = self._normalize_scopes(scopes)
         return await asyncio.to_thread(
             lambda: self.store.versions(
                 type,
                 tier=tier,
                 min_tier=min_tier,
                 status=status,
+                scopes=norm_scopes,
                 valid_at=valid_at,
                 recorded_at=recorded_at,
                 limit=limit,
@@ -552,18 +642,21 @@ class KnowledgeBase:
         types: Sequence[str] | None = None,
         tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[EntityVersion]:
         """Return ``entity_versions`` rows with ``seq > after_seq`` ordered ascending by ``seq``."""
         if types is not None:
             for label in types:
                 self.ontology.entity_type(label)
+        norm_scopes = self._normalize_scopes(scopes)
         return await asyncio.to_thread(
             lambda: self.store.history_since(
                 after_seq,
                 types=types,
                 tier=tier,
                 status=status,
+                scopes=norm_scopes,
                 limit=limit,
             )
         )

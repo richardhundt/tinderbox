@@ -82,9 +82,11 @@ class Selection:
     offset: int = 0
     select: list[str] | None = None
     """Property names to include in results, or ``None`` for all properties."""
+    scopes: tuple[str, ...] | None = None
+    """Optional knowledge-graph scope filter, or ``None`` for all scopes."""
 
 
-def compile_query(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selection:
+def compile_query(ontology: Ontology, type: str, parsed: ParsedQuery, *, scopes: tuple[str, ...] | None = None) -> Selection:
     """Compile *parsed* into a ``Selection`` for entities of *type* under *ontology*.
 
     Raises:
@@ -109,7 +111,7 @@ def compile_query(ontology: Ontology, type: str, parsed: ParsedQuery) -> Selecti
         prop = _property(entity_type, term.field)
         order.append(Order(prop.name, _column(ontology, entity_type, prop), term.direction == "desc", term.nulls))
     where = [_node(ontology, entity_type, node) for node in parsed.filters]
-    return Selection(type=type, where=where, order=order, limit=parsed.limit, offset=parsed.offset, select=select)
+    return Selection(type=type, where=where, order=order, limit=parsed.limit, offset=parsed.offset, select=select, scopes=scopes)
 
 
 def _property(entity_type: EntityType, name: str) -> Property:

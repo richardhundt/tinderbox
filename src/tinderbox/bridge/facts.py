@@ -27,7 +27,7 @@ from charter.model.models import Adornment
 from charter.model.protocol import Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from tinderbox.knowledge import AuthorityTier, Change, Grounding, Join, Merge, Ontology, Ref, parse_duration
+from tinderbox.knowledge import AuthorityTier, Change, Grounding, Join, Merge, Ontology, Ref, parse_duration, validate_scope
 
 
 class InvalidFactsError(ValueError):
@@ -50,6 +50,8 @@ class EntityFact(BaseModel):
     """Message parameter supplying the entity's identity value."""
     set: dict[str, str] = {}
     """Mapping from entity property name to message parameter name."""
+    scope: str | None = None
+    """Optional knowledge-graph scope override for projected entities."""
     tier: AuthorityTier | None = None
     """Optional medallion tier override for this projection."""
     ttl: str | None = None
@@ -62,6 +64,13 @@ class EntityFact(BaseModel):
     def _check_ttl(cls, value: str | None) -> str | None:
         if value is not None:
             parse_duration(value)
+        return value
+
+    @field_validator("scope")
+    @classmethod
+    def _check_scope(cls, value: str | None) -> str | None:
+        if value is not None:
+            return validate_scope(value)
         return value
 
 
@@ -197,7 +206,7 @@ class Facts(BaseModel):
                     or "tinderbox" in et.extensions
                 )
                 if not has_medallion:
-                    made.append(Merge(type=fact.entity, properties=properties))
+                    made.append(Merge(type=fact.entity, properties=properties, scope=fact.scope))
                 else:
                     eff_tier = self.resolved_tier(fact, ontology, default_tier=default_tier)
                     ttl_delta = parse_duration(fact.ttl)
@@ -215,6 +224,7 @@ class Facts(BaseModel):
                         Merge(
                             type=fact.entity,
                             properties=properties,
+                            scope=fact.scope,
                             tier=eff_tier,
                             valid_to=valid_to,
                             authored_by=actor or f"bridge:{protocol}/{message}",

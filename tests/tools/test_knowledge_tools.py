@@ -52,10 +52,10 @@ async def test_tool_2_each_tool_gives_what_the_knowledge_base_has(service: Knowl
     tools = KnowledgeTools(service)
     assert await read(tools, context, "knowledge_get", type="Order", id="O-1") == (
         "success",
-        {"type": "Order", "id": "O-1", "properties": {"item": "Trail Runner shoes, size 44", "order_id": "O-1", "price": "89.90", "status": "delivered"}},
+        {"type": "Order", "id": "O-1", "properties": {"item": "Trail Runner shoes, size 44", "order_id": "O-1", "price": "89.90", "status": "delivered"}, "scope": "default"},
     )
     _, found = await read(tools, context, "knowledge_find", type="Order", query={"price": "gt.50", "order": "price.desc", "select": "price"})
-    assert found == [{"type": "Order", "id": "O-3", "properties": {"price": "249.00"}}, {"type": "Order", "id": "O-1", "properties": {"price": "89.90"}}]
+    assert found == [{"type": "Order", "id": "O-3", "properties": {"price": "249.00"}, "scope": "default"}, {"type": "Order", "id": "O-1", "properties": {"price": "89.90"}, "scope": "default"}]
     assert [one["id"] for one in (await read(tools, context, "knowledge_find", type="Order"))[1]] == ["O-1", "O-2", "O-3"]
     _, searched = await read(tools, context, "knowledge_search", text="muller")
     assert [(one["entity"]["id"], one["score"]) for one in searched] == [("C-1", 1.0), ("C-2", 0.5)]

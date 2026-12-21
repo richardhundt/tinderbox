@@ -212,7 +212,7 @@ def test_sqlite_store_auto_upgrades_form_3_and_4_to_form_5(tmp_path: Path) -> No
     check = sqlite3.connect(db)
     (version,) = check.execute("PRAGMA user_version").fetchone()
     check.close()
-    assert version == FORM == 5
+    assert version == FORM == 6
 
     # Also verify FORM=4 (entity_history) upgrades cleanly to FORM=5 (entity_versions)
     db4 = tmp_path / "legacy4.sqlite"

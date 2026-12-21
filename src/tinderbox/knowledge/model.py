@@ -25,6 +25,21 @@ RecordStatus = Literal["active", "superseded", "revoked", "expired"]
 TIER_RANK: dict[str, int] = {"gold": 0, "silver": 1, "bronze": 2}
 """Sort precedence for medallion tiers (lower is higher authority)."""
 
+DEFAULT_SCOPE = "default"
+"""Default knowledge-graph partition scope for entities written without an explicit scope."""
+
+
+def validate_scope(scope: str) -> str:
+    """Validate and normalize a non-empty entity scope label.
+
+    Raises:
+        ValueError: If *scope* is empty or whitespace-only.
+    """
+    cleaned = scope.strip()
+    if not cleaned:
+        raise ValueError("scope must be a non-empty string")
+    return cleaned
+
 _GROUNDING_ENVELOPE = "__grounding__"
 
 
@@ -95,6 +110,7 @@ class Entity(BaseModel):
     type: str
     id: str
     properties: dict[str, JsonValue]
+    scope: str = DEFAULT_SCOPE
 
     @property
     def ref(self) -> Ref:
@@ -128,6 +144,7 @@ class EntityVersion(BaseModel):
     version: int
     op: Literal["put", "promote", "revoke", "delete"] = "put"
     properties: dict[str, JsonValue] | None = None
+    scope: str = DEFAULT_SCOPE
     tier: AuthorityTier = "bronze"
     status: RecordStatus = "active"
     valid_from: str
@@ -174,6 +191,7 @@ class Put(BaseModel):
     op: Literal["put"] = "put"
     type: str
     properties: dict[str, JsonValue]
+    scope: str | None = None
     tier: AuthorityTier | None = None
     valid_to: str | None = None
     authored_by: str | None = None
@@ -192,6 +210,7 @@ class Patch(BaseModel):
     type: str
     id: str
     properties: dict[str, JsonValue]
+    scope: str | None = None
     tier: AuthorityTier | None = None
     valid_to: str | None = None
     authored_by: str | None = None
@@ -211,6 +230,7 @@ class Merge(BaseModel):
     op: Literal["merge"] = "merge"
     type: str
     properties: dict[str, JsonValue]
+    scope: str | None = None
     tier: AuthorityTier | None = None
     valid_to: str | None = None
     authored_by: str | None = None

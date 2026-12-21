@@ -98,11 +98,25 @@ class GatedKnowledge:
         self.require(READ, type)
         return await self.knowledge.get(type, id)
 
-    async def find(self, type: str, query: ParsedQuery | None = None) -> list[Entity]:
+    async def find(
+        self,
+        type: str,
+        query: ParsedQuery | None = None,
+        *,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Entity]:
         self.require(READ, type)
-        return await self.knowledge.find(type, query)
+        return await self.knowledge.find(type, query, scopes=scopes)
 
-    async def search(self, text: str, *, type: str | None = None, limit: int = 20, min_score: float = 0.5) -> list[SearchHit]:
+    async def search(
+        self,
+        text: str,
+        *,
+        type: str | None = None,
+        scopes: Sequence[str] | None = None,
+        limit: int = 20,
+        min_score: float = 0.5,
+    ) -> list[SearchHit]:
         """Search readable entity types for `text`.
 
         If `type` is given, requires `read` on that type. If `type` is `None`,
@@ -111,11 +125,15 @@ class GatedKnowledge:
         """
         if type is not None:
             self.require(READ, type)
-            return await self.knowledge.search(text, type=type, limit=limit, min_score=min_score)
+            return await self.knowledge.search(text, type=type, scopes=scopes, limit=limit, min_score=min_score)
         readable = self.readable()
         if len(readable) == len(self.ontology.entity_types):
-            return await self.knowledge.search(text, limit=limit, min_score=min_score)
-        found = [one for label in readable for one in await self.knowledge.search(text, type=label, limit=limit, min_score=min_score)]
+            return await self.knowledge.search(text, scopes=scopes, limit=limit, min_score=min_score)
+        found = [
+            one
+            for label in readable
+            for one in await self.knowledge.search(text, type=label, scopes=scopes, limit=limit, min_score=min_score)
+        ]
         return sorted(found, key=lambda one: (-one.score, one.entity.type, one.entity.id))[:limit]
 
     async def links(self, *, source: Ref | None = None, type: str | None = None, target: Ref | None = None) -> list[Link]:
@@ -130,11 +148,31 @@ class GatedKnowledge:
         found = await self.knowledge.links(source=source, type=type, target=target)
         return [link for link in found if self.scopes.allows(READ, link.source.type) and self.scopes.allows(READ, link.target.type)]
 
-    async def neighbours(self, entity: Ref, type: str, *, incoming: bool = False) -> list[Entity]:
+    async def neighbours(
+        self,
+        entity: Ref,
+        type: str,
+        *,
+        incoming: bool = False,
+        scopes: Sequence[str] | None = None,
+    ) -> list[Entity]:
         """Return readable neighbours of `entity`, requiring `read` on `entity.type`."""
         self.require(READ, entity.type)
-        found = await self.knowledge.neighbours(entity, type, incoming=incoming)
+        found = await self.knowledge.neighbours(entity, type, incoming=incoming, scopes=scopes)
         return [neighbour for neighbour in found if self.scopes.allows(READ, neighbour.type)]
+
+    async def list_scopes(self, type: str | None = None) -> list[str]:
+        """Return sorted distinct entity scopes readable by this caller."""
+        if type is not None:
+            self.require(READ, type)
+            return await self.knowledge.list_scopes(type=type)
+        readable = self.readable()
+        if len(readable) == len(self.ontology.entity_types):
+            return await self.knowledge.list_scopes()
+        found: set[str] = set()
+        for label in readable:
+            found.update(await self.knowledge.list_scopes(type=label))
+        return sorted(found)
 
     # -- writes ------------------------------------------------------------------------
 
@@ -222,26 +260,26 @@ class GatedKnowledge:
         else:
             raise TypeError(f"{change!r} is not a change")
 
-    async def put(self, type: str, properties: Mapping[str, JsonValue]) -> Entity:
+    async def put(self, type: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity:
         """Write an entity (requires `write` on `type`) and return it."""
-        change = Put(type=type, properties=dict(properties))
+        change = Put(type=type, properties=dict(properties), scope=scope)
         self.authorize_change(change)
         eid = self._target_id(change)
         if eid is not None and await self._existing_tier(type, eid) == "gold":
             self.require(WRITE, GOLD)
-        return await self.knowledge.put(type, properties)
+        return await self.knowledge.put(type, properties, scope=scope)
 
-    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue]) -> Entity:
+    async def patch(self, type: str, id: str, properties: Mapping[str, JsonValue], *, scope: str | None = None) -> Entity:
         """Patch an entity and return the updated record (requires `write` and `read` on `type`).
 
         Because the full entity is returned, write-only callers must submit a
         `Patch` via `apply` instead.
         """
         self.require(READ, type)
-        self.authorize_change(Patch(type=type, id=id, properties=dict(properties)))
+        self.authorize_change(Patch(type=type, id=id, properties=dict(properties), scope=scope))
         if await self._existing_tier(type, id) == "gold":
             self.require(WRITE, GOLD)
-        return await self.knowledge.patch(type, id, properties)
+        return await self.knowledge.patch(type, id, properties, scope=scope)
 
     async def delete(self, type: str, id: str) -> None:
         self.require(WRITE, type)
@@ -277,6 +315,7 @@ class GatedKnowledge:
         tier: AuthorityTier | None = None,
         min_tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         valid_at: str | None = None,
         recorded_at: str | None = None,
         limit: int = 50,
@@ -288,6 +327,7 @@ class GatedKnowledge:
             tier=tier,
             min_tier=min_tier,
             status=status,
+            scopes=scopes,
             valid_at=valid_at,
             recorded_at=recorded_at,
             limit=limit,
@@ -301,6 +341,7 @@ class GatedKnowledge:
         types: Sequence[str] | None = None,
         tier: AuthorityTier | None = None,
         status: RecordStatus | None = None,
+        scopes: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[EntityVersion]:
         if types is not None:
@@ -314,6 +355,7 @@ class GatedKnowledge:
             types=eff_types,
             tier=tier,
             status=status,
+            scopes=scopes,
             limit=limit,
         )
 

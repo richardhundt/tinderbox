@@ -28,6 +28,7 @@ See ``docs/knowledge.md`` for rules, design decisions, and limits.
 
 from tinderbox.knowledge.base import DEFAULT_SILVER_TTL, Knowledge, KnowledgeBase, NoOntologyError, OntologyMigrationError, fold, trigrams
 from tinderbox.knowledge.model import (
+    DEFAULT_SCOPE,
     TIER_RANK,
     AuthorityError,
     AuthorityTier,
@@ -48,6 +49,7 @@ from tinderbox.knowledge.model import (
     SearchHit,
     decode_grounding,
     encode_grounding,
+    validate_scope,
 )
 from tinderbox.knowledge.ontology import (
     Cell,
@@ -66,8 +68,8 @@ from tinderbox.knowledge.sqlite import InvalidStoreError, SqliteStore
 from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write
 
 __all__ = [
-    "AddLink", "AuthorityError", "AuthorityTier", "Candidate", "Cell", "Change", "Condition", "DEFAULT_SILVER_TTL", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EntityVersion", "EnumValue",
+    "AddLink", "AuthorityError", "AuthorityTier", "Candidate", "Cell", "Change", "Condition", "DEFAULT_SCOPE", "DEFAULT_SILVER_TTL", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EntityVersion", "EnumValue",
     "Grounding", "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
     "QueryParseError", "QueryValidationError", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "TinderboxExtension", "Write",
-    "compile_query", "decode_grounding", "encode_grounding", "fold", "parse_duration", "parse_query_params", "trigrams",
+    "compile_query", "decode_grounding", "encode_grounding", "fold", "parse_duration", "parse_query_params", "trigrams", "validate_scope",
 ]

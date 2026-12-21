@@ -46,12 +46,20 @@ async def ontology(knowledge: ScopedKnowledge) -> Ontology:
     return knowledge.ontology
 
 
+@router.get("/entity-scopes")
+async def entity_scopes(knowledge: ScopedKnowledge, type: str | None = None) -> list[str]:
+    """Return sorted distinct knowledge-graph scopes populated by readable entities."""
+    return await knowledge.list_scopes(type=type)
+
+
 @router.get("/entities/{type}")
 async def find(type: str, request: Request, knowledge: ScopedKnowledge) -> list[Entity]:
     """Query entities of a given type using PostgREST syntax: property filters
     (`price=gt.100`), logical operators (`or`, `and`, `not`), `order`,
-    `limit`, `offset`, and `select`."""
-    return await knowledge.find(type, parse_query_params(dict(request.query_params)))
+    `limit`, `offset`, `select`, and repeated `scopes` filters (`scopes=global&scopes=project:flint`)."""
+    raw_scopes = request.query_params.getlist("scopes")
+    params = {k: v for k, v in request.query_params.items() if k != "scopes"}
+    return await knowledge.find(type, parse_query_params(params), scopes=raw_scopes or None)
 
 
 @router.get("/entities/{type}/{id:path}")
@@ -61,24 +69,36 @@ async def get(type: str, id: str, knowledge: ScopedKnowledge) -> Entity:
 
 
 @router.put("/entities/{type}/{id:path}")
-async def put(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], knowledge: ScopedKnowledge) -> Entity:
+async def put(
+    type: str,
+    id: str,
+    properties: Annotated[dict[str, JsonValue], Body()],
+    knowledge: ScopedKnowledge,
+    scope: str | None = None,
+) -> Entity:
     """Create an entity or replace all of its properties. The entity's identity
     property is bound to the `id` in the path."""
     identity = knowledge.ontology.entity_type(type).identity.name
     if str(properties.get(identity, id)) != id:
         raise SchemaViolationError(f"the '{identity}' of the body is not the '{id}' of the path")
-    made = await knowledge.put(type, {identity: id, **properties} if identity not in properties else properties)
+    made = await knowledge.put(type, {identity: id, **properties} if identity not in properties else properties, scope=scope)
     if made.id != id:
         raise SchemaViolationError(f"'{id}' is not a value of '{type}.{identity}'")
     return made
 
 
 @router.patch("/entities/{type}/{id:path}")
-async def patch(type: str, id: str, properties: Annotated[dict[str, JsonValue], Body()], knowledge: ScopedKnowledge) -> Entity:
+async def patch(
+    type: str,
+    id: str,
+    properties: Annotated[dict[str, JsonValue], Body()],
+    knowledge: ScopedKnowledge,
+    scope: str | None = None,
+) -> Entity:
     """Update a subset of properties on an existing entity; `null` removes a
     property. Returns the full entity, so read permission on the type is also
     required."""
-    return await knowledge.patch(type, id, properties)
+    return await knowledge.patch(type, id, properties, scope=scope)
 
 
 @router.delete("/entities/{type}/{id:path}", status_code=204)
@@ -118,12 +138,13 @@ async def search(
     knowledge: ScopedKnowledge,
     q: Annotated[str, Query(min_length=3, description="The text to look for; a part of a text, or one with a mistake in it.")],
     type: str | None = None,
+    scopes: Annotated[list[str] | None, Query(description="Restrict results to one or more knowledge-graph scopes.")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     least: Annotated[float, Query(ge=0, le=1, description="The share of the trigrams of `q` that a text has, at least.")] = 0.5,
 ) -> list[SearchHit]:
     """Search readable entity types by trigram similarity against `q`, ranked
     by best match first."""
-    return await knowledge.search(q, type=type, limit=limit, min_score=least)
+    return await knowledge.search(q, type=type, scopes=scopes, limit=limit, min_score=least)
 
 
 @router.post("/batch", status_code=204)
@@ -174,17 +195,19 @@ async def versions(
     tier: AuthorityTier | None = None,
     min_tier: AuthorityTier | None = None,
     status: RecordStatus | None = None,
+    scopes: Annotated[list[str] | None, Query(description="Restrict versions to one or more knowledge-graph scopes.")] = None,
     valid_at: str | None = None,
     recorded_at: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[EntityVersion]:
-    """Query entity versions of a type filtered by medallion tier, status, and bi-temporal point."""
+    """Query entity versions of a type filtered by medallion tier, status, scope, and bi-temporal point."""
     return await knowledge.find_versions(
         type,
         tier=tier,
         min_tier=min_tier,
         status=status,
+        scopes=scopes,
         valid_at=valid_at,
         recorded_at=recorded_at,
         limit=limit,
