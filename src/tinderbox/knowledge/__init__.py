@@ -27,6 +27,7 @@ See ``docs/knowledge.md`` for rules, design decisions, and limits.
 """
 
 from tinderbox.knowledge.base import DEFAULT_SILVER_TTL, Knowledge, KnowledgeBase, NoOntologyError, OntologyMigrationError, fold, trigrams
+from tinderbox.knowledge.document import compile_document, export_document
 from tinderbox.knowledge.model import (
     DEFAULT_SCOPE,
     TIER_RANK,
@@ -44,6 +45,7 @@ from tinderbox.knowledge.model import (
     Part,
     Patch,
     Put,
+    ReachableHit,
     RecordStatus,
     Ref,
     SearchHit,
@@ -65,11 +67,11 @@ from tinderbox.knowledge.ontology import (
 from tinderbox.knowledge.query import ParsedQuery, QueryParseError, QueryValidationError, parse_query_params
 from tinderbox.knowledge.selection import Condition, Group, Order, Selection, compile_query
 from tinderbox.knowledge.sqlite import InvalidStoreError, SqliteStore
-from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write
+from tinderbox.knowledge.store import AddLink, Candidate, DropEntity, DropLink, SetEntity, Store, Write, bfs_reachable
 
 __all__ = [
     "AddLink", "AuthorityError", "AuthorityTier", "Candidate", "Cell", "Change", "Condition", "DEFAULT_SCOPE", "DEFAULT_SILVER_TTL", "Delete", "DropEntity", "DropLink", "Entity", "EntityType", "EntityVersion", "EnumValue",
     "Grounding", "Group", "InvalidStoreError", "Join", "Knowledge", "KnowledgeBase", "Link", "Merge", "NoOntologyError", "NotFoundError", "Ontology", "OntologyMigrationError", "Order", "ParsedQuery", "Part", "Patch", "Property", "Put",
-    "QueryParseError", "QueryValidationError", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "TinderboxExtension", "Write",
-    "compile_query", "decode_grounding", "encode_grounding", "fold", "parse_duration", "parse_query_params", "trigrams", "validate_scope",
+    "QueryParseError", "QueryValidationError", "ReachableHit", "RecordStatus", "Ref", "Relationship", "SchemaViolationError", "SearchHit", "Selection", "SetEntity", "SqliteStore", "Store", "TIER_RANK", "TinderboxExtension", "Write",
+    "bfs_reachable", "compile_document", "compile_query", "decode_grounding", "encode_grounding", "export_document", "fold", "parse_duration", "parse_query_params", "trigrams", "validate_scope",
 ]

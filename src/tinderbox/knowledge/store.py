@@ -152,6 +152,26 @@ class Store(Protocol):
         """Return links matching all non-``None`` filters among *source*, *type*, and *target*."""
         ...
 
+    def reachable(
+        self,
+        start: Ref,
+        types: Sequence[str] | None = None,
+        *,
+        incoming: bool = False,
+        max_depth: int | None = None,
+        scopes: Sequence[str] | None = None,
+        allowed_types: Sequence[str] | None = None,
+    ) -> list[tuple[Ref, int]]:
+        """Return ``(ref, depth)`` pairs reachable from *start* across 1 or more links.
+
+        Results are ordered by ``(depth, ref.type, ref.id)`` with each reachable
+        entity appearing once at its shortest hop distance (never including *start*).
+        Traversal never steps through entities outside *scopes* or *allowed_types*.
+        Backends without native recursive queries may delegate directly to
+        :func:`bfs_reachable`.
+        """
+        ...
+
     def candidates(
         self,
         trigrams: Sequence[str],
@@ -207,3 +227,67 @@ class Store(Protocol):
     def close(self) -> None:
         """Close underlying store resources."""
         ...
+
+
+def bfs_reachable(
+    store: Store,
+    start: Ref,
+    types: Sequence[str] | None = None,
+    *,
+    incoming: bool = False,
+    max_depth: int | None = None,
+    scopes: Sequence[str] | None = None,
+    allowed_types: Sequence[str] | None = None,
+) -> list[tuple[Ref, int]]:
+    """Portable breadth-first multi-hop traversal built purely on 1-hop ``Store`` primitives.
+
+    Provided so any ``Store`` implementation (including backends without SQL
+    ``WITH RECURSIVE``) can implement :meth:`Store.reachable` in one line while
+    preserving exact shortest-path depths, cycle termination, and scope/type
+    boundary enforcement.
+    """
+    if max_depth is not None and max_depth < 1:
+        raise ValueError("max_depth must be at least 1")
+    rel_set = set(types) if types is not None else None
+    if rel_set is not None and not rel_set:
+        return []
+    scope_set = set(scopes) if scopes is not None else None
+    if scope_set is not None and not scope_set:
+        return []
+    type_set = set(allowed_types) if allowed_types is not None else None
+    if type_set is not None and not type_set:
+        return []
+    if store.entity(start) is None:
+        return []
+
+    visited: set[Ref] = {start}
+    frontier: list[Ref] = [start]
+    results: list[tuple[Ref, int]] = []
+    depth = 0
+    while frontier and (max_depth is None or depth < max_depth):
+        depth += 1
+        next_frontier: list[Ref] = []
+        for current in frontier:
+            edges = (
+                store.links(None, None, current)
+                if incoming
+                else store.links(current, None, None)
+            )
+            for edge in edges:
+                if rel_set is not None and edge.type not in rel_set:
+                    continue
+                nxt = edge.source if incoming else edge.target
+                if nxt in visited:
+                    continue
+                if type_set is not None and nxt.type not in type_set:
+                    continue
+                if scope_set is not None:
+                    nxt_scope = store.entity_scope(nxt)
+                    if nxt_scope is None or nxt_scope not in scope_set:
+                        continue
+                visited.add(nxt)
+                results.append((nxt, depth))
+                next_frontier.append(nxt)
+        frontier = next_frontier
+    results.sort(key=lambda item: (item[1], item[0].type, item[0].id))
+    return results

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from tinderbox.knowledge import AddLink, Cell, Condition, DropEntity, DropLink, Link, Order, Ref, Selection, SetEntity, Store
+from tinderbox.knowledge import AddLink, Cell, Condition, DropEntity, DropLink, Link, Order, Ref, Selection, SetEntity, Store, bfs_reachable
 
 Make = Callable[[], Store]
 
@@ -155,3 +155,54 @@ def store_10_a_mark_is_a_document_under_a_name_and_is_kept_with_a_batch_or_not_a
         pass
     # The writes and the mark are made together or not at all.
     assert store.mark("host-log") == {"offset": 4} and store.entity(Ref(type="Order", id="O-3")) is None
+
+
+def store_11_reachable_traverses_multi_hop_with_cycles_scopes_and_allowed_types(make: Make) -> None:
+    store = make()
+    a, b, c, d, sec = (
+        Ref(type="Node", id="A"),
+        Ref(type="Node", id="B"),
+        Ref(type="Node", id="C"),
+        Ref(type="Node", id="D"),
+        Ref(type="Secret", id="S"),
+    )
+    store.apply([
+        SetEntity(a, {"id": text("A")}, {"id": "a"}, scope="global"),
+        SetEntity(b, {"id": text("B")}, {"id": "b"}, scope="global"),
+        SetEntity(c, {"id": text("C")}, {"id": "c"}, scope="project:p1"),
+        SetEntity(d, {"id": text("D")}, {"id": "d"}, scope="global"),
+        SetEntity(sec, {"id": text("S")}, {"id": "s"}, scope="global"),
+        # Diamond + cycle + cross-scope + secret bridge:
+        # A -uses-> B -uses-> C -uses-> A (cycle)
+        # A -uses-> D (depth 1), B -uses-> D (depth 2 -> shortest depth for D stays 1)
+        # A -refs-> S -refs-> C
+        AddLink(Link(source=a, type="uses", target=b)),
+        AddLink(Link(source=b, type="uses", target=c)),
+        AddLink(Link(source=c, type="uses", target=a)),
+        AddLink(Link(source=a, type="uses", target=d)),
+        AddLink(Link(source=b, type="uses", target=d)),
+        AddLink(Link(source=a, type="refs", target=sec)),
+        AddLink(Link(source=sec, type="refs", target=c)),
+    ])
+
+    def check(*args: object, **kwargs: object) -> list[tuple[Ref, int]]:
+        got = store.reachable(*args, **kwargs)  # type: ignore[arg-type]
+        ref_bfs = bfs_reachable(store, *args, **kwargs)  # type: ignore[arg-type]
+        assert got == ref_bfs
+        return got
+
+    # Full outgoing closure along 'uses': shortest depth wins, start excluded, cycle terminates
+    assert check(a, ["uses"]) == [(b, 1), (d, 1), (c, 2)]
+    assert check(a, ["uses"], max_depth=1) == [(b, 1), (d, 1)]
+    # Incoming closure to C along 'uses': B (depth 1), A (depth 2)
+    assert check(c, ["uses"], incoming=True) == [(b, 1), (a, 2)]
+    # Scope boundary stops traversal into project:p1
+    assert check(a, ["uses"], scopes=["global"]) == [(b, 1), (d, 1)]
+    # allowed_types boundary refuses to step through Secret to reach C along 'refs'
+    assert check(a, ["refs"], allowed_types=["Node"]) == []
+    assert check(a, ["refs"], allowed_types=["Node", "Secret"]) == [(sec, 1), (c, 2)]
+    # Missing start ref or empty filters return []
+    assert check(Ref(type="Node", id="missing")) == []
+    assert check(a, []) == []
+    assert check(a, scopes=[]) == []
+    assert check(a, allowed_types=[]) == []

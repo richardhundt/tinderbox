@@ -183,6 +183,18 @@ class SearchHit(BaseModel):
     score: float
 
 
+class ReachableHit(BaseModel):
+    """Entity reached by multi-hop graph traversal paired with its shortest hop distance.
+
+    Attributes:
+        entity: Reached entity.
+        depth: Shortest number of links from the starting entity (``>= 1``).
+    """
+
+    entity: Entity
+    depth: int
+
+
 class Put(BaseModel):
     """Mutation that creates an entity or replaces all of its properties."""
 

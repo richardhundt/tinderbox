@@ -34,6 +34,7 @@ from tinderbox.knowledge import (
     Part,
     Patch,
     Put,
+    ReachableHit,
     RecordStatus,
     Ref,
     SchemaViolationError,
@@ -160,6 +161,28 @@ class GatedKnowledge:
         self.require(READ, entity.type)
         found = await self.knowledge.neighbours(entity, type, incoming=incoming, scopes=scopes)
         return [neighbour for neighbour in found if self.scopes.allows(READ, neighbour.type)]
+
+    async def reachable(
+        self,
+        entity: Ref,
+        types: str | Sequence[str] | None = None,
+        *,
+        incoming: bool = False,
+        max_depth: int | None = None,
+        scopes: Sequence[str] | None = None,
+    ) -> list[ReachableHit]:
+        """Return readable entities reachable from `entity` without traversing unreadable types."""
+        self.require(READ, entity.type)
+        readable = self.readable()
+        allowed = None if len(readable) == len(self.ontology.entity_types) else readable
+        return await self.knowledge.reachable(
+            entity,
+            types,
+            incoming=incoming,
+            max_depth=max_depth,
+            scopes=scopes,
+            allowed_types=allowed,
+        )
 
     async def list_scopes(self, type: str | None = None) -> list[str]:
         """Return sorted distinct entity scopes readable by this caller."""

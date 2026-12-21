@@ -18,12 +18,12 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 import yaml
 
-from tinderbox.knowledge import Ontology
+from tinderbox.knowledge import Join, Ontology, compile_document, export_document
 from tinderbox.service.admin import Administration
 from tinderbox.service.service import KnowledgeService
 
@@ -39,17 +39,21 @@ Role = Annotated[str, typer.Argument(help="The role, by the name of its protocol
 Scope = Annotated[str, typer.Argument(help="The scope, noun:verb: Order:read.")]
 
 
-def _read(file: Path) -> Any:
+def _read_any(file: Path) -> Any:
     text = file.read_text(encoding="utf-8")
     if file.suffix.lower() in (".yml", ".yaml"):
         try:
-            data = yaml.safe_load(text)
+            return yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise ValueError(f"invalid YAML in {file}: {error}") from error
-        if not isinstance(data, dict):
-            raise ValueError(f"expected a YAML mapping in {file}")
-        return data
     return json.loads(text)
+
+
+def _read(file: Path) -> Any:
+    data = _read_any(file)
+    if file.suffix.lower() in (".yml", ".yaml") and not isinstance(data, dict):
+        raise ValueError(f"expected a YAML mapping in {file}")
+    return data
 
 
 def _run_with_service[T](directory: Path, action: Callable[[Administration], Awaitable[T]]) -> T:
@@ -73,6 +77,52 @@ def show_ontology(directory: Directory) -> None:
     """Print the active ontology as JSON."""
     with KnowledgeService.open(directory) as service:
         print(service.knowledge.ontology.model_dump_json(indent=2))
+
+
+@app.command("import")
+def import_data(
+    directory: Directory,
+    file: Annotated[Path, typer.Argument(help="Path to a concise graph document or change list (YAML or JSON).")],
+    mode: Annotated[Literal["put", "merge"], typer.Option(help="Write mode for entities in concise documents: put or merge.")] = "put",
+) -> None:
+    """Atomically import entities and links from a YAML or JSON document."""
+    data = _read_any(file)
+    with KnowledgeService.open(directory) as service:
+        changes = compile_document(data, service.knowledge.ontology, mode=mode)
+        asyncio.run(service.knowledge.apply(changes))
+    link_count = sum(1 for one in changes if isinstance(one, Join))
+    entity_count = len(changes) - link_count
+    print(f"imported {entity_count} entities and {link_count} links")
+
+
+@app.command("export")
+def export_data(
+    directory: Directory,
+    scope: Annotated[list[str] | None, typer.Option("--scope", help="Export only entities in these scope(s) (repeatable).")] = None,
+    type: Annotated[list[str] | None, typer.Option("--type", help="Export only entities of these type(s) (repeatable).")] = None,
+    format: Annotated[Literal["yaml", "json"], typer.Option("--format", help="Output format: yaml or json.")] = "yaml",
+    output: Annotated[Path | None, typer.Option("--output", "-o", help="Write output to this file instead of stdout.")] = None,
+    no_tier: Annotated[bool, typer.Option("--no-tier", help="Omit medallion tier metadata from exported entities.")] = False,
+) -> None:
+    """Export entities and outgoing links to a concise canonical YAML or JSON document."""
+    with KnowledgeService.open(directory) as service:
+        document = asyncio.run(
+            export_document(
+                service.knowledge,
+                scopes=scope,
+                types=type,
+                include_tier=not no_tier,
+            )
+        )
+    rendered = (
+        yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+        if format == "yaml"
+        else json.dumps(document, indent=2) + "\n"
+    )
+    if output is not None:
+        output.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered)
 
 
 @app.command()

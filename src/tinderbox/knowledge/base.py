@@ -38,6 +38,7 @@ from tinderbox.knowledge.model import (
     Part,
     Patch,
     Put,
+    ReachableHit,
     RecordStatus,
     Ref,
     SearchHit,
@@ -115,6 +116,16 @@ class Knowledge(Protocol):
         incoming: bool = False,
         scopes: Sequence[str] | None = None,
     ) -> list[Entity]: ...
+
+    async def reachable(
+        self,
+        entity: Ref,
+        types: str | Sequence[str] | None = None,
+        *,
+        incoming: bool = False,
+        max_depth: int | None = None,
+        scopes: Sequence[str] | None = None,
+    ) -> list[ReachableHit]: ...
 
     async def list_scopes(self, type: str | None = None) -> list[str]: ...
 
@@ -428,6 +439,49 @@ class KnowledgeBase:
             allowed = set(norm_scopes)
             return [one for one in entities if one.scope in allowed]
         return entities
+
+    async def reachable(
+        self,
+        entity: Ref,
+        types: str | Sequence[str] | None = None,
+        *,
+        incoming: bool = False,
+        max_depth: int | None = None,
+        scopes: Sequence[str] | None = None,
+        allowed_types: Sequence[str] | None = None,
+    ) -> list[ReachableHit]:
+        """Return entities reachable from *entity* across one or more links, ordered by shortest hop depth.
+
+        Args:
+            entity: Starting entity reference (never included in results).
+            types: Optional relationship type name or sequence of relationship type names to follow.
+                When ``None``, follows all relationship types.
+            incoming: Follow incoming links when ``True``; outgoing links by default.
+            max_depth: Optional maximum hop count (``>= 1``). ``None`` traverses the full closure.
+            scopes: Optional entity scopes bounding traversal and results.
+            allowed_types: Optional entity type labels bounding traversal and results.
+        """
+        norm_scopes = self._normalize_scopes(scopes)
+        rel_types: tuple[str, ...] | None
+        if types is None:
+            rel_types = None
+        elif isinstance(types, str):
+            rel_types = (types,)
+        else:
+            rel_types = tuple(types)
+        if max_depth is not None and max_depth < 1:
+            raise ValueError("max_depth must be at least 1")
+        hits = await asyncio.to_thread(
+            lambda: self.store.reachable(
+                entity,
+                rel_types,
+                incoming=incoming,
+                max_depth=max_depth,
+                scopes=norm_scopes,
+                allowed_types=allowed_types,
+            )
+        )
+        return [ReachableHit(entity=await self.get(ref.type, ref.id), depth=depth) for ref, depth in hits]
 
     async def list_scopes(self, type: str | None = None) -> list[str]:
         """Return sorted distinct entity scopes present in the store, optionally restricted to *type*."""

@@ -540,6 +540,79 @@ class SqliteStore:
             rows = self._connection.execute(f"{sql} ORDER BY {order_col} LIMIT ?", [*arguments, limit])
             return [Candidate(ref=Ref(type=type_, id=id), name=name, text=text) for type_, id, name, text in rows]
 
+    def reachable(
+        self,
+        start: Ref,
+        types: Sequence[str] | None = None,
+        *,
+        incoming: bool = False,
+        max_depth: int | None = None,
+        scopes: Sequence[str] | None = None,
+        allowed_types: Sequence[str] | None = None,
+    ) -> list[tuple[Ref, int]]:
+        if max_depth is not None and max_depth < 1:
+            raise ValueError("max_depth must be at least 1")
+        rel_list = list(dict.fromkeys(types)) if types is not None else None
+        if rel_list is not None and not rel_list:
+            return []
+        scope_list = list(dict.fromkeys(scopes)) if scopes is not None else None
+        if scope_list is not None and not scope_list:
+            return []
+        allowed_list = list(dict.fromkeys(allowed_types)) if allowed_types is not None else None
+        if allowed_list is not None and not allowed_list:
+            return []
+
+        from_t, from_i = ("target_type", "target_id") if incoming else ("source_type", "source_id")
+        to_t, to_i = ("source_type", "source_id") if incoming else ("target_type", "target_id")
+
+        with self._lock:
+            exists = self._connection.execute(
+                "SELECT 1 FROM entities WHERE type = ? AND id = ?", (start.type, start.id)
+            ).fetchone()
+            if exists is None:
+                return []
+
+            visited: set[Ref] = {start}
+            frontier: list[Ref] = [start]
+            results: list[tuple[Ref, int]] = []
+            depth = 0
+            # Step hop-by-hop with batched indexed SQL joins: O(V + E), immune to cyclic/diamond blowup
+            # and portable across SQL engines without recursive-CTE path hacks.
+            while frontier and (max_depth is None or depth < max_depth):
+                depth += 1
+                next_frontier: list[Ref] = []
+                for offset in range(0, len(frontier), 200):
+                    chunk = frontier[offset : offset + 200]
+                    pair_clause = " OR ".join(f"(l.{from_t} = ? AND l.{from_i} = ?)" for _ in chunk)
+                    args: list[Any] = []
+                    for ref in chunk:
+                        args.extend((ref.type, ref.id))
+                    where_parts = [f"({pair_clause})"]
+                    if rel_list is not None:
+                        where_parts.append(f"l.type IN ({', '.join('?' for _ in rel_list)})")
+                        args.extend(rel_list)
+                    if allowed_list is not None:
+                        where_parts.append(f"e.type IN ({', '.join('?' for _ in allowed_list)})")
+                        args.extend(allowed_list)
+                    if scope_list is not None:
+                        where_parts.append(f"e.scope IN ({', '.join('?' for _ in scope_list)})")
+                        args.extend(scope_list)
+                    sql = (
+                        f"SELECT DISTINCT e.type, e.id FROM links l "
+                        f"JOIN entities e ON e.type = l.{to_t} AND e.id = l.{to_i} "
+                        f"WHERE {' AND '.join(where_parts)}"
+                    )
+                    for nxt_type, nxt_id in self._connection.execute(sql, args):
+                        nxt = Ref(type=nxt_type, id=nxt_id)
+                        if nxt not in visited:
+                            visited.add(nxt)
+                            results.append((nxt, depth))
+                            next_frontier.append(nxt)
+                frontier = next_frontier
+
+        results.sort(key=lambda item: (item[1], item[0].type, item[0].id))
+        return results
+
     # -- bi-temporal & medallion history reads -----------------------------------------
 
     _VERSION_COLS = (

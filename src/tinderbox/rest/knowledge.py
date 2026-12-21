@@ -23,6 +23,7 @@ from tinderbox.knowledge import (
     Grounding,
     Link,
     Ontology,
+    ReachableHit,
     RecordStatus,
     Ref,
     SchemaViolationError,
@@ -131,6 +132,26 @@ async def link(body: Link, knowledge: ScopedKnowledge) -> None:
 async def unlink(body: Link, knowledge: ScopedKnowledge) -> None:
     """Delete an existing link."""
     await knowledge.unlink(body.source, body.type, body.target)
+
+
+@router.get("/reachable/{type}/{id:path}")
+async def reachable(
+    type: str,
+    id: str,
+    knowledge: ScopedKnowledge,
+    types: Annotated[list[str] | None, Query(description="Restrict traversal to one or more relationship types.")] = None,
+    incoming: bool = False,
+    max_depth: Annotated[int | None, Query(ge=1, description="Maximum hop distance to traverse.")] = None,
+    scopes: Annotated[list[str] | None, Query(description="Restrict traversal and results to one or more knowledge-graph scopes.")] = None,
+) -> list[ReachableHit]:
+    """Return readable entities reachable from `(type, id)` across one or more links."""
+    return await knowledge.reachable(
+        Ref(type=type, id=id),
+        types,
+        incoming=incoming,
+        max_depth=max_depth,
+        scopes=scopes,
+    )
 
 
 @router.get("/search")
